@@ -1,0 +1,1090 @@
+use crate::{
+    platform::Platform, process::Processes, radicle::SignerState, report::SetupError, state,
+};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    io::Write,
+    os::unix::fs::{DirBuilderExt, OpenOptionsExt},
+    os::unix::process::CommandExt,
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+#[derive(Clone, Debug)]
+pub struct Registration {
+    pub name: String,
+    pub path: PathBuf,
+    pub bytes: Vec<u8>,
+    pub profile: PathBuf,
+    pub executable: PathBuf,
+}
+
+impl Registration {
+    pub fn systemd(home: &Path, exe: &Path, profile: &Path) -> Result<Self, SetupError> {
+        if !exe.is_absolute() || !profile.is_absolute() {
+            return Err(SetupError::new(
+                crate::report::ErrorCode::StateConflict,
+                "Service paths must be absolute.",
+            ));
+        }
+        let key = format!(
+            "{:x}",
+            Sha256::digest(profile.as_os_str().as_encoded_bytes())
+        );
+        let name = format!("weforge-node-{}", &key[..16]);
+        let path = home
+            .join(".config/systemd/user")
+            .join(format!("{name}.service"));
+        let bytes = format!(
+            "[Unit]\nDescription=WeForge Radicle node ({})\n\n[Service]\nType=simple\nExecStart={} node-runner --profile {}\nRestart=on-failure\nRestartSec=5\n\n[Install]\nWantedBy=default.target\n",
+            escape_systemd(profile), escape_systemd(exe), escape_systemd(profile)
+        ).into_bytes();
+        Ok(Self {
+            name,
+            path,
+            bytes,
+            profile: profile.to_path_buf(),
+            executable: exe.to_path_buf(),
+        })
+    }
+
+    pub fn launchd(home: &Path, exe: &Path, profile: &Path) -> Result<Self, SetupError> {
+        if !exe.is_absolute() || !profile.is_absolute() {
+            return Err(SetupError::new(
+                crate::report::ErrorCode::StateConflict,
+                "Service paths must be absolute.",
+            ));
+        }
+        let key = format!(
+            "{:x}",
+            Sha256::digest(profile.as_os_str().as_encoded_bytes())
+        );
+        let name = format!("dev.weforge.node.{}", &key[..16]);
+        let path = home
+            .join("Library/LaunchAgents")
+            .join(format!("{name}.plist"));
+        let bytes = format!(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict>\n<key>Label</key><string>{}</string>\n<key>ProgramArguments</key><array><string>{}</string><string>node-runner</string><string>--profile</string><string>{}</string></array>\n<key>RunAtLoad</key><true/>\n<key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>\n<key>ThrottleInterval</key><integer>5</integer>\n</dict></plist>\n",
+            xml(&name), xml(&exe.to_string_lossy()), xml(&profile.to_string_lossy())
+        ).into_bytes();
+        Ok(Self {
+            name,
+            path,
+            bytes,
+            profile: profile.to_path_buf(),
+            executable: exe.to_path_buf(),
+        })
+    }
+}
+
+fn xml(value: &str) -> String {
+    value
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&apos;")
+}
+
+fn escape_systemd(path: &Path) -> String {
+    let mut escaped = String::new();
+    for byte in path.as_os_str().as_encoded_bytes() {
+        match *byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'/' | b'_' | b'-' | b'.' => {
+                escaped.push(*byte as char)
+            }
+            b'%' => escaped.push_str("%%"),
+            other => escaped.push_str(&format!("\\x{other:02x}")),
+        }
+    }
+    escaped
+}
+
+pub trait ServiceAdapter {
+    fn available(&mut self, platform: Platform) -> Result<bool, SetupError>;
+    fn read(&mut self, path: &Path) -> Result<Option<Vec<u8>>, SetupError>;
+    fn find_compatible(
+        &mut self,
+        _platform: Platform,
+        _registration: &Registration,
+    ) -> Result<Option<Registration>, SetupError> {
+        Ok(None)
+    }
+    fn install(&mut self, path: &Path, bytes: &[u8]) -> Result<(), SetupError>;
+    fn activate(&mut self, platform: Platform, name: &str, path: &Path) -> Result<(), SetupError>;
+    fn registered(&mut self, platform: Platform, name: &str) -> Result<bool, SetupError> {
+        self.active(platform, name)
+    }
+    fn active(&mut self, _platform: Platform, _name: &str) -> Result<bool, SetupError> {
+        Ok(false)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StartupState {
+    Installed,
+    Reused,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NodeState {
+    Healthy,
+    Stopped,
+    Foreign,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NodeAction {
+    Reuse,
+    Start,
+    WaitForUnlock,
+}
+
+pub fn decide_node(
+    state: NodeState,
+    signer: SignerState,
+    external: bool,
+) -> Result<NodeAction, SetupError> {
+    match state {
+        NodeState::Healthy => Ok(NodeAction::Reuse),
+        NodeState::Foreign => Err(SetupError::new(
+            crate::report::ErrorCode::StateConflict,
+            "The node socket belongs to another native identity; stop and inspect it before resuming.",
+        )),
+        NodeState::Stopped if external => Err(SetupError::new(
+            crate::report::ErrorCode::MissingPrerequisite,
+            "The externally managed node is stopped; start it and resume.",
+        )),
+        NodeState::Stopped if signer == SignerState::Locked => Ok(NodeAction::WaitForUnlock),
+        NodeState::Stopped => Ok(NodeAction::Start),
+    }
+}
+
+pub fn ensure_startup(
+    adapter: &mut dyn ServiceAdapter,
+    platform: Platform,
+    registration: &Registration,
+) -> Result<StartupState, SetupError> {
+    ensure_startup_with(adapter, platform, registration, true)
+}
+
+pub fn ensure_startup_with(
+    adapter: &mut dyn ServiceAdapter,
+    platform: Platform,
+    registration: &Registration,
+    require_running: bool,
+) -> Result<StartupState, SetupError> {
+    if !adapter.available(platform)? {
+        return Err(SetupError::new(
+            crate::report::ErrorCode::StartupUnavailable,
+            "The user service manager is unavailable; enable it or resume with --no-startup/--external-node.",
+        ));
+    }
+    let (selected, state) = match adapter.read(&registration.path)? {
+        Some(bytes) if bytes == registration.bytes => (registration.clone(), StartupState::Reused),
+        Some(_) => {
+            return Err(SetupError::new(
+                crate::report::ErrorCode::StateConflict,
+                "A foreign service registration occupies the profile unit; preserve it and use --no-startup or external management.",
+            ));
+        }
+        None => {
+            if let Some(compatible) = adapter.find_compatible(platform, registration)? {
+                (compatible, StartupState::Reused)
+            } else {
+                adapter.install(&registration.path, &registration.bytes)?;
+                (registration.clone(), StartupState::Installed)
+            }
+        }
+    };
+    adapter.activate(platform, &selected.name, &selected.path)?;
+    if !(if require_running {
+        adapter.active(platform, &selected.name)?
+    } else {
+        adapter.registered(platform, &selected.name)?
+    }) {
+        return Err(SetupError::new(
+            crate::report::ErrorCode::StartupUnavailable,
+            "The user service manager did not report the node supervisor active after activation.",
+        ));
+    }
+    Ok(state)
+}
+
+pub fn startup_ready(
+    adapter: &mut dyn ServiceAdapter,
+    platform: Platform,
+    registration: &Registration,
+) -> Result<bool, SetupError> {
+    startup_ready_with(adapter, platform, registration, true)
+}
+
+pub fn startup_ready_with(
+    adapter: &mut dyn ServiceAdapter,
+    platform: Platform,
+    registration: &Registration,
+    require_running: bool,
+) -> Result<bool, SetupError> {
+    let selected = match adapter.read(&registration.path)? {
+        Some(bytes) if bytes == registration.bytes => Some(registration.clone()),
+        Some(_) => {
+            return Err(SetupError::new(
+                crate::report::ErrorCode::StateConflict,
+                "A foreign service registration occupies the profile unit; preserve it and use --no-startup or external management.",
+            ));
+        }
+        None => adapter.find_compatible(platform, registration)?,
+    };
+    match selected {
+        Some(selected) if require_running => adapter.active(platform, &selected.name),
+        Some(selected) => adapter.registered(platform, &selected.name),
+        None => Ok(false),
+    }
+}
+
+pub struct NativeServices<'a> {
+    pub processes: &'a Processes,
+}
+
+impl ServiceAdapter for NativeServices<'_> {
+    fn available(&mut self, platform: Platform) -> Result<bool, SetupError> {
+        let output = match platform {
+            Platform::MacOs => self.processes.execute(
+                Path::new("/"),
+                "launchctl",
+                &["print", &format!("gui/{}", unsafe { libc::geteuid() })],
+                Duration::from_secs(10),
+            ),
+            _ => self.processes.execute(
+                Path::new("/"),
+                "systemctl",
+                &["--user", "show-environment"],
+                Duration::from_secs(10),
+            ),
+        };
+        Ok(output.is_ok_and(|output| output.status.success()))
+    }
+
+    fn read(&mut self, path: &Path) -> Result<Option<Vec<u8>>, SetupError> {
+        match fs::symlink_metadata(path) {
+            Ok(metadata) if metadata.is_file() => {
+                if systemd_drop_in_exists(path)? {
+                    return Err(foreign_registration());
+                }
+                fs::read(path).map(Some).map_err(state::io_error)
+            }
+            Ok(_) => Err(state::conflict(
+                "Startup registration path is not an ordinary file; preserve it and use external management.",
+            )),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(state::io_error(error)),
+        }
+    }
+
+    fn find_compatible(
+        &mut self,
+        platform: Platform,
+        registration: &Registration,
+    ) -> Result<Option<Registration>, SetupError> {
+        let Some(parent) = registration.path.parent() else {
+            return Ok(None);
+        };
+        let entries = match fs::read_dir(parent) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(state::io_error(error)),
+        };
+        for entry in entries {
+            let path = entry.map_err(state::io_error)?.path();
+            if path == registration.path {
+                continue;
+            }
+            let metadata = fs::symlink_metadata(&path).map_err(state::io_error)?;
+            if !metadata.is_file() {
+                continue;
+            }
+            let bytes = fs::read(&path).map_err(state::io_error)?;
+            match compatible_name(
+                platform,
+                &path,
+                &bytes,
+                &registration.executable,
+                &registration.profile,
+            ) {
+                Compatibility::Compatible(name) => {
+                    if systemd_drop_in_exists(&path)? {
+                        return Err(foreign_registration());
+                    }
+                    return Ok(Some(Registration {
+                        name,
+                        path,
+                        bytes,
+                        profile: registration.profile.clone(),
+                        executable: registration.executable.clone(),
+                    }));
+                }
+                Compatibility::Conflict => return Err(foreign_registration()),
+                Compatibility::Unrelated => {}
+            }
+        }
+        Ok(None)
+    }
+
+    fn install(&mut self, path: &Path, bytes: &[u8]) -> Result<(), SetupError> {
+        let parent = path
+            .parent()
+            .ok_or_else(|| state::conflict("Service path has no parent."))?;
+        state::plain_path(path)?;
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(parent)
+            .map_err(state::io_error)?;
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(path)
+            .map_err(state::io_error)?;
+        file.write_all(bytes).map_err(state::io_error)?;
+        file.sync_all().map_err(state::io_error)?;
+        state::sync_dir(parent)
+    }
+
+    fn activate(&mut self, platform: Platform, name: &str, path: &Path) -> Result<(), SetupError> {
+        let success = |output: crate::process::ProcessOutput| {
+            output.status.success().then_some(()).ok_or_else(|| {
+                SetupError::new(
+                    crate::report::ErrorCode::StartupUnavailable,
+                    "The user service manager rejected node activation.",
+                )
+            })
+        };
+        match platform {
+            Platform::MacOs => {
+                let domain = format!("gui/{}", unsafe { libc::geteuid() });
+                let path = path
+                    .to_str()
+                    .ok_or_else(|| state::conflict("LaunchAgent path is not UTF-8."))?;
+                if !self.active(platform, name)? {
+                    success(self.processes.execute(
+                        Path::new("/"),
+                        "launchctl",
+                        &["bootstrap", &domain, path],
+                        Duration::from_secs(10),
+                    )?)?;
+                }
+                success(self.processes.execute(
+                    Path::new("/"),
+                    "launchctl",
+                    &["kickstart", &format!("{domain}/{name}")],
+                    Duration::from_secs(10),
+                )?)
+            }
+            _ => {
+                success(self.processes.execute(
+                    Path::new("/"),
+                    "systemctl",
+                    &["--user", "daemon-reload"],
+                    Duration::from_secs(10),
+                )?)?;
+                success(self.processes.execute(
+                    Path::new("/"),
+                    "systemctl",
+                    &["--user", "enable", "--now", &format!("{name}.service")],
+                    Duration::from_secs(10),
+                )?)
+            }
+        }
+    }
+
+    fn registered(&mut self, platform: Platform, name: &str) -> Result<bool, SetupError> {
+        if platform == Platform::MacOs {
+            return self.active(platform, name);
+        }
+        Ok(self
+            .processes
+            .execute(
+                Path::new("/"),
+                "systemctl",
+                &[
+                    "--user",
+                    "is-enabled",
+                    "--quiet",
+                    &format!("{name}.service"),
+                ],
+                Duration::from_secs(10),
+            )?
+            .status
+            .success())
+    }
+
+    fn active(&mut self, platform: Platform, name: &str) -> Result<bool, SetupError> {
+        match platform {
+            Platform::MacOs => Ok(self
+                .processes
+                .execute(
+                    Path::new("/"),
+                    "launchctl",
+                    &[
+                        "print",
+                        &format!("gui/{}/{}", unsafe { libc::geteuid() }, name),
+                    ],
+                    Duration::from_secs(10),
+                )
+                .is_ok_and(|output| output.status.success())),
+            _ => {
+                let unit = format!("{name}.service");
+                let enabled = self.processes.execute(
+                    Path::new("/"),
+                    "systemctl",
+                    &["--user", "is-enabled", "--quiet", &unit],
+                    Duration::from_secs(10),
+                )?;
+                if !enabled.status.success() {
+                    return Ok(false);
+                }
+                let active = self.processes.execute(
+                    Path::new("/"),
+                    "systemctl",
+                    &["--user", "is-active", "--quiet", &unit],
+                    Duration::from_secs(10),
+                )?;
+                Ok(active.status.success())
+            }
+        }
+    }
+}
+
+enum Compatibility {
+    Compatible(String),
+    Conflict,
+    Unrelated,
+}
+
+fn foreign_registration() -> SetupError {
+    SetupError::new(
+        crate::report::ErrorCode::StateConflict,
+        "A foreign startup registration claims the WeForge node command; preserve it and use --no-startup or external management.",
+    )
+}
+
+fn systemd_drop_in_exists(path: &Path) -> Result<bool, SetupError> {
+    if path.extension().and_then(|extension| extension.to_str()) != Some("service") {
+        return Ok(false);
+    }
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| state::conflict("Service registration has no UTF-8 file name."))?;
+    let parent = path
+        .parent()
+        .ok_or_else(|| state::conflict("Service registration has no parent directory."))?;
+    let mut roots = vec![parent.to_path_buf()];
+    if parent.ends_with(Path::new(".config/systemd/user"))
+        && let Some(home) = parent.ancestors().nth(3)
+    {
+        roots.push(home.join(".local/share/systemd/user"));
+    }
+    roots.extend([
+        PathBuf::from(format!("/run/user/{}/systemd/user", unsafe {
+            libc::geteuid()
+        })),
+        PathBuf::from("/etc/systemd/user"),
+        PathBuf::from("/run/systemd/user"),
+        PathBuf::from("/usr/local/lib/systemd/user"),
+        PathBuf::from("/usr/local/share/systemd/user"),
+        PathBuf::from("/usr/lib/systemd/user"),
+        PathBuf::from("/usr/share/systemd/user"),
+        PathBuf::from("/lib/systemd/user"),
+    ]);
+    let mut drop_ins = vec![format!("{name}.d")];
+    let stem = name
+        .strip_suffix(".service")
+        .ok_or_else(|| state::conflict("Service registration has an invalid suffix."))?;
+    let mut prefix = stem;
+    while let Some(index) = prefix.rfind('-') {
+        drop_ins.push(format!("{}.service.d", &prefix[..=index]));
+        prefix = &prefix[..index];
+    }
+    for root in roots {
+        for drop_in in &drop_ins {
+            match fs::symlink_metadata(root.join(drop_in)) {
+                Ok(_) => return Ok(true),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(state::io_error(error)),
+            }
+        }
+        if systemd_type_drop_in_changes_execution(&root.join("service.d"))? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn systemd_type_drop_in_changes_execution(path: &Path) -> Result<bool, SetupError> {
+    let entries = match fs::read_dir(path) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(state::io_error(error)),
+    };
+    for entry in entries {
+        let path = entry.map_err(state::io_error)?.path();
+        if path.extension().and_then(|extension| extension.to_str()) != Some("conf") {
+            continue;
+        }
+        let bytes = fs::read(path).map_err(state::io_error)?;
+        let text = std::str::from_utf8(&bytes).map_err(|_| {
+            state::conflict(
+                "A systemd service drop-in is not valid UTF-8; preserve and inspect it.",
+            )
+        })?;
+        let mut section = None;
+        for line in text.lines() {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
+                continue;
+            }
+            if let Some(name) = line
+                .strip_prefix('[')
+                .and_then(|line| line.strip_suffix(']'))
+            {
+                section = Some(name);
+                continue;
+            }
+            let (key, _) = line.split_once('=').ok_or_else(|| {
+                state::conflict("A systemd service drop-in is ambiguous; preserve and inspect it.")
+            })?;
+            let key = key.trim();
+            if section == Some("Service")
+                && (key.starts_with("Exec")
+                    || key.starts_with("Root")
+                    || key.starts_with("Environment")
+                    || key.starts_with("Bind")
+                    || key.starts_with("MountImages")
+                    || key.starts_with("Extension")
+                    || key == "TemporaryFileSystem"
+                    || key == "PassEnvironment"
+                    || key == "UnsetEnvironment")
+            {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
+fn compatible_name(
+    platform: Platform,
+    path: &Path,
+    bytes: &[u8],
+    executable: &Path,
+    profile: &Path,
+) -> Compatibility {
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return Compatibility::Unrelated;
+    };
+    match platform {
+        Platform::MacOs => launchd_identity(text, executable, profile),
+        _ => systemd_identity(text, path, executable, profile),
+    }
+}
+
+fn systemd_identity(text: &str, path: &Path, executable: &Path, profile: &Path) -> Compatibility {
+    let required_command = format!(
+        "{} node-runner --profile {}",
+        escape_systemd(executable),
+        escape_systemd(profile)
+    );
+    let mut section = None;
+    let mut fields = BTreeMap::new();
+    let mut claimed = false;
+    let mut ambiguous = false;
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
+            continue;
+        }
+        if let Some(name) = line
+            .strip_prefix('[')
+            .and_then(|line| line.strip_suffix(']'))
+        {
+            if name.is_empty() {
+                ambiguous = true;
+            } else {
+                section = Some(name);
+            }
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            ambiguous = true;
+            continue;
+        };
+        let Some(section) = section else {
+            ambiguous = true;
+            continue;
+        };
+        let key = key.trim();
+        let value = value.trim();
+        claimed |= section == "Service" && key == "ExecStart" && value == required_command;
+        if fields.insert((section, key), value).is_some() {
+            ambiguous = true;
+        }
+    }
+    if !claimed {
+        return Compatibility::Unrelated;
+    }
+    let description = format!("WeForge Radicle node ({})", escape_systemd(profile));
+    let expected = BTreeMap::from([
+        (("Install", "WantedBy"), "default.target"),
+        (("Service", "ExecStart"), required_command.as_str()),
+        (("Service", "Restart"), "on-failure"),
+        (("Service", "RestartSec"), "5"),
+        (("Service", "Type"), "simple"),
+        (("Unit", "Description"), description.as_str()),
+    ]);
+    if ambiguous || fields != expected {
+        return Compatibility::Conflict;
+    }
+    let Some(name) = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .and_then(|name| name.strip_suffix(".service"))
+        .filter(|name| !name.is_empty())
+    else {
+        return Compatibility::Conflict;
+    };
+    Compatibility::Compatible(name.to_owned())
+}
+
+#[derive(Debug)]
+struct XmlNode {
+    name: String,
+    text: String,
+    children: Vec<XmlNode>,
+}
+
+fn launchd_identity(text: &str, executable: &Path, profile: &Path) -> Compatibility {
+    let Some(root) = parse_xml(text) else {
+        return Compatibility::Unrelated;
+    };
+    if root.name != "plist" || !root.text.trim().is_empty() || root.children.len() != 1 {
+        return Compatibility::Unrelated;
+    }
+    let Some(dictionary) = root.children.first() else {
+        return Compatibility::Unrelated;
+    };
+    let (pairs, remainder) = dictionary.children.as_chunks::<2>();
+    if dictionary.name != "dict" || !dictionary.text.trim().is_empty() || !remainder.is_empty() {
+        return Compatibility::Unrelated;
+    }
+    let mut keys = BTreeSet::new();
+    let mut label = None;
+    let mut arguments = None;
+    let mut program = None;
+    let mut ambiguous = false;
+    let mut claimed_arguments = false;
+    let executable = executable.to_string_lossy();
+    let profile = profile.to_string_lossy();
+    let expected = [
+        executable.as_ref(),
+        "node-runner",
+        "--profile",
+        profile.as_ref(),
+    ];
+    for pair in pairs {
+        let Some(key) = simple_xml_text(&pair[0], "key") else {
+            return Compatibility::Unrelated;
+        };
+        if !keys.insert(key) {
+            ambiguous = true;
+        }
+        match key {
+            "Label" => label = simple_xml_text(&pair[1], "string"),
+            "Program" => program = Some(simple_xml_text(&pair[1], "string")),
+            "ProgramArguments" => {
+                if pair[1].name != "array" || !pair[1].text.trim().is_empty() {
+                    return Compatibility::Unrelated;
+                }
+                arguments = pair[1]
+                    .children
+                    .iter()
+                    .map(|node| simple_xml_text(node, "string"))
+                    .collect::<Option<Vec<_>>>();
+                claimed_arguments |= arguments.as_deref() == Some(expected.as_slice());
+            }
+            _ => {}
+        }
+    }
+    if !claimed_arguments {
+        return Compatibility::Unrelated;
+    }
+    if ambiguous || arguments.as_deref() != Some(expected.as_slice()) {
+        return Compatibility::Conflict;
+    }
+    if program.is_some_and(|program| program != Some(executable.as_ref())) {
+        return Compatibility::Conflict;
+    }
+    let Some(label) = label.filter(|label| !label.is_empty()) else {
+        return Compatibility::Conflict;
+    };
+    Compatibility::Compatible(label.to_owned())
+}
+
+fn simple_xml_text<'a>(node: &'a XmlNode, name: &str) -> Option<&'a str> {
+    (node.name == name && node.children.is_empty()).then_some(node.text.as_str())
+}
+
+fn parse_xml(text: &str) -> Option<XmlNode> {
+    let mut position = 0;
+    let mut stack: Vec<XmlNode> = Vec::new();
+    let mut root = None;
+    while position < text.len() {
+        if text.as_bytes()[position] != b'<' {
+            let end = text[position..]
+                .find('<')
+                .map_or(text.len(), |offset| position + offset);
+            let decoded = decode_xml(&text[position..end])?;
+            if let Some(node) = stack.last_mut() {
+                node.text.push_str(&decoded);
+            } else if !decoded.trim().is_empty() {
+                return None;
+            }
+            position = end;
+            continue;
+        }
+        let rest = &text[position..];
+        if rest.starts_with("<!--") {
+            position += rest.find("-->")? + 3;
+            continue;
+        }
+        if rest.starts_with("<?") {
+            position += rest.find("?>")? + 2;
+            continue;
+        }
+        if rest.starts_with("<!DOCTYPE") {
+            position += rest.find('>')? + 1;
+            continue;
+        }
+        if rest.starts_with("<!") {
+            return None;
+        }
+        let end = rest.find('>')?;
+        let mut tag = rest[1..end].trim();
+        position += end + 1;
+        if let Some(name) = tag.strip_prefix('/') {
+            let name = name.trim();
+            if name.is_empty() || name.chars().any(char::is_whitespace) {
+                return None;
+            }
+            let node = stack.pop()?;
+            if node.name != name {
+                return None;
+            }
+            attach_xml_node(node, &mut stack, &mut root)?;
+            continue;
+        }
+        let empty = tag.ends_with('/');
+        if empty {
+            tag = tag[..tag.len() - 1].trim_end();
+        }
+        let name = tag.split_whitespace().next()?;
+        if name.is_empty() {
+            return None;
+        }
+        let node = XmlNode {
+            name: name.to_owned(),
+            text: String::new(),
+            children: Vec::new(),
+        };
+        if empty {
+            attach_xml_node(node, &mut stack, &mut root)?;
+        } else {
+            stack.push(node);
+        }
+    }
+    if stack.is_empty() { root } else { None }
+}
+
+fn attach_xml_node(node: XmlNode, stack: &mut [XmlNode], root: &mut Option<XmlNode>) -> Option<()> {
+    if let Some(parent) = stack.last_mut() {
+        parent.children.push(node);
+    } else if root.replace(node).is_some() {
+        return None;
+    }
+    Some(())
+}
+
+fn decode_xml(text: &str) -> Option<String> {
+    let mut decoded = String::new();
+    let mut rest = text;
+    while let Some(start) = rest.find('&') {
+        decoded.push_str(&rest[..start]);
+        rest = &rest[start + 1..];
+        let end = rest.find(';')?;
+        let entity = &rest[..end];
+        match entity {
+            "amp" => decoded.push('&'),
+            "lt" => decoded.push('<'),
+            "gt" => decoded.push('>'),
+            "quot" => decoded.push('"'),
+            "apos" => decoded.push('\''),
+            _ => {
+                let value = entity
+                    .strip_prefix("#x")
+                    .and_then(|value| u32::from_str_radix(value, 16).ok())
+                    .or_else(|| entity.strip_prefix('#')?.parse().ok())?;
+                decoded.push(char::from_u32(value)?);
+            }
+        }
+        rest = &rest[end + 1..];
+    }
+    decoded.push_str(rest);
+    Some(decoded)
+}
+
+pub fn probe(
+    processes: &Processes,
+    rad: &Path,
+    profile: &Path,
+    did: &str,
+) -> Result<NodeState, SetupError> {
+    let rad = rad
+        .to_str()
+        .ok_or_else(|| state::conflict("Radicle path is not UTF-8."))?;
+    let output = processes.execute(
+        profile,
+        rad,
+        &["node", "status", "--only", "nid"],
+        Duration::from_secs(10),
+    )?;
+    if !output.status.success() {
+        return Ok(NodeState::Stopped);
+    }
+    let observed = output.stdout.trim();
+    let expected = did.strip_prefix("did:key:").unwrap_or(did);
+    if observed.is_empty() {
+        Ok(NodeState::Stopped)
+    } else if observed == expected {
+        Ok(NodeState::Healthy)
+    } else {
+        Ok(NodeState::Foreign)
+    }
+}
+
+pub fn start(
+    processes: &Processes,
+    rad: &Path,
+    profile: &Path,
+    passphrase: Option<&str>,
+) -> Result<(), SetupError> {
+    let rad = rad
+        .to_str()
+        .ok_or_else(|| state::conflict("Radicle path is not UTF-8."))?;
+    let output = if let Some(passphrase) = passphrase {
+        processes.execute_with_variable(
+            profile,
+            rad,
+            &["node", "start"],
+            Duration::from_secs(30),
+            std::ffi::OsStr::new("RAD_PASSPHRASE"),
+            std::ffi::OsStr::new(passphrase),
+        )?
+    } else {
+        processes.execute(profile, rad, &["node", "start"], Duration::from_secs(30))?
+    };
+    output.status.success().then_some(()).ok_or_else(|| {
+        SetupError::new(
+            crate::report::ErrorCode::NodeUnavailable,
+            "The native Radicle node did not start.",
+        )
+    })
+}
+
+pub fn start_protected(
+    processes: &Processes,
+    node: &Path,
+    rad: &Path,
+    profile: &Path,
+    did: &str,
+    passphrase: &str,
+) -> Result<(), SetupError> {
+    use std::process::{Command, Stdio};
+    let mut child = Command::new(node)
+        .env_clear()
+        .envs(&processes.variables)
+        .env("RAD_PASSPHRASE", passphrase)
+        .current_dir(profile)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .process_group(0)
+        .spawn()
+        .map_err(state::io_error)?;
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    let result = (|| loop {
+        if let Err(error) = processes.check_cancelled() {
+            break Err(error);
+        }
+        match probe(processes, rad, profile, did) {
+            Ok(NodeState::Healthy) => break Ok(()),
+            Ok(NodeState::Foreign) => {
+                break Err(state::conflict("Another identity owns the node socket."));
+            }
+            Err(error) => break Err(error),
+            _ => {}
+        }
+        if child.try_wait().map_err(state::io_error)?.is_some()
+            || std::time::Instant::now() >= deadline
+        {
+            if probe(processes, rad, profile, did)? == NodeState::Healthy {
+                break Ok(());
+            }
+            break Err(SetupError::new(
+                crate::report::ErrorCode::NodeUnavailable,
+                "The passphrase-started node did not become healthy; check the credential and resume.",
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    })();
+    if result.is_err() {
+        crate::process::terminate(&mut child)?;
+    }
+    result
+}
+
+pub fn run_runner(profile: &Path) -> Result<(), SetupError> {
+    let profile = fs::canonicalize(profile).map_err(state::io_error)?;
+    let home = std::env::var_os("HOME")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| profile.parent().unwrap_or(Path::new("/")).to_path_buf());
+    let mut processes = Processes::new(&home);
+    processes
+        .variables
+        .insert("RAD_HOME".into(), profile.as_os_str().to_owned());
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    processes.variables.insert("PATH".into(), path.clone());
+    let saved = runner_tools_path(&home, &profile);
+    let selected = if state::exists(&saved)? {
+        let file = state::secure_file(&saved)?;
+        let paths = serde_json::from_reader(file)
+            .map_err(|_| state::conflict("Invalid saved runner toolset."))?;
+        crate::tools::validate_composed(paths, &processes)?
+    } else {
+        let path = std::env::join_paths(
+            std::env::split_paths(&path).chain(std::iter::once(home.join(".local/bin"))),
+        )
+        .map_err(|_| state::conflict("Invalid runner PATH."))?;
+        crate::tools::discover_on_path(&path, &processes)?
+    };
+    crate::tools::configure_execution(&home, &selected.paths, &mut processes)?;
+    // Serialize WeForge runners for this profile. A native node remains governed
+    // by its own socket lock; never stop a reused process to take ownership.
+    let lock_path = saved.with_extension("lock");
+    fs::create_dir_all(lock_path.parent().unwrap()).map_err(state::io_error)?;
+    let lock = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(lock_path)
+        .map_err(state::io_error)?;
+    use std::os::fd::AsRawFd;
+    if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+        return Err(SetupError::new(
+            crate::report::ErrorCode::Busy,
+            "A runner already supervises this profile.",
+        ));
+    }
+    loop {
+        let info = match crate::radicle::inspect_profile_with(&profile, None, &processes)? {
+            crate::radicle::ProfileState::Ready(info) => info,
+            crate::radicle::ProfileState::Absent => {
+                return Err(state::conflict("Node runner profile is absent."));
+            }
+        };
+        let rad = selected.paths["rad"].clone();
+        match probe(&processes, &rad, &profile, &info.did)? {
+            NodeState::Healthy => {
+                std::thread::sleep(Duration::from_millis(250));
+                continue;
+            }
+            NodeState::Foreign => {
+                return Err(state::conflict(
+                    "Another identity owns the profile socket; the runner will not start a node.",
+                ));
+            }
+            NodeState::Stopped => {}
+        }
+        let passphrase = std::env::var("RAD_PASSPHRASE")
+            .ok()
+            .filter(|p| !p.is_empty());
+        if info.encrypted && passphrase.is_none() {
+            return Err(SetupError::new(
+                crate::report::ErrorCode::UnlockRequired,
+                "Protected node startup requires a passphrase at each login. Start weforge node-runner --profile with RAD_PASSPHRASE supplied for that invocation.",
+            ));
+        }
+        let socket = profile.join("node/control.sock");
+        let cleanup_deadline = std::time::Instant::now() + Duration::from_secs(1);
+        while state::exists(&socket)? && std::time::Instant::now() < cleanup_deadline {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        if state::exists(&socket)? {
+            return Err(SetupError::new(
+                crate::report::ErrorCode::NodeUnavailable,
+                format!(
+                    "{} remains after node health disappeared. Inspect native node processes and run rad node status; stop the owning process with rad node stop. Remove the socket only after verifying it is stale, then restart this runner. It was not replaced automatically.",
+                    socket.display()
+                ),
+            ));
+        }
+        if let Some(passphrase) = passphrase {
+            processes
+                .variables
+                .insert("RAD_PASSPHRASE".into(), passphrase.into());
+        }
+        let node = selected.paths["radicle-node"].clone();
+        let error = std::process::Command::new(&node)
+            .env_clear()
+            .envs(&processes.variables)
+            .current_dir(&home)
+            .exec();
+        return Err(SetupError::new(
+            crate::report::ErrorCode::NodeUnavailable,
+            format!("Could not execute {}: {error}", node.display()),
+        ));
+    }
+}
+
+fn runner_tools_path(home: &Path, profile: &Path) -> PathBuf {
+    let key = format!(
+        "{:x}",
+        Sha256::digest(profile.as_os_str().as_encoded_bytes())
+    );
+    state::root(home)
+        .parent()
+        .unwrap()
+        .join("node-tools")
+        .join(format!("{key}.json"))
+}
+
+pub fn save_runner_tools(
+    home: &Path,
+    profile: &Path,
+    paths: &BTreeMap<String, PathBuf>,
+) -> Result<(), SetupError> {
+    let path = runner_tools_path(home, profile);
+    state::plain_path(&path)?;
+    fs::create_dir_all(path.parent().unwrap()).map_err(state::io_error)?;
+    state::atomic_write(
+        &path,
+        &serde_json::to_vec(paths)
+            .map_err(|_| state::conflict("Cannot serialize runner tools."))?,
+    )
+}

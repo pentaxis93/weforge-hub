@@ -1,0 +1,663 @@
+mod support;
+use std::fs;
+use support::*;
+#[test]
+fn public_default_and_explicit_public_have_no_effects() {
+    for args in [
+        vec!["new", "garden", "--json"],
+        vec!["new", "garden", "--public", "--json"],
+    ] {
+        let f = Fixture::new();
+        let out = f.cli(&args);
+        let v = json(&out, 1, "public_unavailable");
+        assert_eq!(v["status"], "error");
+        assert_eq!(fs::read_dir(&f.parent).unwrap().count(), 0);
+        assert_eq!(fs::read_dir(&f.home).unwrap().count(), 0);
+    }
+}
+#[test]
+fn invalid_inputs_fail_before_effects() {
+    for name in ["", ".", "..", "a/b", "a\\b", "bad\nname", "white space"] {
+        let f = Fixture::new();
+        json(
+            &f.cli(&["new", name, "--private", "--alias", "alice", "--json"]),
+            2,
+            "invalid_input",
+        );
+        assert_eq!(fs::read_dir(&f.parent).unwrap().count(), 0);
+        assert_eq!(fs::read_dir(&f.home).unwrap().count(), 0);
+    }
+    for alias in ["white space", "123456789012345678901234567890123"] {
+        let f = Fixture::new();
+        json(
+            &f.cli(&["new", "garden", "--private", "--alias", alias, "--json"]),
+            2,
+            "invalid_input",
+        );
+        assert_eq!(fs::read_dir(&f.parent).unwrap().count(), 0);
+        assert_eq!(fs::read_dir(&f.home).unwrap().count(), 0);
+    }
+}
+#[test]
+fn missing_alias_and_conflicting_flags_do_not_prompt() {
+    let f = Fixture::new();
+    json(
+        &f.cli(&["new", "garden", "--private", "--json"]),
+        2,
+        "invalid_input",
+    );
+    json(
+        &f.cli(&["new", "garden", "--private", "--public", "--json"]),
+        2,
+        "invalid_input",
+    );
+    json(
+        &f.cli(&[
+            "new",
+            "garden",
+            "--private",
+            "--alias",
+            "alice",
+            "--protect-key",
+            "--json",
+        ]),
+        2,
+        "credential_required",
+    );
+    assert_eq!(fs::read_dir(&f.home).unwrap().count(), 0);
+}
+#[test]
+fn json_has_fixed_keys_and_verified_ready_result() {
+    let f = Fixture::new();
+    let out = f.cli(&["new", "garden", "--private", "--alias", "alice", "--json"]);
+    let v = ready_json(&out);
+    let mut keys: Vec<_> = v.as_object().unwrap().keys().map(String::as_str).collect();
+    keys.sort();
+    assert_eq!(
+        keys,
+        vec![
+            "error",
+            "initial_commit",
+            "next_steps",
+            "path",
+            "resume",
+            "rid",
+            "schema_version",
+            "status",
+            "visibility",
+            "warnings"
+        ]
+    );
+    assert_eq!(v["schema_version"], 1);
+    assert_eq!(v["status"], "ready");
+    assert_eq!(v["visibility"], "private");
+    assert_eq!(v["path"], f.parent.join("garden").to_str().unwrap());
+    assert!(v["rid"].as_str().unwrap().starts_with("rad:"));
+    let head = f.git(&f.parent.join("garden"), &["rev-parse", "HEAD"]);
+    assert!(head.status.success());
+    assert_eq!(
+        v["initial_commit"],
+        String::from_utf8(head.stdout).unwrap().trim()
+    );
+    assert!(v["resume"].is_null());
+    assert!(v["error"].is_null());
+    assert!(!v["next_steps"].as_array().unwrap().is_empty());
+}
+#[test]
+fn help_version_and_parse_errors_use_correct_exit() {
+    let f = Fixture::new();
+    for flag in ["--help", "--version"] {
+        assert!(f.cli(&[flag]).status.success());
+    }
+    let init_help = f.cli(&["init", "--help"]);
+    assert!(init_help.status.success());
+    let help = String::from_utf8(init_help.stdout).unwrap();
+    assert!(help.contains("safely add collaboration guidance"));
+    assert!(help.contains("Preserve every occupied setup path"));
+    json(&f.cli(&["new", "--json"]), 2, "invalid_input");
+    json(
+        &f.cli(&["new", "garden", "--timeout", "3", "--json"]),
+        2,
+        "invalid_input",
+    );
+}
+#[test]
+fn init_rejects_non_git_and_adopts_an_ordinary_worktree() {
+    let f = Fixture::new();
+    json(&f.cli(&["init", "--json"]), 1, "not_git");
+    assert!(f.git(&f.parent, &["init", "--template="]).status.success());
+    let ready = ready_json(&f.cli(&["init", "--private", "--alias", "alice", "--json"]));
+    assert_eq!(ready["status"], "ready");
+    assert_eq!(f.state()["schema_version"], 2);
+}
+
+#[test]
+fn non_tty_output_is_json_without_explicit_json_flag() {
+    let f = Fixture::new();
+    let out = f.cli(&["new", "garden"]);
+    assert!(
+        serde_json::from_slice::<serde_json::Value>(&out.stdout).is_ok(),
+        "automation must receive JSON: {out:?}"
+    );
+    json(&out, 1, "public_unavailable");
+}
+
+#[test]
+fn secrets_and_native_output_never_reach_result_or_journal() {
+    let f = Fixture::new();
+    let out = f
+        .command()
+        .env("RAD_PASSPHRASE", "swordfish-secret")
+        .args([
+            "new",
+            "garden",
+            "--private",
+            "--alias",
+            "alice",
+            "--protect-key",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    let result = ready_json(&out);
+    assert!(
+        result["warnings"].as_array().unwrap().iter().any(|w| w
+            .as_str()
+            .unwrap()
+            .contains("each login")
+            && w.as_str().unwrap().contains("passphrase")),
+        "protected startup must explain later login unlock"
+    );
+    for bytes in [out.stdout, out.stderr, fs::read(f.journal()).unwrap()] {
+        assert!(!String::from_utf8_lossy(&bytes).contains("swordfish-secret"));
+    }
+    assert_eq!(f.state()["policy"]["protect_key"], true);
+}
+
+#[test]
+fn terminal_visibility_defaults_public_and_accepts_explicit_private_choice() {
+    let f = Fixture::new();
+    let (exit, out) = terminal(&f, &["new", "garden"], b"\n");
+    assert_eq!(exit, 1);
+    assert!(out.contains("Public — accessible to anyone"));
+    assert!(out.contains("public_unavailable"));
+    assert!(!f.parent.join("garden").exists());
+    assert_eq!(fs::read_dir(&f.home).unwrap().count(), 0);
+    let f = Fixture::new();
+    let (exit, out) = terminal(&f, &["new", "garden"], b"Private\nalice\n");
+    assert_eq!(exit, 0);
+    assert!(out.contains("Visibility: Private"));
+    assert!(out.contains("Status: ready"));
+    assert_eq!(f.state()["policy"]["alias"], "alice");
+}
+
+#[test]
+fn json_suppresses_terminal_prompts_and_explicit_visibility_bypasses_menu() {
+    let f = Fixture::new();
+    let (exit, out) = terminal(&f, &["new", "garden", "--json"], b"");
+    assert_eq!(exit, 1);
+    let value: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(value["error"]["code"], "public_unavailable");
+    let (exit, out) = terminal(&f, &["new", "garden", "--private", "--alias", "alice"], b"");
+    assert_eq!(exit, 0);
+    assert!(!out.contains("Enter Public or Private"));
+    assert!(!out.contains("Native identity alias"));
+    assert!(out.contains("Status: ready"));
+}
+
+#[test]
+fn interactive_key_protection_uses_hidden_confirmed_input() {
+    let f = Fixture::new();
+    let (exit, out) = terminal_steps(
+        &f,
+        &[
+            "new",
+            "garden",
+            "--private",
+            "--alias",
+            "alice",
+            "--protect-key",
+        ],
+        &[
+            ("Enter key passphrase:", b"disposable-secret\n"),
+            ("Confirm key passphrase:", b"disposable-secret\n"),
+        ],
+    );
+    assert_eq!(exit, 0, "{out}");
+    assert!(out.contains("Enter key passphrase:"), "{out}");
+    assert!(out.contains("Confirm key passphrase:"), "{out}");
+    assert!(!out.contains("disposable-secret"), "{out}");
+}
+
+fn ready_json(out: &std::process::Output) -> serde_json::Value {
+    let value: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(out.status.code(), Some(0), "{value}");
+    assert_eq!(value["status"], "ready");
+    assert!(value["error"].is_null());
+    value
+}
+
+#[test]
+fn cli_preserves_session_environment_for_user_manager_and_git() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fixture::new();
+    let bin = f.temp.path().join("weforge-tools");
+    weforge::radicle::authenticate_new(
+        &f.env().processes,
+        &bin.join("rad"),
+        &f.home.join(".radicle"),
+        "alice",
+        None,
+    )
+    .unwrap();
+    let manager = bin.join("systemctl");
+    let original = fs::read_to_string(&manager).unwrap();
+    fs::write(&manager, original.replacen("#!/bin/sh\n", "#!/bin/sh\n test \"$XDG_RUNTIME_DIR\" = /test/runtime || exit 71\n test \"$DBUS_SESSION_BUS_ADDRESS\" = unix:path=/test/bus || exit 72\n", 1)).unwrap();
+    let git = bin.join("git");
+    fs::write(&git, "#!/bin/sh\nif [ \"$1\" != --version ]; then test \"$SSH_AUTH_SOCK\" = /test/agent || exit 73; fi\nexec /usr/bin/git \"$@\"\n").unwrap();
+    fs::set_permissions(git, fs::Permissions::from_mode(0o700)).unwrap();
+    let out = f
+        .command()
+        .env("XDG_RUNTIME_DIR", "/test/runtime")
+        .env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/test/bus")
+        .env("SSH_AUTH_SOCK", "/test/agent")
+        .args([
+            "new",
+            "garden",
+            "--private",
+            "--alias",
+            "alice",
+            "--no-commit",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    json(&out, 1, "initial_commit_required");
+}
+
+#[test]
+fn protected_runner_declines_without_passphrase_and_reports_unlock() {
+    let f = Fixture::new();
+    let profile = f.home.join(".radicle");
+    support::create_profile(&profile, "alice", Some("runner-secret"));
+    let env = f.env();
+    let out = env
+        .processes
+        .execute(
+            &f.home,
+            env!("CARGO_BIN_EXE_weforge"),
+            &["node-runner", "--profile", profile.to_str().unwrap()],
+            std::time::Duration::from_secs(1),
+        )
+        .expect("locked runner must return promptly");
+    assert!(
+        out.status.success(),
+        "unlock is an expected login limitation, not a restartable crash"
+    );
+    let out = f
+        .command()
+        .args(["node-runner", "--profile", profile.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(String::from_utf8_lossy(&out.stderr).contains("unlock_required"));
+    assert!(!profile.join(".weforge-test-node-running").exists());
+}
+
+#[test]
+fn runner_monitors_reused_node_and_takes_over_only_after_it_stops() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fixture::new();
+    let profile = f.home.join(".radicle");
+    let info = support::create_profile(&profile, "alice", None);
+    let bin = f.temp.path().join("weforge-tools");
+    fs::write(
+        bin.join("rad"),
+        format!(
+            r#"#!/bin/sh
+if [ "$1" = --version ]; then echo 'rad 1.10.3'; exit 0; fi
+if [ ! -f "$RAD_HOME/.probed" ]; then : > "$RAD_HOME/.probed"; echo '{}'; exit 0; fi
+exit 1
+"#,
+            info.did.strip_prefix("did:key:").unwrap()
+        ),
+    )
+    .unwrap();
+    fs::write(bin.join("radicle-node"), "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'radicle-node 1.10.3'; exit 0; fi\n: > \"$RAD_HOME/.taken-over\"\n").unwrap();
+    fs::set_permissions(bin.join("radicle-node"), fs::Permissions::from_mode(0o700)).unwrap();
+    let out = f
+        .env()
+        .processes
+        .execute(
+            &f.home,
+            env!("CARGO_BIN_EXE_weforge"),
+            &["node-runner", "--profile", profile.to_str().unwrap()],
+            std::time::Duration::from_secs(4),
+        )
+        .unwrap();
+    assert!(out.status.success());
+    assert!(
+        profile.join(".taken-over").exists(),
+        "runner must remain to observe node disappearance and take over"
+    );
+}
+
+#[test]
+fn runner_validates_tools_before_executing_them() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fixture::new();
+    let profile = f.home.join(".radicle");
+    support::create_profile(&profile, "alice", None);
+    let earlier = f.temp.path().join("bad-tools");
+    fs::create_dir(&earlier).unwrap();
+    fs::write(earlier.join("radicle-node"), "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'radicle-node 0.1.0'; exit 0; fi\n: > \"$HOME/.wrong-runner\"\nexit 9\n").unwrap();
+    fs::set_permissions(
+        earlier.join("radicle-node"),
+        fs::Permissions::from_mode(0o700),
+    )
+    .unwrap();
+    let out = f
+        .command()
+        .env(
+            "PATH",
+            std::env::join_paths(
+                std::iter::once(earlier).chain(std::env::split_paths(&f.tool_path)),
+            )
+            .unwrap(),
+        )
+        .args(["node-runner", "--profile", profile.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(!f.home.join(".wrong-runner").exists());
+    assert!(out.status.success());
+}
+
+fn stalled_agent_case(cancel: bool) {
+    use std::{
+        os::unix::net::UnixListener,
+        sync::mpsc,
+        time::{Duration, Instant},
+    };
+    let f = Fixture::new();
+    support::create_profile(&f.home.join(".radicle"), "alice", Some("agent-secret"));
+    let socket = f.temp.path().join("agent.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let (accepted_tx, accepted_rx) = mpsc::channel();
+    let (stop_tx, stop_rx) = mpsc::channel();
+    let server = std::thread::spawn(move || {
+        let (_connection, _) = listener.accept().unwrap();
+        accepted_tx.send(()).unwrap();
+        let _ = stop_rx.recv();
+    });
+    let mut child = f
+        .command()
+        .env("SSH_AUTH_SOCK", &socket)
+        .args(["new", "garden", "--private", "--json"])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    accepted_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    if cancel {
+        unsafe {
+            libc::kill(child.id() as i32, libc::SIGTERM);
+        }
+    }
+    let deadline = Instant::now() + Duration::from_secs(if cancel { 2 } else { 12 });
+    let mut timed_out = false;
+    while child.try_wait().unwrap().is_none() {
+        if Instant::now() >= deadline {
+            timed_out = true;
+            child.kill().unwrap();
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let out = child.wait_with_output().unwrap();
+    stop_tx.send(()).unwrap();
+    server.join().unwrap();
+    assert!(
+        !timed_out,
+        "agent operation must obey the deadline and cancellation"
+    );
+    json(
+        &out,
+        if cancel { 143 } else { 2 },
+        if cancel {
+            "interrupted"
+        } else {
+            "credential_required"
+        },
+    );
+    assert!(
+        !f.parent.join("garden").exists(),
+        "preflight failure must remain before project effects"
+    );
+}
+
+#[test]
+fn stalled_agent_obeys_execution_deadline() {
+    stalled_agent_case(false);
+}
+#[test]
+fn stalled_agent_obeys_cancellation() {
+    stalled_agent_case(true);
+}
+
+#[test]
+fn init_discovery_uses_a_validated_git() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fixture::new();
+    assert!(f.git(&f.parent, &["init", "--template="]).status.success());
+    let bin = f.temp.path().join("bad-init-tools");
+    fs::create_dir(&bin).unwrap();
+    fs::write(
+        bin.join("git"),
+        "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'git version 2.0.0'; exit 0; fi\nexit 9\n",
+    )
+    .unwrap();
+    fs::set_permissions(bin.join("git"), fs::Permissions::from_mode(0o700)).unwrap();
+    let out = f
+        .command()
+        .env(
+            "PATH",
+            std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(&f.tool_path)))
+                .unwrap(),
+        )
+        .args(["init", "--private", "--alias", "alice", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(ready_json(&out)["status"], "ready");
+}
+
+#[test]
+fn runner_preserves_stale_socket_and_reports_recovery() {
+    let f = Fixture::new();
+    let profile = f.home.join(".radicle");
+    support::create_profile(&profile, "alice", None);
+    let socket = profile.join("node/control.sock");
+    drop(std::os::unix::net::UnixListener::bind(&socket).unwrap());
+    let out = f
+        .command()
+        .args(["node-runner", "--profile", profile.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("node_unavailable"));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("control.sock"));
+    assert!(fs::symlink_metadata(socket).is_ok());
+}
+
+#[test]
+fn fresh_adoption_rejections_preserve_repository_and_setup_state() {
+    for case in [
+        "public",
+        "default",
+        "foreign_pointer",
+        "missing_journal",
+        "multiple_pointer",
+        "empty_pointer",
+        "rad_remote",
+        "native_url",
+        "native_pushurl",
+        "detached",
+        "git_file",
+        "git_symlink",
+        "common_dir",
+        "basename",
+        "bad_config",
+    ] {
+        let f = Fixture::new();
+        let mut root = independent(&f, true);
+        let mut args = vec![
+            "init",
+            "--private",
+            "--no-update-existing",
+            "--alias",
+            "alice",
+            "--json",
+        ];
+        let expected = match case {
+            "public" => {
+                args[1] = "--public";
+                "public_unavailable"
+            }
+            "default" => {
+                args.retain(|s| *s != "--private");
+                "public_unavailable"
+            }
+            "foreign_pointer" | "empty_pointer" | "missing_journal" | "multiple_pointer" => {
+                let journal = weforge::state::journal_path(&f.home, &root);
+                let value = match case {
+                    "foreign_pointer" => "/foreign",
+                    "empty_pointer" => "",
+                    _ => journal.to_str().unwrap(),
+                };
+                assert!(
+                    f.git(&root, &["config", "weforge.operation", value])
+                        .status
+                        .success()
+                );
+                if case == "multiple_pointer" {
+                    assert!(
+                        f.git(&root, &["config", "--add", "weforge.operation", value])
+                            .status
+                            .success()
+                    );
+                }
+                "state_conflict"
+            }
+            "rad_remote" | "native_url" | "native_pushurl" => {
+                let (key, value) = match case {
+                    "rad_remote" => ("remote.rad.fetch", "+refs/*:refs/*"),
+                    "native_url" => ("remote.other.url", "rad:foreign"),
+                    _ => ("remote.other.pushurl", "rad:foreign"),
+                };
+                assert!(f.git(&root, &["config", key, value]).status.success());
+                "unowned_radicle_repository"
+            }
+            "detached" => {
+                assert!(f.git(&root, &["checkout", "--detach"]).status.success());
+                "unowned_repository"
+            }
+            "git_file" | "git_symlink" => {
+                let git = f.parent.join("separate-git");
+                fs::rename(root.join(".git"), &git).unwrap();
+                if case == "git_file" {
+                    fs::write(root.join(".git"), format!("gitdir: {}\n", git.display())).unwrap();
+                } else {
+                    std::os::unix::fs::symlink(git, root.join(".git")).unwrap();
+                }
+                "unowned_repository"
+            }
+            "common_dir" => {
+                fs::write(root.join(".git/commondir"), ".\n").unwrap();
+                "unowned_repository"
+            }
+            "basename" => {
+                let renamed = f.parent.join("invalid name");
+                fs::rename(&root, &renamed).unwrap();
+                root = renamed;
+                "invalid_input"
+            }
+            _ => {
+                fs::write(root.join(".git/config"), "[invalid").unwrap();
+                "not_git"
+            }
+        };
+        let before = snapshot(f.temp.path());
+        let out = f
+            .command()
+            .current_dir(root.join("sub"))
+            .args(&args)
+            .output()
+            .unwrap();
+        json(
+            &out,
+            if expected == "invalid_input" { 2 } else { 1 },
+            expected,
+        );
+        assert!(
+            snapshot(f.temp.path()) == before,
+            "{case}: rejection changed repository or setup state"
+        );
+    }
+}
+
+#[test]
+fn adoption_rejects_non_worktrees_and_linked_worktrees_without_effects() {
+    for kind in ["non_git", "bare", "linked"] {
+        let f = Fixture::new();
+        let root = match kind {
+            "non_git" => f.parent.clone(),
+            "bare" => {
+                let root = f.parent.join("bare");
+                assert!(
+                    f.git(
+                        &f.parent,
+                        &["init", "--bare", "--template=", root.to_str().unwrap()]
+                    )
+                    .status
+                    .success()
+                );
+                root
+            }
+            _ => {
+                let root = independent(&f, true);
+                let linked = f.parent.join("linked");
+                assert!(
+                    f.git(
+                        &root,
+                        &["worktree", "add", "-b", "linked", linked.to_str().unwrap()]
+                    )
+                    .status
+                    .success()
+                );
+                linked
+            }
+        };
+        let before = snapshot(f.temp.path());
+        let out = f
+            .command()
+            .current_dir(root)
+            .args([
+                "init",
+                "--private",
+                "--no-update-existing",
+                "--alias",
+                "alice",
+                "--json",
+            ])
+            .output()
+            .unwrap();
+        json(
+            &out,
+            1,
+            if kind == "linked" {
+                "unowned_repository"
+            } else {
+                "not_git"
+            },
+        );
+        assert!(snapshot(f.temp.path()) == before, "{kind}");
+    }
+}
