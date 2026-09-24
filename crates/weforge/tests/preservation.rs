@@ -38,14 +38,14 @@ fn finished(f: &Fixture) {
 fn generated_tree_has_exact_content_and_relative_skill_link() {
     let f = Fixture::new();
     finished(&f);
-    let p = f.parent.join("garden");
+    let p = f.parent.join("my-project");
     assert_eq!(
         git(&f, &p, &["ls-tree", "-r", "--name-only", "HEAD"]),
         ".agents/skills/weforge-radicle/SKILL.md\n.claude/skills/weforge-radicle\nAGENTS.md\nCLAUDE.md\nCONTRIBUTING.md\nREADME.md"
     );
     assert_eq!(
         fs::read_to_string(p.join("README.md")).unwrap(),
-        "# garden\n\nSee [CONTRIBUTING.md](CONTRIBUTING.md) for issues and contributions.\n"
+        "# my\\-project\n\nSee [CONTRIBUTING.md](CONTRIBUTING.md) for issues and contributions.\n"
     );
     assert!(
         git(
@@ -88,7 +88,7 @@ fn attribution_fields_are_reused_independently_including_includes() {
         )
         .unwrap();
         finished(&f);
-        let p = f.parent.join("garden");
+        let p = f.parent.join("my-project");
         assert_eq!(git(&f, &p, &["branch", "--show-current"]), "trunk");
         assert_eq!(
             git(&f, &p, &["show", "-s", "--format=%an"]),
@@ -124,7 +124,7 @@ fn attribution_fields_are_reused_independently_including_includes() {
 fn setup_commit_preserves_parent_staged_unstaged_and_unrelated_deletions() {
     let f = Fixture::new();
     pause(&f);
-    let p = f.parent.join("garden");
+    let p = f.parent.join("my-project");
     git(&f, &p, &["config", "user.name", "User"]);
     git(&f, &p, &["config", "user.email", "user@example.test"]);
     for path in ["mixed", "deleted", "unstaged-deleted"] {
@@ -168,7 +168,7 @@ fn occupied_paths_and_symlink_ancestors_are_actionable_conflicts() {
     for kind in ["readme", "skill", "ancestor", "ignored"] {
         let f = Fixture::new();
         pause(&f);
-        let p = f.parent.join("garden");
+        let p = f.parent.join("my-project");
         match kind {
             "readme" => fs::write(p.join("README.md"), "precious").unwrap(),
             "skill" => {
@@ -200,7 +200,7 @@ fn no_commit_preserves_index_and_requires_manual_initial_commit() {
         run(r.clone(), &mut f.env()).unwrap_err().code,
         "initial_commit_required"
     );
-    let p = f.parent.join("garden");
+    let p = f.parent.join("my-project");
     assert!(!p.join(".git/index").exists());
     git(
         &f,
@@ -226,7 +226,7 @@ fn no_commit_preserves_index_and_requires_manual_initial_commit() {
 fn native_signing_failure_is_actionable_and_does_not_publish() {
     let f = Fixture::new();
     pause(&f);
-    let p = f.parent.join("garden");
+    let p = f.parent.join("my-project");
     git(&f, &p, &["config", "commit.gpgsign", "true"]);
     git(&f, &p, &["config", "gpg.program", "/bin/false"]);
     let e = run(request(), &mut f.env()).unwrap_err();
@@ -242,7 +242,7 @@ fn native_signing_failure_is_actionable_and_does_not_publish() {
 fn setup_bypasses_hooks_and_clean_filters_without_changing_config() {
     let f = Fixture::new();
     pause(&f);
-    let p = f.parent.join("garden");
+    let p = f.parent.join("my-project");
     let hook = p.join(".git/hooks/pre-commit");
     fs::create_dir_all(hook.parent().unwrap()).unwrap();
     fs::write(&hook, "#!/bin/sh\ntouch hook-ran\nexit 1\n").unwrap();
@@ -259,7 +259,7 @@ fn setup_bypasses_hooks_and_clean_filters_without_changing_config() {
     assert!(!p.join("filter-ran").exists());
     assert_eq!(
         git(&f, &p, &["show", "HEAD:README.md"]),
-        "# garden\n\nSee [CONTRIBUTING.md](CONTRIBUTING.md) for issues and contributions."
+        "# my\\-project\n\nSee [CONTRIBUTING.md](CONTRIBUTING.md) for issues and contributions."
     );
 }
 
@@ -304,7 +304,7 @@ fn each_publication_boundary_recovers_or_blocks_unproven_effects() {
             assert_eq!(
                 git(
                     &f,
-                    &f.parent.join("garden"),
+                    &f.parent.join("my-project"),
                     &["rev-list", "--count", "HEAD"]
                 ),
                 "1",
@@ -318,7 +318,7 @@ fn each_publication_boundary_recovers_or_blocks_unproven_effects() {
 fn completed_commit_preserves_later_history_staging_and_scaffold_edits() {
     let f = Fixture::new();
     finished(&f);
-    let p = f.parent.join("garden");
+    let p = f.parent.join("my-project");
     let initial = git(&f, &p, &["rev-parse", "HEAD"]);
     fs::write(p.join("README.md"), "edited\n").unwrap();
     git(&f, &p, &["add", "README.md"]);
@@ -343,7 +343,7 @@ fn completed_commit_preserves_later_history_staging_and_scaffold_edits() {
 fn changed_staging_after_ref_publication_is_preserved_and_requires_reconciliation() {
     let f = Fixture::new();
     interrupt_at(&f, Boundary::RefPublished);
-    let p = f.parent.join("garden");
+    let p = f.parent.join("my-project");
     let head = git(&f, &p, &["rev-parse", "HEAD"]);
     fs::write(p.join("precious"), "staged").unwrap();
     git(&f, &p, &["add", "precious"]);
@@ -359,7 +359,7 @@ fn changed_staging_after_ref_publication_is_preserved_and_requires_reconciliatio
 fn changed_head_after_candidate_preparation_is_preserved() {
     let f = Fixture::new();
     interrupt_at(&f, Boundary::CommitPrepared);
-    let p = f.parent.join("garden");
+    let p = f.parent.join("my-project");
     fs::write(p.join("precious"), "commit").unwrap();
     git(&f, &p, &["add", "precious"]);
     git(&f, &p, &["commit", "-m", "later"]);
@@ -376,7 +376,7 @@ fn changed_head_after_candidate_preparation_is_preserved() {
 fn manual_resolution_after_unrecorded_commit_preserves_user_content() {
     let f = Fixture::new();
     interrupt_at(&f, Boundary::CommitCreated);
-    let p = f.parent.join("garden");
+    let p = f.parent.join("my-project");
     fs::write(p.join("README.md"), "manual choice").unwrap();
     git(
         &f,
@@ -405,7 +405,7 @@ fn edited_or_staged_generated_paths_stop_before_head_changes() {
     for staged in [false, true] {
         let f = Fixture::new();
         interrupt_at(&f, Boundary::ScaffoldComplete);
-        let p = f.parent.join("garden");
+        let p = f.parent.join("my-project");
         if staged {
             git(&f, &p, &["add", "README.md"]);
         } else {
@@ -428,7 +428,7 @@ fn edited_or_staged_generated_paths_stop_before_head_changes() {
 fn existing_parent_setup_content_is_never_overwritten_by_setup_commit() {
     let f = Fixture::new();
     pause(&f);
-    let p = f.parent.join("garden");
+    let p = f.parent.join("my-project");
     git(&f, &p, &["config", "user.name", "User"]);
     git(&f, &p, &["config", "user.email", "user@example.test"]);
     fs::write(p.join("README.md"), "history content").unwrap();
@@ -458,7 +458,7 @@ fn skipped_custom_guidance_is_preserved_and_warned() {
         }
     }));
     assert_eq!(run(r.clone(), &mut env).unwrap_err().code, "interrupted");
-    let p = f.parent.join("garden");
+    let p = f.parent.join("my-project");
     fs::write(p.join("AGENTS.md"), "custom instructions").unwrap();
     fs::write(p.join("AGENTS.override.md"), "override").unwrap();
     fs::create_dir_all(p.join(".agents/skills/weforge-radicle")).unwrap();
@@ -499,13 +499,13 @@ fn conflicting_attribution_environment_is_rejected_by_cli() {
     let out = f
         .command()
         .env("GIT_AUTHOR_NAME", "Imposter")
-        .args(["new", "garden", "--private", "--alias", "alice", "--json"])
+        .args(["new", "my-project", "--private", "--alias", "alice", "--json"])
         .output()
         .unwrap();
     let value: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(value["error"]["code"], "state_conflict");
     assert!(
-        !f.git(&f.parent.join("garden"), &["rev-parse", "--verify", "HEAD"])
+        !f.git(&f.parent.join("my-project"), &["rev-parse", "--verify", "HEAD"])
             .status
             .success()
     );
@@ -519,7 +519,7 @@ fn invalid_native_alias_is_rejected_before_git_attribution() {
     assert_eq!(e.code, "state_conflict");
     assert!(
         !f.git(
-            &f.parent.join("garden"),
+            &f.parent.join("my-project"),
             &["config", "--local", "--get", "user.name"]
         )
         .status
@@ -530,7 +530,7 @@ fn invalid_native_alias_is_rejected_before_git_attribution() {
 fn index_lock_is_never_assumed_stale() {
     let f = Fixture::new();
     interrupt_at(&f, Boundary::ScaffoldComplete);
-    let p = f.parent.join("garden");
+    let p = f.parent.join("my-project");
     fs::write(p.join(".git/index.lock"), "other git process").unwrap();
     assert_eq!(
         run(request(), &mut f.env()).unwrap_err().code,
@@ -568,7 +568,7 @@ fn descendants_after_ref_or_index_publication_keep_later_staging() {
     for boundary in [Boundary::RefPublished, Boundary::IndexPublished] {
         let f = Fixture::new();
         interrupt_at(&f, boundary);
-        let p = f.parent.join("garden");
+        let p = f.parent.join("my-project");
         let initial = git(&f, &p, &["rev-parse", "HEAD"]);
         // User explicitly resolves the pending index by staging the setup paths.
         git(
@@ -601,7 +601,7 @@ fn descendants_after_ref_or_index_publication_keep_later_staging() {
 fn manually_committed_setup_after_candidate_preparation_can_resume() {
     let f = Fixture::new();
     interrupt_at(&f, Boundary::CommitPrepared);
-    let p = f.parent.join("garden");
+    let p = f.parent.join("my-project");
     git(
         &f,
         &p,
@@ -624,7 +624,7 @@ fn manually_committed_setup_after_candidate_preparation_can_resume() {
 fn human_report_includes_shadowed_guidance_warning() {
     let f = Fixture::new();
     pause(&f);
-    let p = f.parent.join("garden");
+    let p = f.parent.join("my-project");
     fs::write(p.join("AGENTS.override.md"), "custom").unwrap();
     let ready = run(request(), &mut f.env()).unwrap();
     let report = weforge::report::render(&ready, false);
@@ -634,7 +634,7 @@ fn human_report_includes_shadowed_guidance_warning() {
 fn split_index_retains_user_modes_flags_and_staged_symlink() {
     let f = Fixture::new();
     pause(&f);
-    let p = f.parent.join("garden");
+    let p = f.parent.join("my-project");
     fs::write(p.join("executable"), "#!/bin/sh\nexit 0\n").unwrap();
     fs::set_permissions(p.join("executable"), fs::Permissions::from_mode(0o755)).unwrap();
     symlink("executable", p.join("link")).unwrap();
@@ -657,7 +657,7 @@ fn split_index_retains_user_modes_flags_and_staged_symlink() {
 fn unresolved_index_entries_are_preserved_without_a_setup_commit() {
     let f = Fixture::new();
     pause(&f);
-    let p = f.parent.join("garden");
+    let p = f.parent.join("my-project");
     fs::write(p.join("conflict"), "blob").unwrap();
     let oid = git(&f, &p, &["hash-object", "-w", "conflict"]);
     let mut env = f.env();
@@ -680,7 +680,7 @@ fn unresolved_index_entries_are_preserved_without_a_setup_commit() {
 fn changed_uncertain_scaffold_write_is_not_adopted() {
     let f = Fixture::new();
     interrupt_at(&f, Boundary::ScaffoldWritten);
-    let p = f.parent.join("garden");
+    let p = f.parent.join("my-project");
     fs::write(p.join("README.md"), "modified before readback").unwrap();
     assert_eq!(
         run(request(), &mut f.env()).unwrap_err().code,
@@ -695,7 +695,7 @@ fn changed_uncertain_scaffold_write_is_not_adopted() {
 fn configured_ssh_signing_produces_a_signed_setup_commit() {
     let f = Fixture::new();
     pause(&f);
-    let p = f.parent.join("garden");
+    let p = f.parent.join("my-project");
     let key = f.home.join("signing");
     let env = f.env();
     let out = env
@@ -725,7 +725,7 @@ fn configured_ssh_signing_produces_a_signed_setup_commit() {
 #[test]
 fn changed_git_directory_before_commit_is_not_used_for_effects() {
     let f = Fixture::new();
-    let p = f.parent.join("garden");
+    let p = f.parent.join("my-project");
     let foreign = f.temp.path().join("foreign");
     fs::create_dir(&foreign).unwrap();
     git(
@@ -763,7 +763,7 @@ fn changed_attribution_during_preparation_is_not_published() {
     }));
     assert_eq!(run(request(), &mut env).unwrap_err().code, "state_conflict");
     assert!(
-        !f.git(&f.parent.join("garden"), &["rev-parse", "--verify", "HEAD"])
+        !f.git(&f.parent.join("my-project"), &["rev-parse", "--verify", "HEAD"])
             .status
             .success()
     );
@@ -773,7 +773,7 @@ fn changed_attribution_during_preparation_is_not_published() {
 fn noninteractive_signing_timeout_requires_credentials_without_publishing() {
     let f = Fixture::new();
     pause(&f);
-    let p = f.parent.join("garden");
+    let p = f.parent.join("my-project");
     let signer = f.home.join("waiting-signer");
     fs::write(&signer, "#!/bin/sh\nsleep 5\n").unwrap();
     fs::set_permissions(&signer, fs::Permissions::from_mode(0o700)).unwrap();
@@ -800,7 +800,7 @@ fn no_commit_rejects_partial_and_unrelated_manual_commits() {
             run(r.clone(), &mut f.env()).unwrap_err().code,
             "initial_commit_required"
         );
-        let p = f.parent.join("garden");
+        let p = f.parent.join("my-project");
         if path == "unrelated" {
             fs::write(p.join(path), "user work").unwrap();
         }
@@ -830,7 +830,7 @@ fn no_commit_rejects_wrong_scaffold_modes_and_link_targets() {
             run(r.clone(), &mut f.env()).unwrap_err().code,
             "initial_commit_required"
         );
-        let p = f.parent.join("garden");
+        let p = f.parent.join("my-project");
         let link = p.join(".claude/skills/weforge-radicle");
         match kind {
             "file-link" => {
@@ -886,7 +886,7 @@ fn no_update_existing_skips_link_when_agents_target_escapes_project() {
             }
         }));
         assert_eq!(run(r.clone(), &mut env).unwrap_err().code, "interrupted");
-        let p = f.parent.join("garden");
+        let p = f.parent.join("my-project");
         let external = f.temp.path().join("external-agents");
         fs::create_dir_all(external.join("skills/weforge-radicle")).unwrap();
         fs::write(
@@ -978,7 +978,7 @@ fn git_replacement_before_lock_never_receives_lock_index_or_scratch() {
             if replace_root {
                 f.parent.join("saved-root").is_dir()
             } else {
-                f.parent.join("garden/saved-git").is_dir()
+                f.parent.join("my-project/saved-git").is_dir()
             },
             "lock boundary must be reached"
         );
@@ -1036,7 +1036,7 @@ fn git_replacement_before_scratch_does_not_create_foreign_scratch() {
     }));
     assert_eq!(run(request(), &mut env).unwrap_err().code, "state_conflict");
     assert!(
-        f.parent.join("garden/saved-git").is_dir(),
+        f.parent.join("my-project/saved-git").is_dir(),
         "scratch boundary must be reached"
     );
     assert!(
@@ -1068,7 +1068,7 @@ fn git_replacement_before_index_rename_preserves_foreign_index_and_lock() {
     }));
     let error = run(request(), &mut env).unwrap_err();
     assert!(
-        f.parent.join("garden/saved-git").is_dir(),
+        f.parent.join("my-project/saved-git").is_dir(),
         "rename boundary must be reached"
     );
     assert_eq!(
@@ -1089,7 +1089,7 @@ fn git_replacement_before_index_rename_preserves_foreign_index_and_lock() {
 fn git_replacement_at_native_launch_never_publishes_foreign_ref() {
     let f = Fixture::new();
     pause(&f);
-    let p = f.parent.join("garden");
+    let p = f.parent.join("my-project");
     let foreign = f.temp.path().join("foreign");
     fs::create_dir(&foreign).unwrap();
     git(
@@ -1134,7 +1134,7 @@ esac"#,
 fn uncertain_scaffold_accepts_verified_manual_commit_without_overwrite() {
     let f = Fixture::new();
     interrupt_at(&f, Boundary::ScaffoldWritten);
-    let p = f.parent.join("garden");
+    let p = f.parent.join("my-project");
     fs::write(p.join("README.md"), "my manually resolved guide\n").unwrap();
     git(&f, &p, &["config", "user.name", "alice"]);
     git(&f, &p, &["config", "user.email", "alice@example.test"]);

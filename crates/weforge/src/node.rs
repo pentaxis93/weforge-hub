@@ -12,6 +12,394 @@ use std::{
     time::Duration,
 };
 
+/// Parsed native control values used by the deadline-bound confirmation loop.
+/// Constructing this touches the profile, policy/configuration and typed native
+/// identifiers before the deadline; `connect_seed` performs only socket I/O
+/// and bounded command exchange.
+pub struct PreparedSeedConnection {
+    socket: PathBuf,
+    rid: ::radicle::identity::RepoId,
+    nid: ::radicle::node::NodeId,
+    address: ::radicle::node::config::ConnectAddress,
+}
+
+/// Validate policy and make the selected peer durable before the public seed
+/// deadline begins.  This deliberately performs no socket operation: policy
+/// store contention and a safe configuration write are local preparation, not
+/// service confirmation work.
+pub fn prepare_seed(
+    profile: &Path,
+    rid: &str,
+    nid: &str,
+    address: &str,
+    processes: &Processes,
+) -> Result<PreparedSeedConnection, SetupError> {
+    use ::radicle::{
+        identity::RepoId,
+        node::{
+            NodeId,
+            config::ConnectAddress,
+            policy::{self, Policy},
+        },
+        profile::{Config, Home},
+    };
+    use std::str::FromStr;
+
+    processes.check_cancelled()?;
+    let home = Home::load(profile).map_err(|_| node_unavailable())?;
+    let rid =
+        RepoId::from_str(rid).map_err(|_| state::conflict("Recorded public RID is invalid."))?;
+    let nid =
+        NodeId::from_str(nid).map_err(|_| state::conflict("Recorded seed NID is invalid."))?;
+    let configured = serde_json::from_value::<ConnectAddress>(serde_json::Value::String(format!(
+        "{nid}@{address}"
+    )))
+    .map_err(|_| state::conflict("Recorded seed address is invalid."))?;
+    let store = policy::store::Store::reader(home.node().join(::radicle::node::POLICIES_DB_FILE))
+        .map_err(|_| {
+        state::conflict(
+            "Native policy store cannot be read; preserve its policy choices and resume.",
+        )
+    })?;
+    if matches!(
+        store
+            .seed_policy(&rid)
+            .map_err(|_| state::conflict("Native seeding policy cannot be read."))?
+            .map(|p| p.policy),
+        Some(policy::SeedingPolicy::Block)
+    ) || matches!(
+        store
+            .follow_policy(&nid)
+            .map_err(|_| state::conflict("Native follow policy cannot be read."))?
+            .map(|p| p.policy),
+        Some(Policy::Block)
+    ) {
+        return Err(state::conflict(
+            "A recorded native seed or receiver policy explicitly blocks this public operation; preserve that policy and correct it before resuming.",
+        ));
+    }
+
+    // Config::load validates pinned native semantics. Mutate the raw value so
+    // unknown/native future fields and their ordering are retained verbatim.
+    let config_path = home.config();
+    let before = fs::read(&config_path).map_err(state::io_error)?;
+    let parsed = Config::load(&config_path).map_err(|_| {
+        state::conflict(
+            "Native node configuration is invalid; preserve it and repair it before resuming.",
+        )
+    })?;
+    let existing = parsed.node.connect.iter().find(|peer| peer.id == nid);
+    if let Some(peer) = existing {
+        if peer != &configured {
+            return Err(state::conflict(
+                "Native node configuration already has a different address for the selected seed; preserve it and resolve the conflict before resuming.",
+            ));
+        }
+    } else {
+        let metadata = fs::metadata(&config_path).map_err(state::io_error)?;
+        let mut raw: serde_json::Value = serde_json::from_slice(&before).map_err(|_| {
+            state::conflict(
+                "Native node configuration is invalid; preserve it and repair it before resuming.",
+            )
+        })?;
+        let connect = raw.get_mut("node").and_then(serde_json::Value::as_object_mut)
+            .and_then(|node| node.get_mut("connect"))
+            .and_then(serde_json::Value::as_array_mut)
+            .ok_or_else(|| state::conflict("Native node configuration has no valid connect list; preserve it and repair it before resuming."))?;
+        connect.push(
+            serde_json::to_value(&configured).map_err(|_| {
+                state::conflict("Could not encode the selected native seed address.")
+            })?,
+        );
+        let bytes = serde_json::to_vec_pretty(&raw)
+            .map_err(|_| state::conflict("Could not encode native node configuration."))?;
+        // The parsed value is only a snapshot. Do not turn a concurrent native
+        // writer into an invisible lost update just because our replacement is
+        // atomic; observe the latest complete file immediately before writing.
+        processes.check_cancelled()?;
+        ensure_config_snapshot(&config_path, &before)?;
+        state::atomic_write(&config_path, &bytes)?;
+        fs::set_permissions(&config_path, metadata.permissions()).map_err(state::io_error)?;
+        let readback = Config::load(&config_path).map_err(|_| {
+            state::conflict(
+                "Native node configuration did not validate after adding the selected seed.",
+            )
+        })?;
+        if !readback.node.connect.iter().any(|peer| peer == &configured) {
+            return Err(state::conflict(
+                "Native node configuration did not retain the selected seed.",
+            ));
+        }
+    }
+
+    processes.check_cancelled()?;
+    Ok(PreparedSeedConnection {
+        socket: home.socket_default(),
+        rid,
+        nid,
+        address: configured,
+    })
+}
+
+fn ensure_config_snapshot(path: &Path, before: &[u8]) -> Result<(), SetupError> {
+    if fs::read(path).map_err(state::io_error)? != before {
+        return Err(state::conflict(
+            "Native node configuration changed while preparing the selected seed; preserve the newer configuration and resume.",
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ensure_config_snapshot;
+
+    #[test]
+    fn config_snapshot_conflict_preserves_concurrent_writer_contents() {
+        let temp = tempfile::tempdir().unwrap();
+        let config = temp.path().join("config.json");
+        let before = br#"{"node":{"connect":[]}}"#;
+        std::fs::write(&config, before).unwrap();
+        std::fs::write(&config, br#"{"node":{"connect":["other"]}}"#).unwrap();
+
+        assert_eq!(
+            ensure_config_snapshot(&config, before).unwrap_err().code,
+            crate::report::ErrorCode::StateConflict
+        );
+        assert_eq!(
+            std::fs::read(&config).unwrap(),
+            br#"{"node":{"connect":["other"]}}"#
+        );
+    }
+}
+
+/// Establish a live authenticated session and announce the already-prepared
+/// selected repository. This is deadline-bound service work; persistent policy
+/// and configuration preparation must have completed through `prepare_seed`.
+pub fn connect_seed(
+    prepared: &PreparedSeedConnection,
+    processes: &Processes,
+    deadline: std::time::Instant,
+) -> Result<(), SetupError> {
+    use ::radicle::node::{
+        Command,
+        command::{CommandResult, ConnectOptions, Success},
+    };
+    use std::{
+        io::{Read, Write},
+        os::{
+            fd::{AsRawFd, FromRawFd},
+            unix::{ffi::OsStrExt, net::UnixStream},
+        },
+    };
+
+    processes.check_cancelled()?;
+    if std::time::Instant::now() >= deadline {
+        return Err(node_deadline());
+    }
+    fn exchange(
+        socket: &Path,
+        command: &::radicle::node::Command,
+        processes: &Processes,
+        deadline: std::time::Instant,
+    ) -> Result<Vec<u8>, SetupError> {
+        let path = socket.as_os_str().as_bytes();
+        let mut address: libc::sockaddr_un = unsafe { std::mem::zeroed() };
+        if path.is_empty() || path.len() >= address.sun_path.len() || path.contains(&0) {
+            return Err(node_unavailable());
+        }
+        address.sun_family = libc::AF_UNIX as _;
+        for (slot, byte) in address.sun_path.iter_mut().zip(path) {
+            *slot = *byte as _;
+        }
+        #[cfg(target_os = "macos")]
+        {
+            address.sun_len = std::mem::size_of_val(&address) as _;
+        }
+        let fd = unsafe { libc::socket(libc::AF_UNIX, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0) };
+        if fd < 0 {
+            return Err(node_unavailable());
+        }
+        let stream = unsafe { UnixStream::from_raw_fd(fd) };
+        stream
+            .set_nonblocking(true)
+            .map_err(|_| node_unavailable())?;
+        let result = unsafe {
+            libc::connect(
+                fd,
+                (&address as *const libc::sockaddr_un).cast(),
+                std::mem::size_of_val(&address) as _,
+            )
+        };
+        if result < 0 {
+            let error = std::io::Error::last_os_error();
+            if !matches!(
+                error.raw_os_error(),
+                Some(libc::EINPROGRESS | libc::EWOULDBLOCK | libc::EALREADY)
+            ) {
+                return Err(node_unavailable());
+            }
+            poll_fd(stream.as_raw_fd(), libc::POLLOUT, processes, deadline)?;
+            if stream
+                .take_error()
+                .map_err(|_| node_unavailable())?
+                .is_some()
+            {
+                return Err(node_unavailable());
+            }
+        }
+        let mut wire = Vec::new();
+        command
+            .to_writer(&mut wire)
+            .map_err(|_| node_unavailable())?;
+        let mut pending = wire.as_slice();
+        while !pending.is_empty() {
+            processes.check_cancelled()?;
+            if std::time::Instant::now() >= deadline {
+                return Err(node_deadline());
+            }
+            match (&stream).write(pending) {
+                Ok(0) => return Err(node_unavailable()),
+                Ok(n) => pending = &pending[n..],
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    poll_fd(stream.as_raw_fd(), libc::POLLOUT, processes, deadline)?
+                }
+                Err(_) => return Err(node_unavailable()),
+            }
+        }
+        let mut response = Vec::new();
+        loop {
+            processes.check_cancelled()?;
+            if std::time::Instant::now() >= deadline {
+                return Err(node_deadline());
+            }
+            let mut byte = [0u8; 1];
+            match (&stream).read(&mut byte) {
+                Ok(0) => return Err(node_unavailable()),
+                Ok(_) if byte[0] == b'\n' => break,
+                Ok(_) if response.len() >= 64 * 1024 => return Err(node_unavailable()),
+                Ok(_) => response.push(byte[0]),
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    poll_fd(stream.as_raw_fd(), libc::POLLIN, processes, deadline)?
+                }
+                Err(_) => return Err(node_unavailable()),
+            }
+        }
+        Ok(response)
+    }
+    fn call<T: serde::de::DeserializeOwned>(
+        socket: &Path,
+        command: &::radicle::node::Command,
+        processes: &Processes,
+        deadline: std::time::Instant,
+    ) -> Result<T, SetupError> {
+        match serde_json::from_slice::<CommandResult<T>>(&exchange(
+            socket, command, processes, deadline,
+        )?)
+        .map_err(|_| node_unavailable())?
+        {
+            CommandResult::Okay(value) => Ok(value),
+            CommandResult::Error { .. } => Err(node_unavailable()),
+        }
+    }
+    let socket = &prepared.socket;
+    let connected = call::<Option<::radicle::node::Session>>(
+        socket,
+        &Command::Session { nid: prepared.nid },
+        processes,
+        deadline,
+    )?
+    .is_some_and(|session| session.is_connected());
+    if !connected {
+        let timeout = deadline
+            .saturating_duration_since(std::time::Instant::now())
+            .min(Duration::from_secs(5));
+        if timeout.is_zero() {
+            return Err(node_deadline());
+        }
+        let connect = Command::Connect {
+            addr: prepared.address.clone(),
+            opts: ConnectOptions {
+                persistent: true,
+                timeout,
+            },
+        };
+        match serde_json::from_slice::<::radicle::node::ConnectResult>(&exchange(
+            socket, &connect, processes, deadline,
+        )?)
+        .map_err(|_| node_unavailable())?
+        {
+            ::radicle::node::ConnectResult::Connected => {}
+            ::radicle::node::ConnectResult::Disconnected { .. } => return Err(node_unavailable()),
+        }
+        let connected = call::<Option<::radicle::node::Session>>(
+            socket,
+            &Command::Session { nid: prepared.nid },
+            processes,
+            deadline,
+        )?
+        .is_some_and(|session| session.is_connected());
+        if !connected {
+            return Err(node_unavailable());
+        }
+    }
+    call::<Success>(
+        socket,
+        &Command::AddInventory { rid: prepared.rid },
+        processes,
+        deadline,
+    )?;
+    call::<Success>(socket, &Command::AnnounceInventory, processes, deadline)?;
+    Ok(())
+}
+
+/// A failed native control exchange is retryable while the confirmation
+/// deadline remains live. Deadline and cancellation errors must escape so the
+/// caller does not turn them into another attempt.
+pub fn retryable_seed_connection(error: &SetupError) -> bool {
+    error.code == crate::report::ErrorCode::NodeUnavailable
+        && error.message
+            == "The selected native seed connection is unavailable; local work remains usable, then resume."
+}
+
+fn poll_fd(
+    fd: std::os::fd::RawFd,
+    events: i16,
+    processes: &Processes,
+    deadline: std::time::Instant,
+) -> Result<(), SetupError> {
+    processes.check_cancelled()?;
+    let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+    if remaining.is_zero() {
+        return Err(node_deadline());
+    }
+    let mut descriptor = libc::pollfd {
+        fd,
+        events,
+        revents: 0,
+    };
+    let timeout = remaining.min(Duration::from_millis(50)).as_millis() as i32;
+    if unsafe { libc::poll(&mut descriptor, 1, timeout) } < 0
+        && std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted
+    {
+        return Err(node_unavailable());
+    }
+    Ok(())
+}
+
+fn node_deadline() -> SetupError {
+    SetupError::new(
+        crate::report::ErrorCode::NodeUnavailable,
+        "Seed connection exceeded the public confirmation deadline; local work remains usable, then resume.",
+    )
+}
+fn node_unavailable() -> SetupError {
+    SetupError::new(
+        crate::report::ErrorCode::NodeUnavailable,
+        "The selected native seed connection is unavailable; local work remains usable, then resume.",
+    )
+}
+
 #[derive(Clone, Debug)]
 pub struct Registration {
     pub name: String,

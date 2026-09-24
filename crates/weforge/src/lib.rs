@@ -6,6 +6,7 @@ pub mod process;
 pub mod radicle;
 pub mod report;
 pub mod scaffold;
+pub mod seed;
 pub mod setup;
 pub mod state;
 pub mod tools;

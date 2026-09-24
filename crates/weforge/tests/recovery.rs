@@ -47,7 +47,7 @@ fn default_adoption_request() -> weforge::cli::Request {
 fn foreign_directory_file_and_symlink_are_preserved() {
     for kind in ["dir", "file", "symlink"] {
         let f = Fixture::new();
-        let target = f.parent.join("garden");
+        let target = f.parent.join("my-project");
         match kind {
             "dir" => {
                 fs::create_dir(&target).unwrap();
@@ -94,7 +94,7 @@ fn every_ownership_boundary_resumes_same_operation() {
         );
         let before = f.state();
         let omitted = weforge::cli::Request {
-            name: Some("garden".into()),
+            name: Some("my-project".into()),
             json: true,
             ..Default::default()
         };
@@ -106,8 +106,8 @@ fn every_ownership_boundary_resumes_same_operation() {
         let after = f.state();
         assert_eq!(before["id"], after["id"]);
         assert_eq!(after["branch"], "main");
-        assert!(f.parent.join("garden/.git").is_dir());
-        assert!(!f.parent.join("garden/.weforge-owner").exists());
+        assert!(f.parent.join("my-project/.git").is_dir());
+        assert!(!f.parent.join("my-project/.weforge-owner").exists());
         assert_eq!(
             fs::metadata(f.journal()).unwrap().permissions().mode() & 0o777,
             0o600
@@ -145,7 +145,7 @@ fn branch_and_policy_are_retained_and_init_follows_pointer() {
         "[init]\n defaultBranch = changed\n",
     )
     .unwrap();
-    let target = f.parent.join("garden");
+    let target = f.parent.join("my-project");
     fs::create_dir(target.join("sub")).unwrap();
     let out = f
         .command()
@@ -692,7 +692,7 @@ fn append_write_races_preserve_bytes_and_accept_explicit_manual_resolution() {
                 .success()
         );
         let mut op = default_scaffold_operation(&f, &root);
-        let moved_root = f.parent.join("garden-before-race");
+        let moved_root = f.parent.join("my-project-before-race");
         let foreign_root = f.parent.join("foreign-root");
         let hook_root = root.clone();
         let hook_moved_root = moved_root.clone();
@@ -1484,7 +1484,7 @@ fn append_descriptor_rejects_growth_before_any_unbounded_read_or_write() {
 fn replaced_root_and_symlink_parent_are_rejected() {
     let f = Fixture::new();
     assert_eq!(run(request(), &mut f.env()).unwrap().status, "ready");
-    let target = f.parent.join("garden");
+    let target = f.parent.join("my-project");
     fs::rename(&target, f.parent.join("original")).unwrap();
     fs::create_dir(&target).unwrap();
     fs::write(target.join("keep"), "foreign").unwrap();
@@ -1512,7 +1512,7 @@ fn foreign_target_wins_publication_race() {
     }));
     assert_eq!(run(request(), &mut env).unwrap_err().code, "path_conflict");
     assert_eq!(
-        fs::read_to_string(f.parent.join("garden/keep")).unwrap(),
+        fs::read_to_string(f.parent.join("my-project/keep")).unwrap(),
         "foreign"
     );
 }
@@ -1553,7 +1553,7 @@ fn simultaneous_invocation_fails_busy_without_duplicate_operation() {
     assert_eq!(report["resume"]["cwd"], f.parent.to_str().unwrap());
     assert_eq!(
         report["resume"]["argv"],
-        serde_json::json!(["weforge", "new", "garden"])
+        serde_json::json!(["weforge", "new", "my-project"])
     );
     assert_eq!(worker.join().unwrap().unwrap().status, "ready");
     assert!(f.state()["id"].is_string());
@@ -1576,7 +1576,7 @@ fn explicit_public_on_private_resume_is_a_recorded_choice_conflict() {
 fn replacing_git_directory_stops_recovery() {
     let f = Fixture::new();
     assert_eq!(run(request(), &mut f.env()).unwrap().status, "ready");
-    let target = f.parent.join("garden");
+    let target = f.parent.join("my-project");
     fs::rename(target.join(".git"), target.join("saved-git")).unwrap();
     assert!(
         f.git(&target, &["init", "--template=", "--initial-branch=main"])
@@ -1629,7 +1629,7 @@ fn changed_branch_reports_state_conflict_with_resume() {
     assert_eq!(run(request(), &mut f.env()).unwrap().status, "ready");
     assert!(
         f.git(
-            &f.parent.join("garden"),
+            &f.parent.join("my-project"),
             &["symbolic-ref", "HEAD", "refs/heads/other"]
         )
         .status
@@ -1656,7 +1656,7 @@ fn signals_stop_children_emit_one_result_and_release_locks() {
         let mut child = f
             .command()
             .env("PATH", path)
-            .args(["new", "garden", "--private", "--alias", "alice", "--json"])
+            .args(["new", "my-project", "--private", "--alias", "alice", "--json"])
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
             .spawn()
@@ -1742,7 +1742,7 @@ fn root_replacement_after_pointer_never_removes_foreign_marker() {
         Ok(())
     }));
     assert_eq!(run(request(), &mut env).unwrap_err().code, "state_conflict");
-    assert!(f.parent.join("garden/.weforge-owner").exists());
+    assert!(f.parent.join("my-project/.weforge-owner").exists());
 }
 
 #[test]
@@ -1758,7 +1758,7 @@ fn unexpected_git_before_git_intent_is_preserved() {
     }));
     assert_eq!(run(request(), &mut env).unwrap_err().code, "state_conflict");
     assert_eq!(
-        fs::read_to_string(f.parent.join("garden/.git/keep")).unwrap(),
+        fs::read_to_string(f.parent.join("my-project/.git/keep")).unwrap(),
         "foreign"
     );
 }
@@ -1767,7 +1767,7 @@ fn unexpected_git_before_git_intent_is_preserved() {
 fn detached_branch_is_a_state_conflict() {
     let f = Fixture::new();
     assert_eq!(run(request(), &mut f.env()).unwrap().status, "ready");
-    let target = f.parent.join("garden");
+    let target = f.parent.join("my-project");
     // A syntactically valid detached HEAD is sufficient: no commit mutation needed.
     fs::write(
         target.join(".git/HEAD"),
@@ -1837,7 +1837,7 @@ fn kill_releases_kernel_locks_and_resumes_published_operation() {
     let mut child = f
         .command()
         .env("PATH", path)
-        .args(["new", "garden", "--private", "--alias", "alice", "--json"])
+        .args(["new", "my-project", "--private", "--alias", "alice", "--json"])
         .stdout(std::process::Stdio::null())
         .spawn()
         .unwrap();
@@ -1865,7 +1865,7 @@ fn kill_releases_kernel_locks_and_resumes_published_operation() {
 fn recovery_preserves_user_content_without_duplicating_commit_or_scaffold() {
     let f = Fixture::new();
     assert_eq!(run(request(), &mut f.env()).unwrap().status, "ready");
-    let target = f.parent.join("garden");
+    let target = f.parent.join("my-project");
     fs::write(target.join("precious"), "user work").unwrap();
     assert!(f.git(&target, &["add", "precious"]).status.success());
     let index = fs::read(target.join(".git/index")).unwrap();
@@ -1899,7 +1899,7 @@ fn git_created_gap_rejects_replaced_git_directory() {
         }
     }));
     assert_eq!(run(request(), &mut env).unwrap_err().code, "interrupted");
-    let target = f.parent.join("garden");
+    let target = f.parent.join("my-project");
     fs::rename(target.join(".git"), target.join("original-git")).unwrap();
     assert!(
         f.git(&target, &["init", "--template=", "--initial-branch=main"])
@@ -1930,7 +1930,7 @@ fn git_intent_without_durable_readback_stops_before_pointer_write() {
     journal["git_directory"] = serde_json::Value::Null;
     journal["transitions"]["git"] = serde_json::json!("intent");
     fs::write(f.journal(), serde_json::to_vec(&journal).unwrap()).unwrap();
-    let config = f.parent.join("garden/.git/config");
+    let config = f.parent.join("my-project/.git/config");
     let before = fs::read(&config).unwrap();
     assert_eq!(
         run(request(), &mut f.env()).unwrap_err().code,
@@ -1970,7 +1970,7 @@ fn uncertain_git_stays_blocked_but_absent_pointer_can_resume() {
             assert_eq!(resumed.code, "state_conflict");
             assert_eq!(f.state()["transitions"][stage], "uncertain");
             assert_eq!(
-                fs::read(f.parent.join("garden/partial-native-effect")).unwrap(),
+                fs::read(f.parent.join("my-project/partial-native-effect")).unwrap(),
                 b"partial"
             );
         }
@@ -2266,7 +2266,7 @@ fn created_journal_without_origin_fields_still_resumes_new() {
     let error = run(request(), &mut env).unwrap_err();
     assert_eq!(
         error.report().resume.unwrap().argv,
-        ["weforge", "new", "garden"]
+        ["weforge", "new", "my-project"]
     );
     let mut journal = f.state();
     journal.as_object_mut().unwrap().remove("origin");

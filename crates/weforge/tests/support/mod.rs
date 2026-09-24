@@ -107,7 +107,7 @@ fn script(path: &std::path::Path, body: &str) {
 }
 pub fn request() -> Request {
     Request {
-        name: Some("garden".into()),
+        name: Some("my-project".into()),
         private: Some(true),
         alias: Some("alice".into()),
         json: true,
@@ -381,7 +381,7 @@ fn profile_child() {
 
 /// An independently initialized project; native tools remain isolated in Fixture.
 pub fn independent(f: &Fixture, committed: bool) -> PathBuf {
-    let path = f.parent.join("garden");
+    let path = f.parent.join("my-project");
     fs::create_dir(&path).unwrap();
     assert!(
         f.git(&path, &["init", "--template=", "--initial-branch=topic"])

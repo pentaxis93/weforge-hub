@@ -57,6 +57,7 @@ fn main() {
                 )
             })?;
         let mut env = Environment::new(cwd, home.into());
+        env.seed_config_path = std::env::var_os(weforge::seed::CONFIG_ENV).map(Into::into);
         env.interactive = std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
         env.passphrase_present = std::env::var_os("RAD_PASSPHRASE").is_some_and(|p| !p.is_empty());
         env.passphrase = std::env::var("RAD_PASSPHRASE")

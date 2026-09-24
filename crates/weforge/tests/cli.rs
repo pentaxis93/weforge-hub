@@ -2,17 +2,27 @@ mod support;
 use std::fs;
 use support::*;
 #[test]
-fn public_default_and_explicit_public_have_no_effects() {
+fn public_default_and_explicit_public_require_explicit_seed_configuration() {
     for args in [
-        vec!["new", "garden", "--json"],
-        vec!["new", "garden", "--public", "--json"],
+        vec!["new", "my-project", "--json"],
+        vec!["new", "my-project", "--public", "--json"],
     ] {
         let f = Fixture::new();
         let out = f.cli(&args);
-        let v = json(&out, 1, "public_unavailable");
+        let v = json(&out, 1, "missing_prerequisite");
         assert_eq!(v["status"], "error");
         assert_eq!(fs::read_dir(&f.parent).unwrap().count(), 0);
         assert_eq!(fs::read_dir(&f.home).unwrap().count(), 0);
+    }
+    for args in [vec!["init", "--json"], vec!["init", "--public", "--json"]] {
+        let f = Fixture::new();
+        assert!(f.git(&f.parent, &["init", "--template="]).status.success());
+        let config = fs::read(f.parent.join(".git/config")).unwrap();
+        let out = f.cli(&args);
+        let v = json(&out, 1, "missing_prerequisite");
+        assert_eq!(v["status"], "error");
+        assert_eq!(fs::read(f.parent.join(".git/config")).unwrap(), config);
+        assert!(!f.home.join(".local/state/weforge").exists());
     }
 }
 #[test]
@@ -30,7 +40,7 @@ fn invalid_inputs_fail_before_effects() {
     for alias in ["white space", "123456789012345678901234567890123"] {
         let f = Fixture::new();
         json(
-            &f.cli(&["new", "garden", "--private", "--alias", alias, "--json"]),
+            &f.cli(&["new", "my-project", "--private", "--alias", alias, "--json"]),
             2,
             "invalid_input",
         );
@@ -42,19 +52,19 @@ fn invalid_inputs_fail_before_effects() {
 fn missing_alias_and_conflicting_flags_do_not_prompt() {
     let f = Fixture::new();
     json(
-        &f.cli(&["new", "garden", "--private", "--json"]),
+        &f.cli(&["new", "my-project", "--private", "--json"]),
         2,
         "invalid_input",
     );
     json(
-        &f.cli(&["new", "garden", "--private", "--public", "--json"]),
+        &f.cli(&["new", "my-project", "--private", "--public", "--json"]),
         2,
         "invalid_input",
     );
     json(
         &f.cli(&[
             "new",
-            "garden",
+            "my-project",
             "--private",
             "--alias",
             "alice",
@@ -69,7 +79,7 @@ fn missing_alias_and_conflicting_flags_do_not_prompt() {
 #[test]
 fn json_has_fixed_keys_and_verified_ready_result() {
     let f = Fixture::new();
-    let out = f.cli(&["new", "garden", "--private", "--alias", "alice", "--json"]);
+    let out = f.cli(&["new", "my-project", "--private", "--alias", "alice", "--json"]);
     let v = ready_json(&out);
     let mut keys: Vec<_> = v.as_object().unwrap().keys().map(String::as_str).collect();
     keys.sort();
@@ -91,9 +101,9 @@ fn json_has_fixed_keys_and_verified_ready_result() {
     assert_eq!(v["schema_version"], 1);
     assert_eq!(v["status"], "ready");
     assert_eq!(v["visibility"], "private");
-    assert_eq!(v["path"], f.parent.join("garden").to_str().unwrap());
+    assert_eq!(v["path"], f.parent.join("my-project").to_str().unwrap());
     assert!(v["rid"].as_str().unwrap().starts_with("rad:"));
-    let head = f.git(&f.parent.join("garden"), &["rev-parse", "HEAD"]);
+    let head = f.git(&f.parent.join("my-project"), &["rev-parse", "HEAD"]);
     assert!(head.status.success());
     assert_eq!(
         v["initial_commit"],
@@ -116,7 +126,7 @@ fn help_version_and_parse_errors_use_correct_exit() {
     assert!(help.contains("Preserve every occupied setup path"));
     json(&f.cli(&["new", "--json"]), 2, "invalid_input");
     json(
-        &f.cli(&["new", "garden", "--timeout", "3", "--json"]),
+        &f.cli(&["new", "my-project", "--timeout", "3", "--json"]),
         2,
         "invalid_input",
     );
@@ -134,12 +144,12 @@ fn init_rejects_non_git_and_adopts_an_ordinary_worktree() {
 #[test]
 fn non_tty_output_is_json_without_explicit_json_flag() {
     let f = Fixture::new();
-    let out = f.cli(&["new", "garden"]);
+    let out = f.cli(&["new", "my-project"]);
     assert!(
         serde_json::from_slice::<serde_json::Value>(&out.stdout).is_ok(),
         "automation must receive JSON: {out:?}"
     );
-    json(&out, 1, "public_unavailable");
+    json(&out, 1, "missing_prerequisite");
 }
 
 #[test]
@@ -150,7 +160,7 @@ fn secrets_and_native_output_never_reach_result_or_journal() {
         .env("RAD_PASSPHRASE", "swordfish-secret")
         .args([
             "new",
-            "garden",
+            "my-project",
             "--private",
             "--alias",
             "alice",
@@ -177,14 +187,14 @@ fn secrets_and_native_output_never_reach_result_or_journal() {
 #[test]
 fn terminal_visibility_defaults_public_and_accepts_explicit_private_choice() {
     let f = Fixture::new();
-    let (exit, out) = terminal(&f, &["new", "garden"], b"\n");
+    let (exit, out) = terminal(&f, &["new", "my-project"], b"\n");
     assert_eq!(exit, 1);
     assert!(out.contains("Public — accessible to anyone"));
-    assert!(out.contains("public_unavailable"));
-    assert!(!f.parent.join("garden").exists());
+    assert!(out.contains("missing_prerequisite"));
+    assert!(!f.parent.join("my-project").exists());
     assert_eq!(fs::read_dir(&f.home).unwrap().count(), 0);
     let f = Fixture::new();
-    let (exit, out) = terminal(&f, &["new", "garden"], b"Private\nalice\n");
+    let (exit, out) = terminal(&f, &["new", "my-project"], b"Private\nalice\n");
     assert_eq!(exit, 0);
     assert!(out.contains("Visibility: Private"));
     assert!(out.contains("Status: ready"));
@@ -194,11 +204,11 @@ fn terminal_visibility_defaults_public_and_accepts_explicit_private_choice() {
 #[test]
 fn json_suppresses_terminal_prompts_and_explicit_visibility_bypasses_menu() {
     let f = Fixture::new();
-    let (exit, out) = terminal(&f, &["new", "garden", "--json"], b"");
+    let (exit, out) = terminal(&f, &["new", "my-project", "--json"], b"");
     assert_eq!(exit, 1);
     let value: serde_json::Value = serde_json::from_str(&out).unwrap();
-    assert_eq!(value["error"]["code"], "public_unavailable");
-    let (exit, out) = terminal(&f, &["new", "garden", "--private", "--alias", "alice"], b"");
+    assert_eq!(value["error"]["code"], "missing_prerequisite");
+    let (exit, out) = terminal(&f, &["new", "my-project", "--private", "--alias", "alice"], b"");
     assert_eq!(exit, 0);
     assert!(!out.contains("Enter Public or Private"));
     assert!(!out.contains("Native identity alias"));
@@ -212,7 +222,7 @@ fn interactive_key_protection_uses_hidden_confirmed_input() {
         &f,
         &[
             "new",
-            "garden",
+            "my-project",
             "--private",
             "--alias",
             "alice",
@@ -263,7 +273,7 @@ fn cli_preserves_session_environment_for_user_manager_and_git() {
         .env("SSH_AUTH_SOCK", "/test/agent")
         .args([
             "new",
-            "garden",
+            "my-project",
             "--private",
             "--alias",
             "alice",
@@ -391,7 +401,7 @@ fn stalled_agent_case(cancel: bool) {
     let mut child = f
         .command()
         .env("SSH_AUTH_SOCK", &socket)
-        .args(["new", "garden", "--private", "--json"])
+        .args(["new", "my-project", "--private", "--json"])
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .spawn()
@@ -429,7 +439,7 @@ fn stalled_agent_case(cancel: bool) {
         },
     );
     assert!(
-        !f.parent.join("garden").exists(),
+        !f.parent.join("my-project").exists(),
         "preflight failure must remain before project effects"
     );
 }
@@ -519,11 +529,11 @@ fn fresh_adoption_rejections_preserve_repository_and_setup_state() {
         let expected = match case {
             "public" => {
                 args[1] = "--public";
-                "public_unavailable"
+                "missing_prerequisite"
             }
             "default" => {
                 args.retain(|s| *s != "--private");
-                "public_unavailable"
+                "missing_prerequisite"
             }
             "foreign_pointer" | "empty_pointer" | "missing_journal" | "multiple_pointer" => {
                 let journal = weforge::state::journal_path(&f.home, &root);

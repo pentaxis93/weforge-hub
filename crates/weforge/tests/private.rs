@@ -74,7 +74,7 @@ fn private_creation_is_ready_and_owned_init_returns_the_same_repository() {
     );
     let refs = f.git(&stored, &["show-ref"]);
     let mut env = f.env();
-    env.cwd = f.parent.join("garden");
+    env.cwd = f.parent.join("my-project");
     let resumed = run(
         Request {
             json: true,
@@ -190,7 +190,7 @@ fn stored(f: &Fixture) -> std::path::PathBuf {
 #[test]
 fn owned_worktree_with_foreign_remote_is_rejected_before_native_storage_creation() {
     let f = paused("MarkerRemoved");
-    let p = f.parent.join("garden");
+    let p = f.parent.join("my-project");
     assert!(
         f.git(
             &p,
@@ -272,7 +272,7 @@ fn uncertain_native_steps_without_readback_are_not_replayed() {
 fn completed_rerun_preserves_user_commits_staging_and_generated_edits() {
     let f = Fixture::new();
     let ready = run(request(), &mut f.env()).unwrap();
-    let p = f.parent.join("garden");
+    let p = f.parent.join("my-project");
     fs::write(p.join("user.txt"), "new work").unwrap();
     assert!(f.git(&p, &["add", "user.txt"]).status.success());
     assert!(f.git(&p, &["commit", "-m", "user work"]).status.success());
@@ -315,7 +315,7 @@ fn mismatched_profile_blocks_resume_before_native_effects() {
 #[test]
 fn native_link_does_not_overwrite_conflicting_push_override() {
     let f = paused("StorageRenamed");
-    let p = f.parent.join("garden");
+    let p = f.parent.join("my-project");
     assert!(
         f.git(&p, &["config", "remote.rad.push", "HEAD:refs/heads/other"])
             .status
@@ -608,7 +608,7 @@ fn adopted_ready_step_shell_quotes_a_significant_branch_name() {
 fn ready_json_and_human_report_have_complete_v1_contract() {
     let f = Fixture::new();
     let ready = run(request(), &mut f.env()).unwrap();
-    let path = f.parent.join("garden");
+    let path = f.parent.join("my-project");
     let op = f.state();
     let steps = serde_json::json!([
         format!("cd '{}'", path.display()),
@@ -641,7 +641,7 @@ fn ready_json_and_human_report_have_complete_v1_contract() {
 fn completed_link_with_a_new_push_override_is_not_ready() {
     let f = Fixture::new();
     run(request(), &mut f.env()).unwrap();
-    let p = f.parent.join("garden");
+    let p = f.parent.join("my-project");
     assert!(
         f.git(
             &p,
@@ -740,7 +740,7 @@ fn missing_published_storage_is_not_initialized_again() {
 #[test]
 fn matching_native_link_to_owned_published_storage_reconciles_without_rewriting() {
     let f = paused("StorageRenamed");
-    let p = f.parent.join("garden");
+    let p = f.parent.join("my-project");
     let env = f.env();
     let op = weforge::state::load(&f.journal()).unwrap();
     let result = env
@@ -967,7 +967,7 @@ fn staging_rebuild_preserves_and_rejects_unknown_replaced_or_changed_state() {
                 fs::write(prepared.join("precious"), "replacement").unwrap();
             }
             "changed-commit" => {
-                let p = f.parent.join("garden");
+                let p = f.parent.join("my-project");
                 assert!(
                     f.git(&p, &["commit", "--allow-empty", "-m", "later user work"])
                         .status

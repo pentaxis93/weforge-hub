@@ -466,7 +466,7 @@ fn adopt_existing_private_end_to_end_1_10_3() {
         std::thread::sleep(Duration::from_millis(50));
     }
 
-    let project = work.join("garden");
+    let project = work.join("my-project");
     fs::create_dir(&project).unwrap();
     native_git(
         &env,
@@ -749,7 +749,7 @@ fn append_existing_private_end_to_end_1_10_3() {
         std::thread::sleep(Duration::from_millis(50));
     }
 
-    let project = work.join("garden-append");
+    let project = work.join("my-project-append");
     fs::create_dir(&project).unwrap();
     native_git(
         &env,

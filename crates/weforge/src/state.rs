@@ -1,5 +1,5 @@
 use crate::{cli::Request, report::SetupError};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, de};
 use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
@@ -10,6 +10,7 @@ use std::{
         fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
     },
     path::{Path, PathBuf},
+    str::FromStr,
 };
 
 pub const MARKER: &str = ".weforge-owner";
@@ -28,7 +29,7 @@ pub struct Policy {
 impl Policy {
     pub fn from_request(r: &Request) -> Self {
         Self {
-            private: true,
+            private: r.private.unwrap_or(true),
             alias: r.alias.clone().unwrap_or_default(),
             protect_key: r.protect_key.unwrap_or(false),
             no_install: r.no_install.unwrap_or(false),
@@ -153,6 +154,312 @@ pub struct NodePolicy {
     pub no_startup: bool,
     pub external_node: bool,
 }
+
+/// The immutable development-service identity recorded for a public operation.
+/// The CA path is retained for diagnostics, while resume binding
+/// compares the normalized endpoint and certificate hashes (not the path).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SeedBinding {
+    pub service_host: String,
+    pub service_port: u16,
+    pub server_name: String,
+    pub ca_file: PathBuf,
+    pub ca_hashes: Vec<String>,
+    pub receiver_nid: String,
+    pub receiver_address: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SeedTarget {
+    pub rid: String,
+    pub creator_nid: String,
+    pub branch: String,
+    pub initial_commit: String,
+    pub initial_tree: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct SeedReceiptTarget {
+    pub creator_nid: String,
+    pub branch: String,
+    pub initial_commit: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct PublicSeedState {
+    pub binding: SeedBinding,
+    pub target: Option<SeedTarget>,
+    pub receipt: Option<SeedReceipt>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct SeedReceipt {
+    pub schema_version: u32,
+    pub rid: String,
+    pub target: SeedReceiptTarget,
+    pub receiver_nid: String,
+    pub identity_root_commit: String,
+    pub identity_root_blob: String,
+    pub identity_commit: String,
+    pub initial_tree: String,
+    pub branch_tip: String,
+    pub sigrefs_commit: String,
+    pub visibility: String,
+    pub verified_at: String,
+    pub native_version: String,
+}
+
+impl<'de> Deserialize<'de> for PublicSeedState {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        struct Visitor;
+
+        impl<'de> de::Visitor<'de> for Visitor {
+            type Value = PublicSeedState;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("a closed public seed state object")
+            }
+
+            fn visit_map<M>(self, mut map: M) -> Result<Self::Value, M::Error>
+            where
+                M: de::MapAccess<'de>,
+            {
+                let mut binding = None;
+                let mut target = None;
+                let mut receipt = None;
+                while let Some(key) = map.next_key::<String>()? {
+                    match key.as_str() {
+                        "binding" => {
+                            if binding.is_some() {
+                                return Err(de::Error::duplicate_field("binding"));
+                            }
+                            binding = Some(map.next_value()?);
+                        }
+                        "target" => {
+                            if target.is_some() {
+                                return Err(de::Error::duplicate_field("target"));
+                            }
+                            target = Some(map.next_value()?);
+                        }
+                        "receipt" => {
+                            if receipt.is_some() {
+                                return Err(de::Error::duplicate_field("receipt"));
+                            }
+                            receipt = Some(map.next_value()?);
+                        }
+                        other => return Err(de::Error::unknown_field(other, PUBLIC_SEED_FIELDS)),
+                    }
+                }
+                Ok(PublicSeedState {
+                    binding: binding.ok_or_else(|| de::Error::missing_field("binding"))?,
+                    target: target.ok_or_else(|| de::Error::missing_field("target"))?,
+                    receipt: receipt.ok_or_else(|| de::Error::missing_field("receipt"))?,
+                })
+            }
+        }
+
+        deserializer.deserialize_map(Visitor)
+    }
+}
+
+impl<'de> Deserialize<'de> for SeedReceiptTarget {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        struct Visitor;
+
+        impl<'de> de::Visitor<'de> for Visitor {
+            type Value = SeedReceiptTarget;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("a closed seed receipt target object")
+            }
+
+            fn visit_map<M>(self, mut map: M) -> Result<Self::Value, M::Error>
+            where
+                M: de::MapAccess<'de>,
+            {
+                let mut creator_nid = None;
+                let mut branch = None;
+                let mut initial_commit = None;
+                while let Some(key) = map.next_key::<String>()? {
+                    match key.as_str() {
+                        "creator_nid" => {
+                            if creator_nid.is_some() {
+                                return Err(de::Error::duplicate_field("creator_nid"));
+                            }
+                            creator_nid = Some(map.next_value()?);
+                        }
+                        "branch" => {
+                            if branch.is_some() {
+                                return Err(de::Error::duplicate_field("branch"));
+                            }
+                            branch = Some(map.next_value()?);
+                        }
+                        "initial_commit" => {
+                            if initial_commit.is_some() {
+                                return Err(de::Error::duplicate_field("initial_commit"));
+                            }
+                            initial_commit = Some(map.next_value()?);
+                        }
+                        other => {
+                            return Err(de::Error::unknown_field(other, RECEIPT_TARGET_FIELDS));
+                        }
+                    }
+                }
+                Ok(SeedReceiptTarget {
+                    creator_nid: creator_nid
+                        .ok_or_else(|| de::Error::missing_field("creator_nid"))?,
+                    branch: branch.ok_or_else(|| de::Error::missing_field("branch"))?,
+                    initial_commit: initial_commit
+                        .ok_or_else(|| de::Error::missing_field("initial_commit"))?,
+                })
+            }
+        }
+
+        deserializer.deserialize_map(Visitor)
+    }
+}
+
+impl<'de> Deserialize<'de> for SeedReceipt {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        struct Visitor;
+
+        impl<'de> de::Visitor<'de> for Visitor {
+            type Value = SeedReceipt;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("a closed seed receipt object")
+            }
+
+            fn visit_map<M>(self, mut map: M) -> Result<Self::Value, M::Error>
+            where
+                M: de::MapAccess<'de>,
+            {
+                let mut schema_version = None;
+                let mut rid = None;
+                let mut target = None;
+                let mut receiver_nid = None;
+                let mut identity_root_commit = None;
+                let mut identity_root_blob = None;
+                let mut identity_commit = None;
+                let mut initial_tree = None;
+                let mut branch_tip = None;
+                let mut sigrefs_commit = None;
+                let mut visibility = None;
+                let mut verified_at = None;
+                let mut native_version = None;
+                while let Some(key) = map.next_key::<String>()? {
+                    macro_rules! field {
+                        ($slot:ident, $name:literal, $ty:ty) => {
+                            if $slot.is_some() {
+                                return Err(de::Error::duplicate_field($name));
+                            }
+                            $slot = Some(map.next_value::<$ty>()?);
+                        };
+                    }
+                    match key.as_str() {
+                        "schema_version" => {
+                            field!(schema_version, "schema_version", u32);
+                        }
+                        "rid" => {
+                            field!(rid, "rid", String);
+                        }
+                        "target" => {
+                            field!(target, "target", SeedReceiptTarget);
+                        }
+                        "receiver_nid" => {
+                            field!(receiver_nid, "receiver_nid", String);
+                        }
+                        "identity_root_commit" => {
+                            field!(identity_root_commit, "identity_root_commit", String);
+                        }
+                        "identity_root_blob" => {
+                            field!(identity_root_blob, "identity_root_blob", String);
+                        }
+                        "identity_commit" => {
+                            field!(identity_commit, "identity_commit", String);
+                        }
+                        "initial_tree" => {
+                            field!(initial_tree, "initial_tree", String);
+                        }
+                        "branch_tip" => {
+                            field!(branch_tip, "branch_tip", String);
+                        }
+                        "sigrefs_commit" => {
+                            field!(sigrefs_commit, "sigrefs_commit", String);
+                        }
+                        "visibility" => {
+                            field!(visibility, "visibility", String);
+                        }
+                        "verified_at" => {
+                            field!(verified_at, "verified_at", String);
+                        }
+                        "native_version" => {
+                            field!(native_version, "native_version", String);
+                        }
+                        other => return Err(de::Error::unknown_field(other, RECEIPT_FIELDS)),
+                    }
+                }
+                Ok(SeedReceipt {
+                    schema_version: schema_version
+                        .ok_or_else(|| de::Error::missing_field("schema_version"))?,
+                    rid: rid.ok_or_else(|| de::Error::missing_field("rid"))?,
+                    target: target.ok_or_else(|| de::Error::missing_field("target"))?,
+                    receiver_nid: receiver_nid
+                        .ok_or_else(|| de::Error::missing_field("receiver_nid"))?,
+                    identity_root_commit: identity_root_commit
+                        .ok_or_else(|| de::Error::missing_field("identity_root_commit"))?,
+                    identity_root_blob: identity_root_blob
+                        .ok_or_else(|| de::Error::missing_field("identity_root_blob"))?,
+                    identity_commit: identity_commit
+                        .ok_or_else(|| de::Error::missing_field("identity_commit"))?,
+                    initial_tree: initial_tree
+                        .ok_or_else(|| de::Error::missing_field("initial_tree"))?,
+                    branch_tip: branch_tip.ok_or_else(|| de::Error::missing_field("branch_tip"))?,
+                    sigrefs_commit: sigrefs_commit
+                        .ok_or_else(|| de::Error::missing_field("sigrefs_commit"))?,
+                    visibility: visibility.ok_or_else(|| de::Error::missing_field("visibility"))?,
+                    verified_at: verified_at
+                        .ok_or_else(|| de::Error::missing_field("verified_at"))?,
+                    native_version: native_version
+                        .ok_or_else(|| de::Error::missing_field("native_version"))?,
+                })
+            }
+        }
+
+        deserializer.deserialize_map(Visitor)
+    }
+}
+
+const RECEIPT_TARGET_FIELDS: &[&str] = &["creator_nid", "branch", "initial_commit"];
+const PUBLIC_SEED_FIELDS: &[&str] = &["binding", "target", "receipt"];
+const RECEIPT_FIELDS: &[&str] = &[
+    "schema_version",
+    "rid",
+    "target",
+    "receiver_nid",
+    "identity_root_commit",
+    "identity_root_blob",
+    "identity_commit",
+    "initial_tree",
+    "branch_tip",
+    "sigrefs_commit",
+    "visibility",
+    "verified_at",
+    "native_version",
+];
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct PolicyUpdate {
     pub before: NodePolicy,
@@ -183,6 +490,8 @@ pub struct Operation {
     pub prepared_directory: Option<FileIdentity>,
     pub temporary: PathBuf,
     pub policy: Policy,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub public_seed: Option<PublicSeedState>,
     #[serde(default)]
     pub policy_updates: Vec<PolicyUpdate>,
     pub branch: Option<String>,
@@ -228,6 +537,7 @@ impl Operation {
             home,
             temporary,
             policy,
+            public_seed: None,
             policy_updates: vec![],
             directory: None,
             git_directory: None,
@@ -297,6 +607,14 @@ impl Operation {
             self.save()?;
         }
         Ok(())
+    }
+    pub fn set_public_seed(&mut self, seed: PublicSeedState) {
+        self.schema_version = match self.origin {
+            Origin::Created => 3,
+            Origin::Adopted => 4,
+        };
+        self.policy.private = false;
+        self.public_seed = Some(seed);
     }
     pub fn journal(&self) -> PathBuf {
         journal_path(&self.home, &self.path)
@@ -415,13 +733,22 @@ pub fn load(p: &Path) -> Result<Operation, SetupError> {
         p.parent()
             .ok_or_else(|| conflict("Journal has no directory."))?,
     )?;
-    let f = secure_file(p)?;
-    let op: Operation = serde_json::from_reader(f).map_err(|_| {
+    let mut f = secure_file(p)?;
+    let mut bytes = Vec::new();
+    std::io::Read::read_to_end(&mut f, &mut bytes).map_err(io_error)?;
+    let raw: serde_json::Value = serde_json::from_slice(&bytes).map_err(|_| {
         conflict(
             "Malformed or unsupported operation journal; restore the recorded state and use a compatible WeForge version before resuming.",
         )
     })?;
-    if !matches!(op.schema_version, 1 | 2) {
+    let public_field = raw.get("public_seed").is_some();
+    let origin_field = raw.get("origin").is_some();
+    let op: Operation = serde_json::from_slice(&bytes).map_err(|_| {
+        conflict(
+            "Malformed or unsupported operation journal; restore the recorded state and use a compatible WeForge version before resuming.",
+        )
+    })?;
+    if !matches!(op.schema_version, 1..=4) {
         return Err(conflict(
             "Unsupported journal schema; use a compatible WeForge version.",
         ));
@@ -444,19 +771,27 @@ pub fn load(p: &Path) -> Result<Operation, SetupError> {
             || op.directory.is_none()
             || op.git_directory.is_none()
             || op.branch.as_ref().is_none_or(|b| b.is_empty())
-            || !op.policy.private
         {
             return Err(conflict(
                 "Adoption journal paths or ownership evidence are invalid; restore the original record.",
             ));
         }
     }
-    validate_schema(&op)?;
+    validate_schema(&op, public_field, origin_field)?;
     Ok(op)
 }
 
-fn validate_schema(op: &Operation) -> Result<(), SetupError> {
+fn validate_schema(
+    op: &Operation,
+    public_field: bool,
+    origin_field: bool,
+) -> Result<(), SetupError> {
     if op.schema_version == 1 {
+        if public_field || !op.policy.private {
+            return Err(conflict(
+                "Schema 1 cannot represent a public-created operation; restore the original private journal.",
+            ));
+        }
         if op.origin == Origin::Adopted && !op.policy.no_update_existing {
             return Err(conflict(
                 "Adoption journal paths or ownership evidence are invalid; restore the original record.",
@@ -473,11 +808,115 @@ fn validate_schema(op: &Operation) -> Result<(), SetupError> {
         }
         return Ok(());
     }
-    if op.origin != Origin::Adopted || op.policy.no_update_existing || !op.policy.private {
+    if op.schema_version == 2 {
+        if public_field {
+            return Err(conflict(
+                "Schema 2 cannot contain public recovery state; restore the original private journal.",
+            ));
+        }
+        if op.origin != Origin::Adopted || op.policy.no_update_existing || !op.policy.private {
+            return Err(conflict(
+                "Schema 2 is only valid for default private adoption; restore the original record.",
+            ));
+        }
+        return validate_action_records(op);
+    }
+    if op.schema_version == 3 {
+        if op.origin != Origin::Created
+            || op.policy.private
+            || op.policy.no_update_existing
+            || !public_field
+            || op.public_seed.is_none()
+            || op.starting_head.is_some()
+            || op.transitions.contains_key("adoption")
+            || op.scaffold.values().any(|record| {
+                record.action == Some(ScaffoldAction::Append) || record.append.is_some()
+            })
+        {
+            return Err(conflict(
+                "Schema 3 is only valid for public-created operations without adoption evidence; restore the original record.",
+            ));
+        }
+        return validate_public_state(op);
+    }
+
+    if op.origin != Origin::Adopted
+        || !origin_field
+        || op.policy.private
+        || !public_field
+        || op.public_seed.is_none()
+        || op.directory.is_none()
+        || op.git_directory.is_none()
+        || op
+            .branch
+            .as_deref()
+            .is_none_or(|branch| !valid_branch_name(branch))
+        || op
+            .starting_head
+            .as_deref()
+            .is_some_and(|head| !valid_object_id(head))
+        || !op.transitions.contains_key("adoption")
+        || op.prepared_directory.is_some()
+        || op.transitions.contains_key("publication")
+    {
         return Err(conflict(
-            "Schema 2 is only valid for default private adoption; restore the original record.",
+            "Schema 4 is only valid for public-adopted operations without created-directory evidence; restore the original record.",
         ));
     }
+    if op.policy.no_update_existing {
+        if op
+            .scaffold
+            .values()
+            .any(|record| record.action.is_some() || record.append.is_some())
+        {
+            return Err(conflict(
+                "Schema 4 override adoption cannot contain scaffold action evidence; restore the original record.",
+            ));
+        }
+    } else {
+        validate_action_records(op)?;
+    }
+    validate_public_state(op)
+}
+
+fn validate_public_state(op: &Operation) -> Result<(), SetupError> {
+    let seed = op.public_seed.as_ref().ok_or_else(|| {
+        conflict("Public operation has no recorded seed state; restore the original record.")
+    })?;
+    validate_seed_binding(&seed.binding)?;
+    let target_required = ["local_ready", "seed_receipt", "ready"]
+        .iter()
+        .any(|name| op.transitions.contains_key(*name));
+    if target_required && seed.target.is_none() {
+        return Err(conflict(
+            "Public local readiness has no immutable target; restore the original record.",
+        ));
+    }
+    if seed.target.is_some() != op.complete("local_ready") {
+        return Err(conflict(
+            "Public target and local-readiness transition disagree; restore the original record.",
+        ));
+    }
+    if let Some(target) = &seed.target {
+        validate_seed_target(target, op)?;
+    }
+    if (op.complete("seed_receipt") || op.complete("ready"))
+        && (seed.target.is_none() || seed.receipt.is_none())
+    {
+        return Err(conflict(
+            "Public receipt readiness requires an immutable target and validated receipt.",
+        ));
+    }
+    if let Some(receipt) = &seed.receipt {
+        let target = seed.target.as_ref().ok_or_else(|| {
+            conflict("Public receipt has no immutable local target; restore the original record.")
+        })?;
+        validate_receipt(receipt, target, &seed.binding.receiver_nid)?;
+    }
+    Ok(())
+}
+
+fn validate_action_records(op: &Operation) -> Result<(), SetupError> {
     for (path, record) in &op.scaffold {
         if record
             .manual_resolution
@@ -583,8 +1022,166 @@ fn validate_schema(op: &Operation) -> Result<(), SetupError> {
     Ok(())
 }
 
+fn validate_seed_binding(binding: &SeedBinding) -> Result<(), SetupError> {
+    let host_valid = binding.service_host.parse::<std::net::IpAddr>().is_ok();
+    let address_valid = binding
+        .receiver_address
+        .parse::<std::net::SocketAddr>()
+        .map(|address| address.port() != 0)
+        .unwrap_or(false);
+    let server_name_valid = binding.server_name.parse::<std::net::IpAddr>().is_ok()
+        || (!binding.server_name.is_empty()
+            && binding.server_name.len() <= 253
+            && !binding.server_name.starts_with('.')
+            && !binding.server_name.ends_with('.')
+            && !binding
+                .server_name
+                .chars()
+                .any(|character| character.is_control() || character.is_whitespace())
+            && binding.server_name.split('.').all(|label| {
+                !label.is_empty()
+                    && label.len() <= 63
+                    && !label.starts_with('-')
+                    && !label.ends_with('-')
+                    && label
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+            }));
+    let nid_valid =
+        ::radicle::identity::Did::from_str(&format!("did:key:{}", binding.receiver_nid))
+            .map(|did| did.to_string() == format!("did:key:{}", binding.receiver_nid))
+            .unwrap_or(false);
+    if binding.service_host.is_empty()
+        || !host_valid
+        || binding.service_port == 0
+        || !server_name_valid
+        || !binding.ca_file.is_absolute()
+        || binding.ca_hashes.is_empty()
+        || binding
+            .ca_hashes
+            .windows(2)
+            .any(|hashes| hashes[0] >= hashes[1])
+        || binding
+            .ca_hashes
+            .iter()
+            .any(|hash| hash.len() != 64 || !hash.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        || !nid_valid
+        || !address_valid
+    {
+        return Err(conflict(
+            "Public seed binding is malformed; restore the original record.",
+        ));
+    }
+    Ok(())
+}
+
+fn validate_seed_target(target: &SeedTarget, op: &Operation) -> Result<(), SetupError> {
+    let creator = op
+        .did
+        .as_deref()
+        .and_then(|did| did.strip_prefix("did:key:"))
+        .ok_or_else(|| {
+            conflict("Public target has no canonical creator NID; restore the original record.")
+        })?;
+    let branch = op.branch.as_deref().ok_or_else(|| {
+        conflict("Public target has no recorded branch; restore the original record.")
+    })?;
+    if target.rid != op.rid.as_deref().unwrap_or_default()
+        || target.creator_nid != creator
+        || target.branch != format!("refs/heads/{branch}")
+        || target.initial_commit != op.initial_commit.as_deref().unwrap_or_default()
+        || !valid_public_object_id(&target.initial_commit)
+        || !valid_public_object_id(&target.initial_tree)
+        || !target.branch.starts_with("refs/heads/")
+        || !::radicle::identity::Did::from_str(&format!("did:key:{}", target.creator_nid))
+            .map(|did| did.to_string() == format!("did:key:{}", target.creator_nid))
+            .unwrap_or(false)
+    {
+        return Err(conflict(
+            "Public immutable target does not match the recorded project; restore the original record.",
+        ));
+    }
+    Ok(())
+}
+
+fn validate_receipt(
+    receipt: &SeedReceipt,
+    target: &SeedTarget,
+    receiver_nid: &str,
+) -> Result<(), SetupError> {
+    if receipt.schema_version != 1
+        || receipt.rid != target.rid
+        || receipt.receiver_nid != receiver_nid
+        || receipt.visibility != "public"
+        || receipt.target.creator_nid != target.creator_nid
+        || receipt.target.branch != target.branch
+        || receipt.target.initial_commit != target.initial_commit
+        || receipt.initial_tree != target.initial_tree
+    {
+        return Err(conflict(
+            "Public seed receipt does not match the immutable target; restore the original record.",
+        ));
+    }
+    let rid = ::radicle::identity::RepoId::from_str(&target.rid).map_err(|_| {
+        conflict("Public immutable target has an invalid RID; restore the original record.")
+    })?;
+    if receipt.identity_root_blob != format!("{}", *rid) {
+        return Err(conflict(
+            "Public seed receipt identity root does not bind the recorded RID; restore the original record.",
+        ));
+    }
+    if [
+        &receipt.identity_root_commit,
+        &receipt.identity_root_blob,
+        &receipt.identity_commit,
+        &receipt.initial_tree,
+        &receipt.branch_tip,
+        &receipt.sigrefs_commit,
+    ]
+    .iter()
+    .any(|value| !valid_public_object_id(value))
+    {
+        return Err(conflict(
+            "Public seed receipt contains an invalid object ID; restore the original record.",
+        ));
+    }
+    if receipt.native_version.trim().is_empty() || receipt.verified_at.trim().is_empty() {
+        return Err(conflict(
+            "Public seed receipt is missing its verification metadata; restore the original record.",
+        ));
+    }
+    Ok(())
+}
+
 fn valid_object_id(value: &str) -> bool {
     matches!(value.len(), 40 | 64) && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+fn valid_branch_name(value: &str) -> bool {
+    !value.is_empty()
+        && value != "@"
+        && !value.starts_with("refs/")
+        && !value.ends_with('/')
+        && !value.contains("..")
+        && !value.contains("@{")
+        && !value
+            .bytes()
+            .any(|byte| byte.is_ascii_control() || b" ~^:?*[\\".contains(&byte))
+        && value.split('/').all(|part| {
+            part != "."
+                && part != ".."
+                && !part.is_empty()
+                && !part.starts_with('.')
+                && !part.ends_with('.')
+                && !part.ends_with(".lock")
+        })
+}
+
+fn valid_public_object_id(value: &str) -> bool {
+    value.len() == 40
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
 fn valid_scaffold_mode(path: &str, mode: &str) -> bool {

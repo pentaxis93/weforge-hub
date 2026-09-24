@@ -34,7 +34,7 @@ fn templates(name: &str) -> Vec<(&'static str, String, &'static str)> {
     vec![
         (
             "README.md",
-            include_str!("../assets/scaffold/README.md").replacen("garden", &escaped, 1),
+            include_str!("../assets/scaffold/README.md").replacen("my-project", &escaped, 1),
             "100644",
         ),
         (
@@ -1617,7 +1617,7 @@ fn ensure_actions(op: &mut Operation, env: &mut Environment) -> Result<(), Setup
     for (path, _, _) in templates(&op.name) {
         match op.scaffold[path]
             .action
-            .ok_or_else(|| state::conflict("Schema 2 scaffold action is missing."))?
+            .ok_or_else(|| state::conflict("Recorded scaffold action is missing."))?
         {
             ScaffoldAction::Create => ensure_create_action(op, env, path)?,
             ScaffoldAction::Append => ensure_append(op, env, path)?,
@@ -1630,7 +1630,7 @@ fn ensure_actions(op: &mut Operation, env: &mut Environment) -> Result<(), Setup
 }
 
 pub fn ensure(op: &mut Operation, env: &mut Environment) -> Result<(), SetupError> {
-    if op.schema_version == 2 {
+    if op.schema_version == 2 || (op.schema_version == 4 && !op.policy.no_update_existing) {
         ensure_actions(op, env)
     } else {
         ensure_legacy(op, env)

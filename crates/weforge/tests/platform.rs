@@ -1071,7 +1071,7 @@ fn explicit_alias_mismatch_has_no_effects() {
     request.alias = Some("bob".into());
     let error = run(request, &mut fixture.env()).unwrap_err();
     assert_eq!(error.code, "choice_conflict");
-    assert!(!fixture.parent.join("garden").exists());
+    assert!(!fixture.parent.join("my-project").exists());
     assert!(!state_root_exists(&fixture.home));
 }
 
@@ -1100,8 +1100,8 @@ fn missing_tools_leave_owned_project_before_git_or_identity() {
         .insert("PATH".into(), bin.into_os_string());
     let error = run(request, &mut env).unwrap_err();
     assert_eq!(error.code, "missing_prerequisite");
-    assert!(fixture.parent.join("garden").is_dir());
-    assert!(!fixture.parent.join("garden/.git").exists());
+    assert!(fixture.parent.join("my-project").is_dir());
+    assert!(!fixture.parent.join("my-project/.git").exists());
     assert!(fixture.state()["did"].is_null());
 }
 

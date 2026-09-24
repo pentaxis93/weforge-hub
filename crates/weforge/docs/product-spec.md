@@ -2,7 +2,7 @@
 
 This specification describes intended product behavior. Proposals and unresolved
 decisions are identified separately. See the [README](../README.md) for current
-implementation limits.
+implementation limits and the [roadmap](roadmap.md) for project direction.
 
 ## Audience and purpose
 
@@ -83,7 +83,7 @@ CONTRIBUTING guide covering issues, patches, and synchronization, brief agent
 instructions, and a shared Radicle workflow skill. The agreed scaffold text is in
 [scaffolding](scaffolding.md). The generated
 [workflow skill](../assets/scaffold/weforge-radicle/SKILL.md) supplies detailed
-procedures and behavioral validation scenarios.
+procedures; [testing](testing.md) describes behavioral validation scenarios.
 
 Support Codex and Claude Code by default, regardless of which agent the creator
 has installed. Use this shared layout:
@@ -197,7 +197,7 @@ Exact progress wording and prompt details are illustrative.
 7. Verify setup and node lifecycle on each supported platform. Verify instruction
    and skill discovery and relevant invocation in fresh Codex and Claude Code
    sessions and fresh clones, including WSL2. Record tested versions and exercise
-   the workflow skill's collaboration scenarios.
+   the collaboration scenarios in [testing](testing.md).
 
 ## Seed integration dependency and growth
 

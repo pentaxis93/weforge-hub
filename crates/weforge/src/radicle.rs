@@ -117,7 +117,7 @@ fn agent_can_sign(
 
 // A scoped native signer with one deadline for connect/write/read. It uses the
 // SSH agent's Ed25519 signing request, never private-key export or agent mutation.
-struct NativeSigner {
+pub struct NativeSigner {
     public: ::radicle::crypto::VerifyingKey,
     key: Option<SigningKey>,
     socket: Option<PathBuf>,
@@ -150,6 +150,37 @@ impl ::radicle::crypto::signature::Signer<::radicle::crypto::Signature> for Nati
     }
 }
 impl NativeSigner {
+    /// The Ed25519 public key selected by the native profile.  The client uses
+    /// this only to construct an SSHSIG envelope; private material never leaves
+    /// the native signer.
+    pub fn public_key_bytes(&self) -> [u8; 32] {
+        let mut key = [0; 32];
+        key.copy_from_slice(self.public.public_key().as_ref());
+        key
+    }
+
+    /// Sign a caller supplied SSHSIG preimage without extending its absolute
+    /// deadline.  This is intentionally narrower than exposing a key file or
+    /// an SSH-agent protocol to the seed client.
+    pub fn sign_before(
+        &self,
+        message: &[u8],
+        deadline: std::time::Instant,
+    ) -> Result<[u8; 64], SetupError> {
+        self.check(deadline)?;
+        let signature = if let Some(key) = &self.key {
+            key.try_sign(message).map_err(|_| {
+                SetupError::new(
+                    crate::report::ErrorCode::CredentialRequired,
+                    "The native signer could not sign the seed request.",
+                )
+            })?
+        } else {
+            self.agent_sign_before(message, deadline)?
+        };
+        self.check(deadline)?;
+        Ok(signature.to_bytes())
+    }
     fn agent(
         public: &::radicle::crypto::PublicKey,
         processes: &Processes,
@@ -180,6 +211,13 @@ impl NativeSigner {
         Ok(())
     }
     fn agent_sign(&self, message: &[u8]) -> Result<::radicle::crypto::Signature, SetupError> {
+        self.agent_sign_before(message, std::time::Instant::now() + self.timeout)
+    }
+    fn agent_sign_before(
+        &self,
+        message: &[u8],
+        deadline: std::time::Instant,
+    ) -> Result<::radicle::crypto::Signature, SetupError> {
         use std::{
             io::{Read, Write},
             os::{
@@ -194,7 +232,6 @@ impl NativeSigner {
                 "SSH-agent signing failed. Unlock the native key or supply RAD_PASSPHRASE, then resume.",
             )
         };
-        let deadline = Instant::now() + self.timeout;
         self.check(deadline)?;
         let path = self
             .socket
@@ -505,6 +542,13 @@ fn signer(op: &Operation, env: &Environment) -> Result<NativeSigner, SetupError>
         })?;
     Ok(signer)
 }
+
+/// Prepare the recorded creator key for one foreground seed request.  This
+/// preserves profile/key selection and any protected-key handling already used
+/// by local readiness; callers receive no serializable key material.
+pub fn prepare_seed_signer(op: &Operation, env: &Environment) -> Result<NativeSigner, SetupError> {
+    signer(op, env)
+}
 fn saved_doc(op: &Operation) -> Result<Doc, SetupError> {
     let bytes = op
         .prepared_identity
@@ -520,7 +564,7 @@ fn saved_doc(op: &Operation) -> Result<Doc, SetupError> {
             "Recorded identity bytes and RID differ; restore the original journal.",
         ));
     }
-    private_access(&doc, op)?;
+    verify_access(&doc, op)?;
     Ok(doc)
 }
 fn private_access(doc: &Doc, op: &Operation) -> Result<(), SetupError> {
@@ -534,6 +578,25 @@ fn private_access(doc: &Doc, op: &Operation) -> Result<(), SetupError> {
         ));
     }
     Ok(())
+}
+fn public_access(doc: &Doc, op: &Operation) -> Result<(), SetupError> {
+    let creator = Did::from_str(required(&op.did, "creator")?).map_err(native_error)?;
+    if !doc.delegates().is_only(&creator)
+        || doc.threshold() != 1
+        || !matches!(doc.visibility(), Visibility::Public)
+    {
+        return Err(state::conflict(
+            "Native public visibility or delegation changed; this operation cannot claim public local readiness.",
+        ));
+    }
+    Ok(())
+}
+fn verify_access(doc: &Doc, op: &Operation) -> Result<(), SetupError> {
+    if op.policy.private {
+        private_access(doc, op)
+    } else {
+        public_access(doc, op)
+    }
 }
 fn repository_paths(op: &Operation) -> Result<(PathBuf, PathBuf, PathBuf), SetupError> {
     let rid = RepoId::from_str(required(&op.rid, "RID")?).map_err(native_error)?;
@@ -570,8 +633,8 @@ fn verify_storage(op: &Operation, path: &Path) -> Result<(), SetupError> {
             "Native identity root does not match the recorded private document.",
         ));
     }
-    private_access(identity.doc(), op)?;
-    private_access(&repo.identity_doc().map_err(native_error)?.doc, op)?;
+    verify_access(identity.doc(), op)?;
+    verify_access(&repo.identity_doc().map_err(native_error)?.doc, op)?;
     if !repo.validate().map_err(native_error)?.0.is_empty() {
         return Err(state::conflict(
             "Native signed references or identity validation failed.",
@@ -701,7 +764,12 @@ pub fn ensure_repository(op: &mut Operation, env: &mut Environment) -> Result<()
             git::fmt::RefString::try_from(required(&op.branch, "branch")?).map_err(native_error)?,
         )
         .map_err(|_| state::conflict("Invalid native project name or default branch."))?;
-        let doc = Doc::initial(project, creator, Visibility::private([]));
+        let visibility = if op.policy.private {
+            Visibility::private([])
+        } else {
+            Visibility::Public
+        };
+        let doc = Doc::initial(project, creator, visibility);
         let (oid, bytes) = doc.encode().map_err(native_error)?;
         op.prepared_identity = Some(serde_json::Value::String(
             String::from_utf8(bytes).map_err(native_error)?,
@@ -1064,6 +1132,52 @@ pub fn verify_repository(op: &Operation, env: &Environment) -> Result<(), SetupE
     if !link_matches(op, env)? || !seeded(op)? {
         return Err(state::conflict(
             "Native link or local seeding is not ready.",
+        ));
+    }
+    Ok(())
+}
+
+/// Bind a service receipt to the native repository evidence we actually own.
+/// The RID is the identity-root blob, while `identity_root` is the root commit
+/// of the canonical native identity history; neither is safely approximated by
+/// a journal string alone.
+pub fn validate_seed_receipt(
+    op: &Operation,
+    receipt: &state::SeedReceipt,
+) -> Result<(), SetupError> {
+    let evidence = prepare_seed_receipt_evidence(op)?;
+    validate_seed_receipt_with(&evidence, receipt)
+}
+
+/// Native identity evidence required to decide whether a received service
+/// receipt belongs to this local repository. It is prepared before remote
+/// confirmation starts so a response cannot hide an unbounded repository read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SeedReceiptEvidence {
+    identity_root_blob: String,
+    identity_root_commit: String,
+}
+
+pub fn prepare_seed_receipt_evidence(op: &Operation) -> Result<SeedReceiptEvidence, SetupError> {
+    let (live, _, _) = repository_paths(op)?;
+    let rid = RepoId::from_str(required(&op.rid, "RID")?).map_err(native_error)?;
+    let repo = Repository::open(&live, rid).map_err(native_error)?;
+    let root = repo.identity_root().map_err(native_error)?;
+    Ok(SeedReceiptEvidence {
+        identity_root_blob: format!("{}", *repo.id()),
+        identity_root_commit: root.to_string(),
+    })
+}
+
+pub fn validate_seed_receipt_with(
+    evidence: &SeedReceiptEvidence,
+    receipt: &state::SeedReceipt,
+) -> Result<(), SetupError> {
+    if receipt.identity_root_blob != evidence.identity_root_blob
+        || receipt.identity_root_commit != evidence.identity_root_commit
+    {
+        return Err(state::conflict(
+            "Public seed receipt identity evidence does not match the local native repository; preserve the receipt and repository before resuming.",
         ));
     }
     Ok(())

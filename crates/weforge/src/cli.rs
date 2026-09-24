@@ -15,12 +15,13 @@ pub struct Request {
     pub protect_key: Option<bool>,
     pub json: bool,
     pub node_profile: Option<PathBuf>,
+    pub timeout: Option<String>,
 }
 #[derive(Parser)]
 #[command(
     name = "weforge",
     version,
-    about = "Create or adopt and verify a ready private Radicle project (platform acceptance remains incomplete)"
+    about = "Create or adopt a Radicle project and verify local readiness; public setup uses explicit development seed configuration for bounded confirmation"
 )]
 pub struct Cli {
     #[command(subcommand)]
@@ -28,13 +29,13 @@ pub struct Cli {
 }
 #[derive(Subcommand)]
 enum Command {
-    /// Create a new project directory and private Radicle repository.
+    /// Create a new project directory and public or private Radicle repository.
     New {
         name: String,
         #[command(flatten)]
         options: Options,
     },
-    /// Resume setup or safely add collaboration guidance to the current Git worktree.
+    /// Resume setup, safely add collaboration guidance, or adopt the current Git worktree publicly or privately.
     Init {
         #[command(flatten)]
         options: Options,
@@ -70,6 +71,9 @@ struct Options {
     /// Preserve every occupied setup path instead of appending guidance.
     #[arg(long)]
     no_update_existing: bool,
+    /// Seed confirmation budget, using a positive integer with ms, s, m or h.
+    #[arg(long)]
+    timeout: Option<String>,
 }
 impl Cli {
     pub fn request(self) -> Request {
@@ -96,6 +100,7 @@ impl Cli {
             protect_key: o.protect_key.then_some(true),
             json: o.json,
             node_profile,
+            timeout: o.timeout,
         }
     }
 }

@@ -10,6 +10,7 @@ use std::{
     io::{Read, Write},
     os::unix::fs::{DirBuilderExt, OpenOptionsExt},
     path::{Path, PathBuf},
+    time::Duration,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -46,6 +47,10 @@ pub enum Boundary {
     StorageRenamed,
     RemoteLinked,
     PolicySet,
+    SeedConfigIntent,
+    SeedConfigComplete,
+    SeedReceiptValidated,
+    SeedReceiptSaved,
     ReadySaved,
 }
 pub type FaultHook = Box<dyn FnMut(Boundary, &Operation) -> Result<(), SetupError> + Send>;
@@ -59,6 +64,9 @@ pub struct Environment {
     pub passphrase: Option<String>,
     pub host: Option<crate::platform::Host>,
     pub fault_hook: Option<FaultHook>,
+    pub seed_config: Option<crate::seed::SeedConfig>,
+    pub seed_config_path: Option<PathBuf>,
+    pub seed_timeout: Duration,
 }
 impl Environment {
     /// Explicit HOME and child environment keep library callers/test fixtures isolated.
@@ -73,6 +81,9 @@ impl Environment {
             passphrase: None,
             host: None,
             fault_hook: None,
+            seed_config: None,
+            seed_config_path: None,
+            seed_timeout: crate::seed::DEFAULT_TIMEOUT,
         }
     }
     pub(crate) fn checkpoint(&mut self, b: Boundary, op: &Operation) -> Result<(), SetupError> {
@@ -110,6 +121,12 @@ pub const STAGES: &[Stage] = &[
 
 pub fn run(mut request: Request, env: &mut Environment) -> Result<Ready, SetupError> {
     env.automated = request.json || !env.interactive;
+    env.seed_timeout = request
+        .timeout
+        .as_deref()
+        .map(crate::seed::parse_timeout)
+        .transpose()?
+        .unwrap_or(crate::seed::DEFAULT_TIMEOUT);
     if let Some(name) = &request.name {
         validate_name(name)?;
     }
@@ -135,14 +152,6 @@ pub fn run(mut request: Request, env: &mut Environment) -> Result<Ready, SetupEr
         }
     }
     let mut adoption = None;
-    // A recorded conflicting choice is diagnosed read-only, before lock/state writes.
-    if request.private == Some(false) {
-        if recorded {
-            let op = state::load(&journal)?;
-            op.policy.check(&request).map_err(|e| e.owned(&op))?;
-        }
-        return Err(public_unavailable());
-    }
     if !recorded {
         if request.private.is_none() {
             request.private = Some(if env.interactive && !request.json {
@@ -151,8 +160,11 @@ pub fn run(mut request: Request, env: &mut Environment) -> Result<Ready, SetupEr
                 false
             });
         }
-        if request.private != Some(true) {
-            return Err(public_unavailable());
+        if request.private == Some(false) {
+            env.seed_config = Some(crate::seed::configured(
+                env.seed_config_path.as_deref(),
+                env.seed_config.as_ref(),
+            )?);
         }
         if request.name.is_none() {
             let (branch, head) = adoption_topology(&target, env)?;
@@ -224,7 +236,7 @@ pub fn run(mut request: Request, env: &mut Environment) -> Result<Ready, SetupEr
         let alias = request.alias.as_deref().ok_or_else(|| {
             SetupError::new(
                 crate::report::ErrorCode::InvalidInput,
-                "Automated private creation without a native identity requires --alias <alias>.",
+                "Automated creation without a native identity requires --alias <alias>.",
             )
         })?;
         validate_alias(alias)?;
@@ -254,6 +266,25 @@ pub fn run(mut request: Request, env: &mut Environment) -> Result<Ready, SetupEr
         }
         reject_native_start(&op.path, env)?;
         op.policy = Policy::from_request(&request);
+        if !op.policy.private {
+            // The binding is part of the adopted operation's first durable
+            // representation. A pre-pointer interruption must therefore resume
+            // as public rather than leave a schema-1/2 operation to reinterpret.
+            let config = env.seed_config.as_ref().ok_or_else(|| {
+                SetupError::new(
+                    crate::report::ErrorCode::MissingPrerequisite,
+                    format!(
+                        "{} must name an explicit development seed configuration file.",
+                        crate::seed::CONFIG_ENV
+                    ),
+                )
+            })?;
+            op.set_public_seed(state::PublicSeedState {
+                binding: config.binding.clone(),
+                target: None,
+                receipt: None,
+            });
+        }
         op.save()?;
         env.checkpoint(Boundary::AdoptionIntentSaved, &op)
             .map_err(|e| e.owned(&op))?;
@@ -271,6 +302,22 @@ pub fn run(mut request: Request, env: &mut Environment) -> Result<Ready, SetupEr
             home.clone(),
             Policy::from_request(&request),
         )?;
+        if !op.policy.private {
+            let config = env.seed_config.as_ref().ok_or_else(|| {
+                SetupError::new(
+                    crate::report::ErrorCode::MissingPrerequisite,
+                    format!(
+                        "{} must name an explicit development seed configuration file.",
+                        crate::seed::CONFIG_ENV
+                    ),
+                )
+            })?;
+            op.set_public_seed(state::PublicSeedState {
+                binding: config.binding.clone(),
+                target: None,
+                receipt: None,
+            });
+        }
         op.transitions
             .insert("publication".into(), Transition::Intent);
         op.save()?;
@@ -293,6 +340,25 @@ pub fn run(mut request: Request, env: &mut Environment) -> Result<Ready, SetupEr
         radicle::reject_unrelated_setup(&op, env).map_err(|e| e.owned(&op))?;
     }
     op.policy.check(&request).map_err(|e| e.owned(&op))?;
+    if !op.policy.private
+        && op
+            .public_seed
+            .as_ref()
+            .is_none_or(|seed| seed.receipt.is_none())
+    {
+        let config =
+            crate::seed::configured(env.seed_config_path.as_deref(), env.seed_config.as_ref())
+                .map_err(|e| e.owned(&op))?;
+        let recorded = op
+            .public_seed
+            .as_ref()
+            .ok_or_else(|| state::conflict("Public operation has no recorded seed binding."))?;
+        if !config.binding_matches(&recorded.binding) {
+            return Err(SetupError::new(crate::report::ErrorCode::ChoiceConflict,
+                "Development seed configuration conflicts with the recorded public operation; restore the original endpoint or start a new project.").owned(&op));
+        }
+        env.seed_config = Some(config);
+    }
     inspect_recorded_profile(&op, env).map_err(|e| e.owned(&op))?;
     op.update_node_policy(&request).map_err(|e| e.owned(&op))?;
     reconcile_locked(&mut op, env).map_err(|e| e.owned(&op))
@@ -311,13 +377,6 @@ fn acquire_locks(home: &Path, target: &Path) -> Result<Locks, SetupError> {
         error
     })
 }
-fn public_unavailable() -> SetupError {
-    SetupError::new(
-        crate::report::ErrorCode::PublicUnavailable,
-        "Public setup is not available yet. Explicitly select --private to create a private project.",
-    )
-}
-
 fn validate_environment(cwd: &Path, env: &Environment) -> Result<(), SetupError> {
     detect_host(cwd, env).map(|_| ())
 }
@@ -427,7 +486,7 @@ fn reconcile_locked(op: &mut Operation, env: &mut Environment) -> Result<Ready, 
     }
     radicle::reject_unrelated_setup(op, env)?;
     ensure_node(op, env)?;
-    if !op.complete("ready") {
+    if !op.complete("ready") && !op.complete("local_ready") {
         crate::scaffold::ensure(op, env)?;
     }
     crate::git::ensure_commit(op, env)?;
@@ -443,6 +502,10 @@ fn reconcile_locked(op: &mut Operation, env: &mut Environment) -> Result<Ready, 
         if !op.warnings.iter().any(|w| w == warning) {
             op.warnings.push(warning.into());
         }
+    }
+    if !op.policy.private {
+        let signer = ensure_public_local_ready(op, env)?;
+        return confirm_public_seed(op, env, signer);
     }
     op.transition("ready", Transition::Complete)?;
     env.checkpoint(Boundary::ReadySaved, op)?;
@@ -487,6 +550,371 @@ fn reconcile_locked(op: &mut Operation, env: &mut Environment) -> Result<Ready, 
         resume: None,
         next_steps,
     })
+}
+
+struct PublicConfirmationPreparation {
+    signer: Option<radicle::NativeSigner>,
+    client: Option<crate::seed::PreparedSeedClient>,
+    connection: Option<crate::node::PreparedSeedConnection>,
+    receipt_evidence: radicle::SeedReceiptEvidence,
+}
+
+fn ensure_public_local_ready(
+    op: &mut Operation,
+    env: &mut Environment,
+) -> Result<PublicConfirmationPreparation, SetupError> {
+    env.processes.check_cancelled()?;
+    let rid = op
+        .rid
+        .as_deref()
+        .ok_or_else(|| state::conflict("Public readiness requires a recorded RID."))?;
+    let did = op
+        .did
+        .as_deref()
+        .and_then(|value| value.strip_prefix("did:key:"))
+        .ok_or_else(|| state::conflict("Public readiness requires a canonical creator DID."))?;
+    let branch = op
+        .branch
+        .as_deref()
+        .ok_or_else(|| state::conflict("Public readiness requires a recorded branch."))?;
+    let initial_commit = op
+        .initial_commit
+        .as_deref()
+        .ok_or_else(|| state::conflict("Public readiness requires a recorded initial commit."))?;
+    let tree = env
+        .processes
+        .git(&op.path, &["show", "-s", "--format=%T", initial_commit])?;
+    if !tree.status.success() {
+        return Err(state::conflict(
+            "The recorded initial commit tree could not be read; preserve the original project before resuming.",
+        ));
+    }
+    let initial_tree = tree.stdout.trim().to_owned();
+    if !valid_object_id(&initial_tree) {
+        return Err(state::conflict(
+            "The recorded initial commit has an invalid tree; preserve the original project before resuming.",
+        ));
+    }
+    let target = state::SeedTarget {
+        rid: rid.to_owned(),
+        creator_nid: did.to_owned(),
+        branch: format!("refs/heads/{branch}"),
+        initial_commit: initial_commit.to_owned(),
+        initial_tree,
+    };
+    let (receiptless, receiver_nid, receiver_address, receipt) = {
+        let seed = op
+            .public_seed
+            .as_ref()
+            .ok_or_else(|| state::conflict("Public operation has no recorded seed state."))?;
+        if let Some(recorded) = &seed.target
+            && recorded != &target
+        {
+            return Err(state::conflict(
+                "The immutable public initial target changed; restore the original project before resuming.",
+            ));
+        }
+        (
+            seed.receipt.is_none(),
+            seed.binding.receiver_nid.clone(),
+            seed.binding.receiver_address.clone(),
+            seed.receipt.clone(),
+        )
+    };
+    if !receiptless {
+        if let Some(receipt) = &receipt {
+            let evidence = radicle::prepare_seed_receipt_evidence(op)?;
+            radicle::validate_seed_receipt_with(&evidence, receipt)?;
+            return Ok(PublicConfirmationPreparation {
+                signer: None,
+                client: None,
+                connection: None,
+                receipt_evidence: evidence,
+            });
+        }
+        return Err(state::conflict("Public receipt state is incomplete."));
+    }
+
+    // These checks can block on the native policy SQLite store, key unlock, or
+    // config filesystem. They must finish before the service deadline exists.
+    let signer = radicle::prepare_seed_signer(op, env)?;
+    env.processes.check_cancelled()?;
+    if !op.complete("seed_config") {
+        op.transition("seed_config", Transition::Intent)?;
+        env.checkpoint(Boundary::SeedConfigIntent, op)?;
+    }
+    let connection = crate::node::prepare_seed(
+        op.profile
+            .as_deref()
+            .ok_or_else(|| state::conflict("Missing recorded native profile."))?,
+        &target.rid,
+        &receiver_nid,
+        &receiver_address,
+        &env.processes,
+    )?;
+    env.processes.check_cancelled()?;
+    if !op.complete("seed_config") {
+        op.transition("seed_config", Transition::Complete)?;
+        env.checkpoint(Boundary::SeedConfigComplete, op)?;
+    }
+
+    let seed = op
+        .public_seed
+        .as_mut()
+        .ok_or_else(|| state::conflict("Public operation has no recorded seed state."))?;
+    if seed.target.is_none() {
+        seed.target = Some(target);
+    }
+    if !op.complete("local_ready") {
+        op.transition("local_ready", Transition::Complete)?;
+        env.checkpoint(Boundary::ReadySaved, op)?;
+    }
+    // Root parsing, endpoint parsing and TLS configuration are all local work.
+    // Do them before taking the confirmation deadline so it describes only the
+    // bounded remote/control/signing phase.
+    let config = env.seed_config.as_ref().ok_or_else(|| SetupError::new(
+        crate::report::ErrorCode::MissingPrerequisite,
+        "Public seed confirmation needs the recorded development seed configuration; local work remains usable, then resume.",
+    ))?;
+    let client = crate::seed::prepare(config)?;
+    let receipt_evidence = radicle::prepare_seed_receipt_evidence(op)?;
+    env.processes.check_cancelled()?;
+    Ok(PublicConfirmationPreparation {
+        signer: Some(signer),
+        client: Some(client),
+        connection: Some(connection),
+        receipt_evidence,
+    })
+}
+
+/// The public phase is intentionally foreground and single-operation. Local
+/// readiness (including signer preparation) happens before this deadline; every
+/// network request, native connection and retry thereafter shares it.
+fn confirm_public_seed(
+    op: &mut Operation,
+    env: &mut Environment,
+    preparation: PublicConfirmationPreparation,
+) -> Result<Ready, SetupError> {
+    let seed = op
+        .public_seed
+        .as_ref()
+        .ok_or_else(|| state::conflict("Public operation has no recorded seed state."))?;
+    let target = seed
+        .target
+        .clone()
+        .ok_or_else(|| state::conflict("Public local readiness has no immutable target."))?;
+    if let Some(receipt) = &seed.receipt {
+        radicle::validate_seed_receipt_with(&preparation.receipt_evidence, receipt)?;
+        if !op.complete("seed_receipt") {
+            op.transition("seed_receipt", Transition::Complete)?;
+            env.checkpoint(Boundary::SeedReceiptSaved, op)?;
+        }
+        if !op.complete("ready") {
+            op.transition("ready", Transition::Complete)?;
+            env.checkpoint(Boundary::ReadySaved, op)?;
+        }
+        return Ok(public_ready(op, true));
+    }
+    let client = preparation
+        .client
+        .as_ref()
+        .ok_or_else(|| state::conflict("Public seed confirmation has no prepared TLS client."))?;
+    let connection = preparation.connection.as_ref().ok_or_else(|| {
+        state::conflict("Public seed confirmation has no prepared native connection.")
+    })?;
+    let deadline = std::time::Instant::now()
+        .checked_add(env.seed_timeout)
+        .ok_or_else(|| {
+            SetupError::new(
+                crate::report::ErrorCode::InvalidInput,
+                "Seed confirmation timeout is too large.",
+            )
+        })?;
+    let mut action = crate::seed::protocol::Action::Get;
+    let mut need_connection = false;
+    loop {
+        env.processes.check_cancelled()?;
+        if std::time::Instant::now() >= deadline {
+            return Err(seed_incomplete(
+                op,
+                "Seed confirmation timed out; local public setup remains usable.",
+            ));
+        }
+        // A lookup must precede any connection/inventory mutation. Later
+        // retryable/uncertain outcomes always return here rather than replaying
+        // Accept or Resume.
+        if need_connection {
+            match crate::node::connect_seed(connection, &env.processes, deadline) {
+                Ok(()) => need_connection = false,
+                Err(error) if crate::node::retryable_seed_connection(&error) => {
+                    // Native control is independent of the authenticated
+                    // service request. If a Session/Connect/readback or
+                    // inventory exchange fails transiently, wait within the
+                    // same absolute deadline and restart with Get so an
+                    // uncertain mutation is never replayed blindly.
+                    retry_wait(env, deadline, 0)?;
+                    action = crate::seed::protocol::Action::Get;
+                    need_connection = false;
+                    continue;
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        match crate::seed::request_prepared(
+            client,
+            action,
+            &target,
+            preparation.signer.as_ref().ok_or_else(|| {
+                state::conflict("Public seed confirmation lost its prepared native signer.")
+            })?,
+            &env.processes,
+            deadline,
+        ) {
+            Ok(response) => {
+                if let Some(receipt) = response.receipt {
+                    let historical =
+                        response.historical || action != crate::seed::protocol::Action::Resume;
+                    save_receipt(op, env, &preparation.receipt_evidence, receipt)?;
+                    op.transition("ready", Transition::Complete)?;
+                    env.checkpoint(Boundary::ReadySaved, op)?;
+                    return Ok(public_ready(op, historical));
+                }
+                if response.ok {
+                    action = crate::seed::protocol::Action::Resume;
+                    need_connection = true;
+                    continue;
+                }
+                match response.remote_code.as_deref() {
+                    // The service's recovery marker intentionally says not
+                    // retryable, but a trusted lookup miss authorizes exactly
+                    // one Accept of the frozen target.
+                    Some("not-found") if action == crate::seed::protocol::Action::Get => {
+                        action = crate::seed::protocol::Action::Accept;
+                        need_connection = true;
+                    }
+                    _ if response.recovery.as_ref().is_some_and(|r| r.retryable) => {
+                        retry_wait(
+                            env,
+                            deadline,
+                            response.recovery.as_ref().map_or(0, |r| r.after_seconds),
+                        )?;
+                        action = crate::seed::protocol::Action::Get;
+                    }
+                    code => {
+                        return Err(seed_incomplete(
+                            op,
+                            &format!(
+                                "Seed service rejected the recorded operation{}; local public setup remains usable.",
+                                code.map(|c| format!(" ({c})")).unwrap_or_default()
+                            ),
+                        ));
+                    }
+                }
+            }
+            Err(error) => {
+                if uncertain_seed_request(&error) {
+                    // Transport loss after an attempted mutation is uncertain:
+                    // wait and look up instead of repeating a mutation.
+                    retry_wait(env, deadline, 0)?;
+                    action = crate::seed::protocol::Action::Get;
+                } else {
+                    return Err(error);
+                }
+            }
+        }
+    }
+}
+
+fn uncertain_seed_request(error: &SetupError) -> bool {
+    error.code == crate::report::ErrorCode::ToolFailed
+        && !error.message.starts_with("Native seed signer failure:")
+}
+
+fn retry_wait(
+    env: &Environment,
+    deadline: std::time::Instant,
+    after_seconds: u64,
+) -> Result<(), SetupError> {
+    let wait =
+        std::time::Duration::from_secs(after_seconds).max(std::time::Duration::from_millis(250));
+    let until = std::time::Instant::now()
+        + wait.min(deadline.saturating_duration_since(std::time::Instant::now()));
+    while std::time::Instant::now() < until {
+        env.processes.check_cancelled()?;
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    env.processes.check_cancelled()
+}
+
+fn save_receipt(
+    op: &mut Operation,
+    env: &mut Environment,
+    evidence: &radicle::SeedReceiptEvidence,
+    receipt: state::SeedReceipt,
+) -> Result<(), SetupError> {
+    radicle::validate_seed_receipt_with(evidence, &receipt)?;
+    if let Some(first) = op
+        .public_seed
+        .as_ref()
+        .and_then(|seed| seed.receipt.as_ref())
+    {
+        if first != &receipt {
+            return Err(state::conflict(
+                "The seed supplied a different receipt for this immutable public operation.",
+            ));
+        }
+    } else {
+        env.checkpoint(Boundary::SeedReceiptValidated, op)?;
+        op.public_seed
+            .as_mut()
+            .ok_or_else(|| state::conflict("Public operation has no recorded seed state."))?
+            .receipt = Some(receipt);
+        op.transition("seed_receipt", Transition::Complete)?;
+        env.checkpoint(Boundary::SeedReceiptSaved, op)?;
+    }
+    Ok(())
+}
+
+fn seed_incomplete(op: &Operation, message: &str) -> SetupError {
+    let resume = match op.origin {
+        Origin::Created => {
+            "Resume with weforge new from the original parent or weforge init inside the owned project."
+        }
+        Origin::Adopted => "Resume with weforge init inside the adopted project.",
+    };
+    SetupError::new(
+        crate::report::ErrorCode::ToolFailed,
+        format!("{message} {resume}"),
+    )
+}
+
+fn public_ready(op: &Operation, historical: bool) -> Ready {
+    let mut next_steps = vec![
+        format!(
+            "cd {}",
+            crate::report::shell_quote(&op.path.to_string_lossy())
+        ),
+        "rad .".into(),
+    ];
+    next_steps.push(if historical {
+        "The selected seed already held the recorded initial state; its historical receipt was retained.".into()
+    } else { "The selected seed received the recorded initial state.".into() });
+    Ready {
+        schema_version: 1,
+        status: "ready".into(),
+        path: Some(op.path.clone()),
+        rid: op.rid.clone(),
+        visibility: Some("public".into()),
+        initial_commit: op.initial_commit.clone(),
+        warnings: op.warnings.clone(),
+        error: None,
+        resume: None,
+        next_steps,
+    }
+}
+
+fn valid_object_id(value: &str) -> bool {
+    value.len() == 40 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 fn profile_path(env: &Environment) -> PathBuf {
@@ -1495,4 +1923,29 @@ fn hidden_prompt(env: &Environment, message: &str) -> Result<String, SetupError>
         return Err(state::io_error(std::io::Error::last_os_error()));
     }
     answer
+}
+
+#[cfg(test)]
+mod tests {
+    use super::uncertain_seed_request;
+    use crate::report::{ErrorCode, SetupError};
+
+    #[test]
+    fn malformed_or_untrusted_response_stops_without_replaying_mutation() {
+        let rejected = SetupError::new(
+            ErrorCode::ToolVerificationFailed,
+            "Seed TLS validation failed.",
+        );
+        // A rejected Accept has no recovery action: confirm_public_seed returns
+        // it directly instead of spending retry time on Get/Accept again.
+        assert!(!uncertain_seed_request(&rejected));
+        assert!(uncertain_seed_request(&SetupError::new(
+            ErrorCode::ToolFailed,
+            "transport reset",
+        )));
+        assert!(!uncertain_seed_request(&SetupError::new(
+            ErrorCode::ToolFailed,
+            "Native seed signer failure: agent socket refused the request",
+        )));
+    }
 }
