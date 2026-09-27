@@ -7,11 +7,11 @@ The [product specification](product-spec.md) defines the intended experience.
 
 ## Direction
 
-Prove public setup for existing Git projects end to end. Public creation and
-adoption work against an explicitly configured development seed service;
-native receipt proof for adoption against the disposable service remains open.
-Connecting either experience to the actual WeForge seed requires an
-operator-supplied endpoint and deployment.
+Complete the production path for public creation and adoption through the
+WeForge seed's registry. The CLI has a built-in production endpoint, and native
+checks exercise the registry with disposable nodes. A live run against
+`seed.weforge.build`, which has served the registry since 2026-09-26, has not
+been made yet.
 
 Make the complete setup experience available as an installable release. Release
 distribution and the delivery target remain open. The current repository is
@@ -37,6 +37,7 @@ These capabilities are present in source; none has been distributed as a release
 - Append missing collaboration guidance safely, with an option to preserve every occupied scaffold path.
 - Resume interrupted creation or adoption without duplicating setup, and report conflicts with recovery guidance.
 - Share committed Radicle workflow guidance between Codex and Claude Code through generated instructions and a relative skill link.
-- Create a public project against a development seed service, authenticate with the native identity and verify receipt of the original repository state.
-- Adopt an ordinary Git worktree publicly against a development seed service with the same preservation rules as private adoption.
-- Recover public setup after timeout or lost responses, retaining its first receipt and later user work.
+- Create a public project through the registry, authenticate with the native identity and wait for the seed to verify its copy against the recorded initial commit.
+- Adopt an ordinary Git worktree publicly through the registry with the same preservation rules as private adoption.
+- Recover public setup after timeout or lost responses, retaining the recorded initial target and later user work.
+- Remove a repository from the seed with `weforge remove`, leaving the local repository and other nodes' copies unchanged.

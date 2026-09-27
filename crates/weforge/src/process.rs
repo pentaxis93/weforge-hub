@@ -1,6 +1,6 @@
 //! Bounded, argv-safe child execution. Output is captured; native diagnostics are
 //! never copied into reports (they can contain credentials or terminal escapes).
-use crate::report::SetupError;
+use crate::report::Error;
 use std::{
     collections::BTreeMap,
     ffi::OsString,
@@ -50,15 +50,15 @@ impl Processes {
             probe_timeout: Duration::from_secs(10),
         }
     }
-    pub fn check_cancelled(&self) -> Result<(), SetupError> {
+    pub fn check_cancelled(&self) -> Result<(), Error> {
         let signal = self.cancelled.load(Ordering::Relaxed);
         if signal != 0 {
-            Err(SetupError::signal(signal))
+            Err(Error::signal(signal))
         } else {
             Ok(())
         }
     }
-    pub fn git(&self, cwd: &Path, args: &[&str]) -> Result<ProcessOutput, SetupError> {
+    pub fn git(&self, cwd: &Path, args: &[&str]) -> Result<ProcessOutput, Error> {
         let program = self.git_program()?;
         self.execute(
             cwd,
@@ -69,7 +69,7 @@ impl Processes {
             self.probe_timeout,
         )
     }
-    fn git_program(&self) -> Result<std::path::PathBuf, SetupError> {
+    fn git_program(&self) -> Result<std::path::PathBuf, Error> {
         if let Some(path) = self.tools.get("git") {
             return Ok(path.clone());
         }
@@ -87,7 +87,7 @@ impl Processes {
         program: &str,
         args: &[&str],
         timeout: Duration,
-    ) -> Result<ProcessOutput, SetupError> {
+    ) -> Result<ProcessOutput, Error> {
         self.execute_command(
             WorkingDirectory::Path(cwd),
             program,
@@ -104,7 +104,7 @@ impl Processes {
         args: &[&str],
         timeout: Duration,
         input: &Path,
-    ) -> Result<ProcessOutput, SetupError> {
+    ) -> Result<ProcessOutput, Error> {
         self.execute_command(
             WorkingDirectory::Path(cwd),
             program,
@@ -121,7 +121,7 @@ impl Processes {
         args: &[&str],
         timeout: Duration,
         input: &[u8],
-    ) -> Result<ProcessOutput, SetupError> {
+    ) -> Result<ProcessOutput, Error> {
         self.execute_command(
             WorkingDirectory::Path(cwd),
             program,
@@ -139,7 +139,7 @@ impl Processes {
         timeout: Duration,
         key: &std::ffi::OsStr,
         value: &std::ffi::OsStr,
-    ) -> Result<ProcessOutput, SetupError> {
+    ) -> Result<ProcessOutput, Error> {
         let mut variables = self.variables.clone();
         variables.insert(key.to_owned(), value.to_owned());
         self.execute_command(
@@ -157,7 +157,7 @@ impl Processes {
         directory: &std::fs::File,
         args: &[&str],
         index: Option<&Path>,
-    ) -> Result<ProcessOutput, SetupError> {
+    ) -> Result<ProcessOutput, Error> {
         let mut variables = self.variables.clone();
         if let Some(index) = index {
             variables.insert("GIT_INDEX_FILE".into(), index.as_os_str().to_owned());
@@ -181,12 +181,12 @@ impl Processes {
         timeout: Duration,
         input: Input<'_>,
         variables: &BTreeMap<OsString, OsString>,
-    ) -> Result<ProcessOutput, SetupError> {
+    ) -> Result<ProcessOutput, Error> {
         self.check_cancelled()?;
         let stdin = match input {
             Input::Null => Stdio::null(),
             Input::File(path) => Stdio::from(std::fs::File::open(path).map_err(|error| {
-                SetupError::new(
+                Error::new(
                     crate::report::ErrorCode::ToolFailed,
                     format!("Could not open native input: {error}"),
                 )
@@ -228,7 +228,7 @@ impl Processes {
             .process_group(0)
             .spawn()
             .map_err(|e| {
-                SetupError::new(
+                Error::new(
                     if e.kind() == std::io::ErrorKind::NotFound {
                         crate::report::ErrorCode::MissingPrerequisite
                     } else {
@@ -242,14 +242,14 @@ impl Processes {
                 .stdin
                 .take()
                 .ok_or_else(|| {
-                    SetupError::new(
+                    Error::new(
                         crate::report::ErrorCode::ToolFailed,
                         "Native input pipe is unavailable.",
                     )
                 })
                 .and_then(|mut stdin| {
                     stdin.write_all(bytes).map_err(|_| {
-                        SetupError::new(
+                        Error::new(
                             crate::report::ErrorCode::ToolFailed,
                             "Could not supply native command input.",
                         )
@@ -264,7 +264,7 @@ impl Processes {
         let mut stderr = Capture::new(child.stderr.take().expect("piped stderr"), false);
         if let Err(error) = stdout.nonblocking().and_then(|()| stderr.nonblocking()) {
             terminate(&mut child)?;
-            return Err(SetupError::new(
+            return Err(Error::new(
                 crate::report::ErrorCode::ToolFailed,
                 format!("Cannot configure output capture: {error}"),
             ));
@@ -276,7 +276,7 @@ impl Processes {
             if cancellation.is_err() || start.elapsed() >= timeout {
                 terminate(&mut child)?;
                 cancellation?;
-                return Err(SetupError::new(
+                return Err(Error::new(
                     crate::report::ErrorCode::ToolFailed,
                     format!(
                         "{program} exceeded its bounded execution time. Inspect the recorded state before resuming."
@@ -285,7 +285,7 @@ impl Processes {
             }
             if let Err(error) = stdout.drain().and_then(|()| stderr.drain()) {
                 terminate(&mut child)?;
-                return Err(SetupError::new(
+                return Err(Error::new(
                     crate::report::ErrorCode::ToolFailed,
                     format!("Could not capture native output: {error}"),
                 ));
@@ -295,7 +295,7 @@ impl Processes {
                     Ok(observed) => status = observed,
                     Err(error) => {
                         terminate(&mut child)?;
-                        return Err(SetupError::new(
+                        return Err(Error::new(
                             crate::report::ErrorCode::ToolFailed,
                             format!("Could not wait for {program}: {error}"),
                         ));
@@ -311,14 +311,14 @@ impl Processes {
             std::thread::sleep(Duration::from_millis(1));
         };
         if stdout.overflow || stderr.overflow {
-            return Err(SetupError::new(
+            return Err(Error::new(
                 crate::report::ErrorCode::ToolFailed,
                 "Native output exceeded the capture limit; truncated output cannot be used as readback evidence.",
             ));
         }
         let bytes = stdout.bytes;
         let stdout = String::from_utf8(bytes).map_err(|_| {
-            SetupError::new(
+            Error::new(
                 crate::report::ErrorCode::ToolFailed,
                 format!("{program} returned non-UTF-8 output."),
             )
@@ -394,7 +394,7 @@ impl<T: Read + AsRawFd> Capture<T> {
     }
 }
 
-pub(crate) fn terminate(child: &mut Child) -> Result<(), SetupError> {
+pub(crate) fn terminate(child: &mut Child) -> Result<(), Error> {
     terminate_with(
         child,
         |pid| {
@@ -412,9 +412,9 @@ fn terminate_with(
     child: &mut Child,
     kill_group: impl FnOnce(u32) -> io::Result<()>,
     reap: impl FnOnce(&mut Child) -> io::Result<ExitStatus>,
-) -> Result<(), SetupError> {
+) -> Result<(), Error> {
     let cleanup_error = |detail: String| {
-        SetupError::new(
+        Error::new(
             crate::report::ErrorCode::ToolFailed,
             format!(
                 "Native process cleanup failed: {detail}. Children may still be running; inspect them before resuming."

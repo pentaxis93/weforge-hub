@@ -404,7 +404,7 @@ fn assert_adopted_config_only_adds_owned_remote(
 fn adopt_existing_private_end_to_end_1_10_3() {
     use std::time::{Duration, Instant};
     use weforge::{
-        cli::Request,
+        cli::SetupRequest,
         setup::{Environment, run},
     };
 
@@ -507,7 +507,7 @@ fn adopt_existing_private_end_to_end_1_10_3() {
     let config_before = native_local_config(&env, &project);
 
     env.cwd = project.clone();
-    let request = Request {
+    let request = SetupRequest {
         private: Some(true),
         no_update_existing: Some(true),
         no_install: Some(true),
@@ -587,7 +587,7 @@ fn adopt_existing_private_end_to_end_1_10_3() {
 
     let completed_config = native_local_config(&env, &project);
     env.cwd = project.join("sub");
-    let rerun = run(Request::default(), &mut env).unwrap();
+    let rerun = run(SetupRequest::default(), &mut env).unwrap();
     assert_eq!(rerun.rid, ready.rid);
     assert_eq!(rerun.initial_commit, ready.initial_commit);
     assert_eq!(
@@ -620,7 +620,7 @@ fn adopt_existing_private_end_to_end_1_10_3() {
     let manual_config_before = native_local_config(&env, &manual);
     env.cwd = manual.clone();
     let manual_ready = run(
-        Request {
+        SetupRequest {
             no_commit: Some(true),
             ..request
         },
@@ -687,7 +687,7 @@ fn adopt_existing_private_end_to_end_1_10_3() {
 fn append_existing_private_end_to_end_1_10_3() {
     use std::time::{Duration, Instant};
     use weforge::{
-        cli::Request,
+        cli::SetupRequest,
         setup::{Environment, run},
     };
 
@@ -814,7 +814,7 @@ fn append_existing_private_end_to_end_1_10_3() {
     let config_before = native_local_config(&env, &project);
 
     env.cwd = project.clone();
-    let request = Request {
+    let request = SetupRequest {
         private: Some(true),
         no_install: Some(true),
         external_node: Some(true),
@@ -927,7 +927,7 @@ fn append_existing_private_end_to_end_1_10_3() {
     let completed_config = native_local_config(&env, &project);
     let completed_index = fs::read(project.join(".git/index")).unwrap();
     env.cwd = project.join("sub");
-    let rerun = run(Request::default(), &mut env).unwrap();
+    let rerun = run(SetupRequest::default(), &mut env).unwrap();
     assert_eq!(rerun.rid, ready.rid);
     assert_eq!(rerun.initial_commit, ready.initial_commit);
     assert_eq!(
@@ -967,7 +967,7 @@ fn append_existing_private_end_to_end_1_10_3() {
     let manual_config_before = native_local_config(&env, &manual);
     env.cwd = manual.clone();
     let manual_ready = run(
-        Request {
+        SetupRequest {
             no_commit: Some(true),
             ..request
         },
@@ -1040,8 +1040,8 @@ fn append_existing_private_end_to_end_1_10_3() {
 fn private_end_to_end(version: &str) {
     use std::time::{Duration, Instant};
     use weforge::{
-        cli::Request,
-        report::SetupError,
+        cli::SetupRequest,
+        report::Error,
         setup::{Environment, run},
     };
     let archive = std::path::PathBuf::from(format!(
@@ -1109,7 +1109,7 @@ fn private_end_to_end(version: &str) {
     .enumerate()
     {
         let name = format!("native-{index}");
-        let request = Request {
+        let request = SetupRequest {
             name: Some(name.clone()),
             private: Some(true),
             no_install: Some(true),
@@ -1120,7 +1120,7 @@ fn private_end_to_end(version: &str) {
         env.cwd = work.clone();
         env.fault_hook = Some(Box::new(move |b, _| {
             if format!("{b:?}") == boundary {
-                Err(SetupError::interrupted())
+                Err(Error::interrupted())
             } else {
                 Ok(())
             }
@@ -1140,7 +1140,7 @@ fn private_end_to_end(version: &str) {
         env.cwd = p.clone();
         assert_eq!(
             run(
-                Request {
+                SetupRequest {
                     json: true,
                     ..Default::default()
                 },
@@ -1195,7 +1195,7 @@ fn private_end_to_end(version: &str) {
         );
         assert_eq!(
             run(
-                Request {
+                SetupRequest {
                     json: true,
                     ..Default::default()
                 },
@@ -1238,7 +1238,7 @@ fn private_end_to_end(version: &str) {
                 .stdout;
             assert_eq!(
                 run(
-                    Request {
+                    SetupRequest {
                         json: true,
                         ..Default::default()
                     },
@@ -1282,7 +1282,7 @@ fn private_end_to_end(version: &str) {
                 .unwrap();
             assert!(publish.status.success());
             let error = run(
-                Request {
+                SetupRequest {
                     json: true,
                     ..Default::default()
                 },
@@ -1364,7 +1364,7 @@ fn completed_rerun_preserves_followed_scope_and_reports_conflict() {
 #[ignore = "uses verified bundle cache to recover an interrupted download"]
 fn failed_download_without_publication_recovers_same_operation() {
     use weforge::{
-        report::SetupError,
+        report::Error,
         setup::{Boundary, run},
         state::Transition,
     };
@@ -1375,7 +1375,7 @@ fn failed_download_without_publication_recovers_same_operation() {
         .insert("PATH".into(), "/usr/bin:/bin".into());
     env.fault_hook = Some(Box::new(|b, _| {
         if b == Boundary::PublicationSaved {
-            Err(SetupError::interrupted())
+            Err(Error::interrupted())
         } else {
             Ok(())
         }
@@ -1384,8 +1384,9 @@ fn failed_download_without_publication_recovers_same_operation() {
         run(support::request(), &mut env).unwrap_err().code,
         "interrupted"
     );
-    let mut op = weforge::state::load(&f.journal()).unwrap();
-    op.transition("tools_install", Transition::Uncertain)
+    let mut setup = weforge::state::load(&f.journal()).unwrap();
+    setup
+        .transition("tools_install", Transition::Uncertain)
         .unwrap();
     let cache = f.home.join(".cache/weforge/downloads/radicle/1.10.3");
     fs::create_dir_all(&cache).unwrap();
@@ -1410,7 +1411,7 @@ fn failed_download_without_publication_recovers_same_operation() {
     .unwrap();
     env.fault_hook = Some(Box::new(|b, _| {
         if b == Boundary::GitCreated {
-            Err(SetupError::interrupted())
+            Err(Error::interrupted())
         } else {
             Ok(())
         }
@@ -1421,7 +1422,7 @@ fn failed_download_without_publication_recovers_same_operation() {
         "recovery must reach Git after installing tools"
     );
     let resumed = weforge::state::load(&f.journal()).unwrap();
-    assert_eq!(resumed.id, op.id);
+    assert_eq!(resumed.id, setup.id);
     assert!(resumed.complete("tools_install"));
 }
 

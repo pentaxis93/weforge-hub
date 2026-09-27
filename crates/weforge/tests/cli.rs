@@ -2,15 +2,25 @@ mod support;
 use std::fs;
 use support::*;
 #[test]
-fn public_default_and_explicit_public_require_explicit_seed_configuration() {
+fn public_setup_refuses_the_retired_development_variable() {
     for args in [
         vec!["new", "my-project", "--json"],
         vec!["new", "my-project", "--public", "--json"],
     ] {
         let f = Fixture::new();
-        let out = f.cli(&args);
-        let v = json(&out, 1, "missing_prerequisite");
-        assert_eq!(v["status"], "error");
+        let out = f
+            .command()
+            .env("WEFORGE_DEV_SEED_CONFIG", "/tmp/x")
+            .args(&args)
+            .output()
+            .unwrap();
+        let v = json(&out, 2, "invalid_input");
+        assert!(
+            v["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("WEFORGE_REGISTRY_CONFIG")
+        );
         assert_eq!(fs::read_dir(&f.parent).unwrap().count(), 0);
         assert_eq!(fs::read_dir(&f.home).unwrap().count(), 0);
     }
@@ -18,11 +28,57 @@ fn public_default_and_explicit_public_require_explicit_seed_configuration() {
         let f = Fixture::new();
         assert!(f.git(&f.parent, &["init", "--template="]).status.success());
         let config = fs::read(f.parent.join(".git/config")).unwrap();
-        let out = f.cli(&args);
-        let v = json(&out, 1, "missing_prerequisite");
-        assert_eq!(v["status"], "error");
+        let out = f
+            .command()
+            .env("WEFORGE_DEV_SEED_CONFIG", "/tmp/x")
+            .args(&args)
+            .output()
+            .unwrap();
+        json(&out, 2, "invalid_input");
         assert_eq!(fs::read(f.parent.join(".git/config")).unwrap(), config);
         assert!(!f.home.join(".local/state/weforge").exists());
+        assert_eq!(fs::read_dir(&f.home).unwrap().count(), 0);
+    }
+}
+#[test]
+fn public_setup_refuses_a_malformed_registry_override() {
+    for (body, exit, code) in [
+        (
+            Some(format!(
+                r#"{{"version":1,"url":"http://127.0.0.1:9/registry/v1","seed_nid":"{}","seed_address":"127.0.0.1:8776","extra":true}}"#,
+                registry::RECEIVER_NID
+            )),
+            2,
+            "invalid_input",
+        ),
+        (None, 1, "missing_prerequisite"),
+    ] {
+        for args in [
+            vec!["new", "my-project", "--json"],
+            vec!["new", "my-project", "--public", "--json"],
+        ] {
+            let f = Fixture::new();
+            match &body {
+                Some(body) => fs::write(f.registry_config(), body).unwrap(),
+                None => f.without_registry(),
+            }
+            json(&f.cli(&args), exit, code);
+            assert_eq!(fs::read_dir(&f.parent).unwrap().count(), 0);
+            assert_eq!(fs::read_dir(&f.home).unwrap().count(), 0);
+        }
+    }
+}
+#[test]
+fn help_describes_seed_confirmation_without_naming_the_override() {
+    let f = Fixture::new();
+    let top = String::from_utf8(f.cli(&["--help"]).stdout).unwrap();
+    assert!(top.contains("public setup is confirmed by the WeForge seed"));
+    let new = String::from_utf8(f.cli(&["new", "--help"]).stdout).unwrap();
+    assert!(new.contains("Seed waiting budget"));
+    assert!(new.contains("(default 3m)"));
+    for help in [top, new] {
+        assert!(!help.contains("WEFORGE_REGISTRY_CONFIG"));
+        assert!(!help.contains("development seed"));
     }
 }
 #[test]
@@ -79,7 +135,14 @@ fn missing_alias_and_conflicting_flags_do_not_prompt() {
 #[test]
 fn json_has_fixed_keys_and_verified_ready_result() {
     let f = Fixture::new();
-    let out = f.cli(&["new", "my-project", "--private", "--alias", "alice", "--json"]);
+    let out = f.cli(&[
+        "new",
+        "my-project",
+        "--private",
+        "--alias",
+        "alice",
+        "--json",
+    ]);
     let v = ready_json(&out);
     let mut keys: Vec<_> = v.as_object().unwrap().keys().map(String::as_str).collect();
     keys.sort();
@@ -144,6 +207,7 @@ fn init_rejects_non_git_and_adopts_an_ordinary_worktree() {
 #[test]
 fn non_tty_output_is_json_without_explicit_json_flag() {
     let f = Fixture::new();
+    f.without_registry();
     let out = f.cli(&["new", "my-project"]);
     assert!(
         serde_json::from_slice::<serde_json::Value>(&out.stdout).is_ok(),
@@ -187,6 +251,7 @@ fn secrets_and_native_output_never_reach_result_or_journal() {
 #[test]
 fn terminal_visibility_defaults_public_and_accepts_explicit_private_choice() {
     let f = Fixture::new();
+    f.without_registry();
     let (exit, out) = terminal(&f, &["new", "my-project"], b"\n");
     assert_eq!(exit, 1);
     assert!(out.contains("Public — accessible to anyone"));
@@ -204,11 +269,16 @@ fn terminal_visibility_defaults_public_and_accepts_explicit_private_choice() {
 #[test]
 fn json_suppresses_terminal_prompts_and_explicit_visibility_bypasses_menu() {
     let f = Fixture::new();
+    f.without_registry();
     let (exit, out) = terminal(&f, &["new", "my-project", "--json"], b"");
     assert_eq!(exit, 1);
     let value: serde_json::Value = serde_json::from_str(&out).unwrap();
     assert_eq!(value["error"]["code"], "missing_prerequisite");
-    let (exit, out) = terminal(&f, &["new", "my-project", "--private", "--alias", "alice"], b"");
+    let (exit, out) = terminal(
+        &f,
+        &["new", "my-project", "--private", "--alias", "alice"],
+        b"",
+    );
     assert_eq!(exit, 0);
     assert!(!out.contains("Enter Public or Private"));
     assert!(!out.contains("Native identity alias"));
@@ -528,10 +598,12 @@ fn fresh_adoption_rejections_preserve_repository_and_setup_state() {
         ];
         let expected = match case {
             "public" => {
+                f.without_registry();
                 args[1] = "--public";
                 "missing_prerequisite"
             }
             "default" => {
+                f.without_registry();
                 args.retain(|s| *s != "--private");
                 "missing_prerequisite"
             }

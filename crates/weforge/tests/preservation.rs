@@ -6,10 +6,10 @@ use std::{
 };
 use support::*;
 use weforge::{
-    report::SetupError,
+    report::Error,
     scaffold,
     setup::{Boundary, run},
-    state::{self, Operation, Policy},
+    state::{self, Choices, Setup},
 };
 
 fn git(f: &Fixture, p: &Path, args: &[&str]) -> String {
@@ -24,7 +24,7 @@ fn pause(f: &Fixture) {
     let mut env = f.env();
     env.fault_hook = Some(Box::new(|b, _| {
         if b == Boundary::MarkerRemoved {
-            Err(SetupError::interrupted())
+            Err(Error::interrupted())
         } else {
             Ok(())
         }
@@ -267,7 +267,7 @@ fn interrupt_at(f: &Fixture, boundary: Boundary) {
     let mut env = f.env();
     env.fault_hook = Some(Box::new(move |b, _| {
         if b == boundary {
-            Err(SetupError::interrupted())
+            Err(Error::interrupted())
         } else {
             Ok(())
         }
@@ -452,7 +452,7 @@ fn skipped_custom_guidance_is_preserved_and_warned() {
     let mut env = f.env();
     env.fault_hook = Some(Box::new(|b, _| {
         if b == Boundary::MarkerRemoved {
-            Err(SetupError::interrupted())
+            Err(Error::interrupted())
         } else {
             Ok(())
         }
@@ -499,15 +499,25 @@ fn conflicting_attribution_environment_is_rejected_by_cli() {
     let out = f
         .command()
         .env("GIT_AUTHOR_NAME", "Imposter")
-        .args(["new", "my-project", "--private", "--alias", "alice", "--json"])
+        .args([
+            "new",
+            "my-project",
+            "--private",
+            "--alias",
+            "alice",
+            "--json",
+        ])
         .output()
         .unwrap();
     let value: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(value["error"]["code"], "state_conflict");
     assert!(
-        !f.git(&f.parent.join("my-project"), &["rev-parse", "--verify", "HEAD"])
-            .status
-            .success()
+        !f.git(
+            &f.parent.join("my-project"),
+            &["rev-parse", "--verify", "HEAD"]
+        )
+        .status
+        .success()
     );
 }
 #[test]
@@ -737,10 +747,10 @@ fn changed_git_directory_before_commit_is_not_used_for_effects() {
     let config = fs::read(foreign_git.join("config")).unwrap();
     let link = foreign_git.clone();
     let mut env = f.env();
-    env.fault_hook = Some(Box::new(move |b, op| {
+    env.fault_hook = Some(Box::new(move |b, setup| {
         if b == Boundary::ScaffoldComplete {
-            fs::rename(op.path.join(".git"), op.path.join("saved-git")).unwrap();
-            symlink(&link, op.path.join(".git")).unwrap();
+            fs::rename(setup.path.join(".git"), setup.path.join("saved-git")).unwrap();
+            symlink(&link, setup.path.join(".git")).unwrap();
         }
         Ok(())
     }));
@@ -753,9 +763,9 @@ fn changed_git_directory_before_commit_is_not_used_for_effects() {
 fn changed_attribution_during_preparation_is_not_published() {
     let f = Fixture::new();
     let mut env = f.env();
-    env.fault_hook = Some(Box::new(|b, op| {
+    env.fault_hook = Some(Box::new(|b, setup| {
         if b == Boundary::CommitIntent {
-            let path = op.path.join(".git/config");
+            let path = setup.path.join(".git/config");
             let data = fs::read_to_string(&path).unwrap();
             fs::write(path, data.replace("name = alice", "name = Mallory")).unwrap();
         }
@@ -763,9 +773,12 @@ fn changed_attribution_during_preparation_is_not_published() {
     }));
     assert_eq!(run(request(), &mut env).unwrap_err().code, "state_conflict");
     assert!(
-        !f.git(&f.parent.join("my-project"), &["rev-parse", "--verify", "HEAD"])
-            .status
-            .success()
+        !f.git(
+            &f.parent.join("my-project"),
+            &["rev-parse", "--verify", "HEAD"]
+        )
+        .status
+        .success()
     );
 }
 
@@ -880,7 +893,7 @@ fn no_update_existing_skips_link_when_agents_target_escapes_project() {
         let mut env = f.env();
         env.fault_hook = Some(Box::new(|b, _| {
             if b == Boundary::MarkerRemoved {
-                Err(SetupError::interrupted())
+                Err(Error::interrupted())
             } else {
                 Ok(())
             }
@@ -958,14 +971,14 @@ fn git_replacement_before_lock_never_receives_lock_index_or_scratch() {
         let target = foreign.clone();
         let inspect = foreign_git.clone();
         let mut env = f.env();
-        env.fault_hook = Some(Box::new(move |b, op| {
+        env.fault_hook = Some(Box::new(move |b, setup| {
             if b == Boundary::BeforeIndexLock {
                 if replace_root {
-                    fs::rename(&op.path, op.parent.join("saved-root")).unwrap();
-                    symlink(&target, &op.path).unwrap();
+                    fs::rename(&setup.path, setup.parent.join("saved-root")).unwrap();
+                    symlink(&target, &setup.path).unwrap();
                 } else {
-                    fs::rename(op.path.join(".git"), op.path.join("saved-git")).unwrap();
-                    symlink(target.join(".git"), op.path.join(".git")).unwrap();
+                    fs::rename(setup.path.join(".git"), setup.path.join("saved-git")).unwrap();
+                    symlink(target.join(".git"), setup.path.join(".git")).unwrap();
                 }
             }
             if b == Boundary::IndexLocked {
@@ -1016,10 +1029,10 @@ fn git_replacement_before_scratch_does_not_create_foreign_scratch() {
     let observed = Arc::new(AtomicBool::new(false));
     let watch = observed.clone();
     let mut env = f.env();
-    env.fault_hook = Some(Box::new(move |b, op| {
+    env.fault_hook = Some(Box::new(move |b, setup| {
         if b == Boundary::BeforeCommitScratch {
-            fs::rename(op.path.join(".git"), op.path.join("saved-git")).unwrap();
-            symlink(&target, op.path.join(".git")).unwrap();
+            fs::rename(setup.path.join(".git"), setup.path.join("saved-git")).unwrap();
+            symlink(&target, setup.path.join(".git")).unwrap();
         }
         if b == Boundary::CommitScratchCreated {
             watch.store(
@@ -1059,10 +1072,10 @@ fn git_replacement_before_index_rename_preserves_foreign_index_and_lock() {
     fs::write(foreign_git.join("index.lock"), "foreign lock").unwrap();
     let target = foreign_git.clone();
     let mut env = f.env();
-    env.fault_hook = Some(Box::new(move |b, op| {
+    env.fault_hook = Some(Box::new(move |b, setup| {
         if b == Boundary::BeforeIndexRename {
-            fs::rename(op.path.join(".git"), op.path.join("saved-git")).unwrap();
-            symlink(&target, op.path.join(".git")).unwrap();
+            fs::rename(setup.path.join(".git"), setup.path.join("saved-git")).unwrap();
+            symlink(&target, setup.path.join(".git")).unwrap();
         }
         Ok(())
     }));
@@ -1170,7 +1183,7 @@ fn adopt_pause(f: &Fixture, root: &Path, boundary: Boundary) {
     let mut env = adopted_env(f, root);
     env.fault_hook = Some(Box::new(move |b, _| {
         if b == boundary {
-            Err(SetupError::interrupted())
+            Err(Error::interrupted())
         } else {
             Ok(())
         }
@@ -1178,14 +1191,14 @@ fn adopt_pause(f: &Fixture, root: &Path, boundary: Boundary) {
     let e = run(adoption_request(), &mut env).unwrap_err();
     assert_eq!(e.code, "interrupted", "{boundary:?}: {}", e.message);
 }
-fn adopt_ready(f: &Fixture, root: &Path) -> weforge::report::Ready {
+fn adopt_ready(f: &Fixture, root: &Path) -> weforge::report::Report {
     let ready = run(adoption_request(), &mut adopted_env(f, root))
         .unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
     assert_eq!(ready.status, "ready");
     ready
 }
 
-fn default_operation(f: &Fixture, root: &Path, no_commit: bool) -> Operation {
+fn default_operation(f: &Fixture, root: &Path, no_commit: bool) -> Setup {
     let mut request = adoption_request();
     request.no_update_existing = None;
     request.no_commit = no_commit.then_some(true);
@@ -1195,23 +1208,23 @@ fn default_operation(f: &Fixture, root: &Path, no_commit: bool) -> Operation {
         .status
         .success()
         .then(|| git(f, root, &["rev-parse", "HEAD"]));
-    let op = Operation::adopt(
+    let setup = Setup::adopt(
         root.to_owned(),
         f.home.clone(),
-        Policy::from_request(&request),
+        Choices::from_request(&request),
         branch,
         head,
     )
     .unwrap();
-    state::private_dir(op.journal().parent().unwrap()).unwrap();
-    op.save().unwrap();
-    op
+    state::private_dir(setup.journal().parent().unwrap()).unwrap();
+    setup.save().unwrap();
+    setup
 }
 
-fn default_scaffold(f: &Fixture, root: &Path, no_commit: bool) -> Operation {
-    let mut op = default_operation(f, root, no_commit);
-    scaffold::ensure(&mut op, &mut adopted_env(f, root)).unwrap();
-    op
+fn default_scaffold(f: &Fixture, root: &Path, no_commit: bool) -> Setup {
+    let mut setup = default_operation(f, root, no_commit);
+    scaffold::ensure(&mut setup, &mut adopted_env(f, root)).unwrap();
+    setup
 }
 
 fn append_asset(path: &str) -> &'static str {
@@ -1252,15 +1265,15 @@ fn default_scaffold_journals_and_appends_clean_and_mixed_tracked_guidance() {
     let index = fs::read(p.join(".git/index")).unwrap();
     let readme = fs::read(p.join("README.md")).unwrap();
 
-    let op = default_scaffold(&f, &p, false);
+    let setup = default_scaffold(&f, &p, false);
 
-    assert_eq!(op.schema_version, 2);
+    assert_eq!(setup.schema_version, 2);
     assert_eq!(fs::read(p.join("README.md")).unwrap(), readme);
     assert_eq!(fs::read(p.join(".git/index")).unwrap(), index);
-    let state = serde_json::to_value(&op).unwrap();
+    let state = serde_json::to_value(&setup).unwrap();
     assert_eq!(
         state,
-        serde_json::from_slice::<serde_json::Value>(&fs::read(op.journal()).unwrap()).unwrap()
+        serde_json::from_slice::<serde_json::Value>(&fs::read(setup.journal()).unwrap()).unwrap()
     );
     assert_eq!(state["scaffold"]["README.md"]["action"], "skip");
     for path in ["CONTRIBUTING.md", "AGENTS.md", "CLAUDE.md"] {
@@ -1502,12 +1515,12 @@ fn default_scaffold_skips_oversized_and_non_utf8_guidance_without_reading_or_rew
     git(&f, &p, &["add", "CONTRIBUTING.md", "AGENTS.md"]);
     git(&f, &p, &["commit", "-m", "Exceptional guidance"]);
 
-    let op = default_scaffold(&f, &p, false);
+    let setup = default_scaffold(&f, &p, false);
 
-    let state = serde_json::to_value(&op).unwrap();
+    let state = serde_json::to_value(&setup).unwrap();
     for path in ["CONTRIBUTING.md", "AGENTS.md"] {
         assert_eq!(state["scaffold"][path]["action"], "skip", "{path}");
-        assert!(op.warnings.iter().any(|warning| warning.contains(path)));
+        assert!(setup.warnings.iter().any(|warning| warning.contains(path)));
     }
     assert_eq!(fs::read(p.join("CONTRIBUTING.md")).unwrap(), oversized);
     assert_eq!(fs::read(p.join("AGENTS.md")).unwrap(), non_utf8);
@@ -1684,9 +1697,9 @@ fn default_scaffold_recognizes_complete_guidance_without_duplicate_writes() {
     git(&f, &p, &["commit", "-m", "Existing complete guidance"]);
     let before = snapshot(&p);
 
-    let op = default_scaffold(&f, &p, false);
+    let setup = default_scaffold(&f, &p, false);
 
-    let state = serde_json::to_value(&op).unwrap();
+    let state = serde_json::to_value(&setup).unwrap();
     for path in ["CONTRIBUTING.md", "AGENTS.md", "CLAUDE.md"] {
         assert_eq!(state["scaffold"][path]["action"], "satisfied");
     }
@@ -1705,8 +1718,8 @@ fn default_scaffold_keeps_imports_inside_shorter_nested_claude_fences_inactive()
     git(&f, &p, &["add", "CLAUDE.md"]);
     git(&f, &p, &["commit", "-m", "Existing fenced example"]);
 
-    let mut op = default_operation(&f, &p, false);
-    let error = scaffold::ensure(&mut op, &mut adopted_env(&f, &p)).unwrap_err();
+    let mut setup = default_operation(&f, &p, false);
+    let error = scaffold::ensure(&mut setup, &mut adopted_env(&f, &p)).unwrap_err();
 
     assert_eq!(error.code, "state_conflict");
     assert!(error.message.contains("CLAUDE.md"), "{error}");
@@ -1739,8 +1752,8 @@ fn default_scaffold_rejects_ambiguous_or_inconsistent_views_before_writing() {
             git(&f, &p, &["add", "CONTRIBUTING.md"]);
         }
         let before = snapshot(&p);
-        let mut op = default_operation(&f, &p, false);
-        let error = scaffold::ensure(&mut op, &mut adopted_env(&f, &p)).unwrap_err();
+        let mut setup = default_operation(&f, &p, false);
+        let error = scaffold::ensure(&mut setup, &mut adopted_env(&f, &p)).unwrap_err();
         assert_eq!(error.code, "state_conflict", "{kind}: {error:?}");
         assert!(error.message.contains("CONTRIBUTING.md"));
         assert!(error.message.contains("manually commit"));
@@ -1763,8 +1776,8 @@ fn default_scaffold_rejects_untracked_and_staged_new_guidance_without_absorbing_
             git(&f, &p, &["add", "AGENTS.md"]);
         }
         let index = fs::read(p.join(".git/index")).unwrap();
-        let mut op = default_operation(&f, &p, false);
-        let error = scaffold::ensure(&mut op, &mut adopted_env(&f, &p)).unwrap_err();
+        let mut setup = default_operation(&f, &p, false);
+        let error = scaffold::ensure(&mut setup, &mut adopted_env(&f, &p)).unwrap_err();
         assert_eq!(error.code, "state_conflict", "{kind}: {error:?}");
         assert!(error.message.contains("AGENTS.md"));
         assert!(error.message.contains("committed baseline"));
@@ -1791,12 +1804,12 @@ fn default_scaffold_skips_deleted_ignored_and_unsafe_guidance_targets() {
     fs::create_dir_all(p.join(".git/info")).unwrap();
     fs::write(p.join(".git/info/exclude"), "CLAUDE.md\n").unwrap();
 
-    let op = default_scaffold(&f, &p, false);
+    let setup = default_scaffold(&f, &p, false);
 
-    let state = serde_json::to_value(&op).unwrap();
+    let state = serde_json::to_value(&setup).unwrap();
     for path in ["CONTRIBUTING.md", "AGENTS.md", "CLAUDE.md"] {
         assert_eq!(state["scaffold"][path]["action"], "skip", "{path}");
-        assert!(op.warnings.iter().any(|warning| warning.contains(path)));
+        assert!(setup.warnings.iter().any(|warning| warning.contains(path)));
         assert!(!p.join(path).exists());
     }
 }
@@ -1809,9 +1822,9 @@ fn default_scaffold_preserves_an_unsafe_guidance_target_and_external_content() {
     fs::write(&external, "precious external instructions\n").unwrap();
     symlink(&external, p.join("AGENTS.md")).unwrap();
 
-    let op = default_scaffold(&f, &p, false);
+    let setup = default_scaffold(&f, &p, false);
 
-    let state = serde_json::to_value(&op).unwrap();
+    let state = serde_json::to_value(&setup).unwrap();
     assert_eq!(state["scaffold"]["AGENTS.md"]["action"], "skip");
     assert_eq!(
         fs::read_to_string(&external).unwrap(),
@@ -1819,7 +1832,8 @@ fn default_scaffold_preserves_an_unsafe_guidance_target_and_external_content() {
     );
     assert_eq!(fs::read_link(p.join("AGENTS.md")).unwrap(), external);
     assert!(
-        op.warnings
+        setup
+            .warnings
             .iter()
             .any(|warning| warning.contains("AGENTS.md") && warning.contains("manually"))
     );
@@ -1838,8 +1852,8 @@ fn default_manual_scaffold_appends_only_working_files_and_leaves_index_untouched
     )
     .unwrap();
     let index = fs::read(p.join(".git/index")).unwrap();
-    let mut op = default_operation(&f, &p, true);
-    let error = scaffold::ensure(&mut op, &mut adopted_env(&f, &p)).unwrap_err();
+    let mut setup = default_operation(&f, &p, true);
+    let error = scaffold::ensure(&mut setup, &mut adopted_env(&f, &p)).unwrap_err();
     assert_eq!(error.code, "state_conflict");
     assert!(error.message.contains("CLAUDE.md"));
     assert_eq!(fs::read(p.join(".git/index")).unwrap(), index);
@@ -1849,9 +1863,9 @@ fn default_manual_scaffold_appends_only_working_files_and_leaves_index_untouched
     );
 
     fs::write(p.join("CLAUDE.md"), "owner Claude guide\n").unwrap();
-    let op = default_scaffold(&f, &p, true);
+    let setup = default_scaffold(&f, &p, true);
     assert_eq!(fs::read(p.join(".git/index")).unwrap(), index);
-    let state = serde_json::to_value(&op).unwrap();
+    let state = serde_json::to_value(&setup).unwrap();
     for path in ["CONTRIBUTING.md", "AGENTS.md", "CLAUDE.md"] {
         assert_eq!(state["scaffold"][path]["action"], "append");
         assert_eq!(state["scaffold"][path]["append"]["index_flags"], "manual");
@@ -1879,8 +1893,8 @@ fn default_scaffold_reuses_only_exact_committed_skill_and_link_and_warns_on_shad
     git(&f, &p, &["add", ".agents", ".claude"]);
     git(&f, &p, &["commit", "-m", "Existing shared integration"]);
 
-    let op = default_scaffold(&f, &p, false);
-    let state = serde_json::to_value(&op).unwrap();
+    let setup = default_scaffold(&f, &p, false);
+    let state = serde_json::to_value(&setup).unwrap();
     for path in [
         ".agents/skills/weforge-radicle/SKILL.md",
         ".claude/skills/weforge-radicle",
@@ -1888,7 +1902,8 @@ fn default_scaffold_reuses_only_exact_committed_skill_and_link_and_warns_on_shad
         assert_eq!(state["scaffold"][path]["action"], "satisfied");
     }
     assert!(
-        op.warnings
+        setup
+            .warnings
             .iter()
             .any(|warning| warning.contains(".agents/AGENTS.md") && warning.contains("shadow"))
     );
@@ -1907,9 +1922,9 @@ fn default_scaffold_creates_missing_link_for_exact_committed_skill() {
     git(&f, &p, &["add", ".agents/skills/weforge-radicle/SKILL.md"]);
     git(&f, &p, &["commit", "-m", "Existing shared skill"]);
 
-    let op = default_scaffold(&f, &p, false);
+    let setup = default_scaffold(&f, &p, false);
 
-    let state = serde_json::to_value(&op).unwrap();
+    let state = serde_json::to_value(&setup).unwrap();
     assert_eq!(
         state["scaffold"][".agents/skills/weforge-radicle/SKILL.md"]["action"],
         "satisfied"
@@ -1956,21 +1971,21 @@ fn default_manual_scaffold_skips_every_exceptional_target_index_flag() {
         let before = fs::read(p.join("AGENTS.md")).unwrap();
         let index = fs::read(p.join(".git/index")).unwrap();
 
-        let op = default_scaffold(&f, &p, true);
+        let setup = default_scaffold(&f, &p, true);
 
         assert_eq!(fs::read(p.join("AGENTS.md")).unwrap(), before, "{flag}");
         assert_eq!(fs::read(p.join(".git/index")).unwrap(), index, "{flag}");
         assert_eq!(
-            serde_json::to_value(&op).unwrap()["scaffold"]["AGENTS.md"]["action"],
+            serde_json::to_value(&setup).unwrap()["scaffold"]["AGENTS.md"]["action"],
             "skip",
             "{flag}"
         );
         assert!(
-            op.warnings.iter().any(|warning| {
+            setup.warnings.iter().any(|warning| {
                 warning.contains("AGENTS.md") && warning.contains("index flags")
             }),
             "{flag}: {:?}",
-            op.warnings
+            setup.warnings
         );
     }
 }
@@ -2008,8 +2023,8 @@ fn default_automatic_scaffold_handles_every_exceptional_target_index_flag() {
         let index = fs::read(p.join(".git/index")).unwrap();
 
         if flag == "intent-to-add" {
-            let mut op = default_operation(&f, &p, false);
-            let error = scaffold::ensure(&mut op, &mut adopted_env(&f, &p)).unwrap_err();
+            let mut setup = default_operation(&f, &p, false);
+            let error = scaffold::ensure(&mut setup, &mut adopted_env(&f, &p)).unwrap_err();
             assert_eq!(error.code, "state_conflict");
             assert!(error.message.contains("AGENTS.md"));
             assert!(error.message.contains("staged as new"));
@@ -2017,18 +2032,18 @@ fn default_automatic_scaffold_handles_every_exceptional_target_index_flag() {
             assert!(error.message.contains("manually commit"));
             assert!(error.message.contains("rerun weforge init"));
         } else {
-            let op = default_scaffold(&f, &p, false);
+            let setup = default_scaffold(&f, &p, false);
             assert_eq!(
-                serde_json::to_value(&op).unwrap()["scaffold"]["AGENTS.md"]["action"],
+                serde_json::to_value(&setup).unwrap()["scaffold"]["AGENTS.md"]["action"],
                 "skip",
                 "{flag}"
             );
             assert!(
-                op.warnings.iter().any(|warning| {
+                setup.warnings.iter().any(|warning| {
                     warning.contains("AGENTS.md") && warning.contains("index flags")
                 }),
                 "{flag}: {:?}",
-                op.warnings
+                setup.warnings
             );
         }
 
@@ -2049,13 +2064,13 @@ fn default_scaffold_skips_when_head_plus_suffix_exceeds_the_document_bound() {
     let before = fs::read(p.join("CONTRIBUTING.md")).unwrap();
     let index = fs::read(p.join(".git/index")).unwrap();
 
-    let op = default_scaffold(&f, &p, false);
+    let setup = default_scaffold(&f, &p, false);
 
     assert_eq!(
-        serde_json::to_value(&op).unwrap()["scaffold"]["CONTRIBUTING.md"]["action"],
+        serde_json::to_value(&setup).unwrap()["scaffold"]["CONTRIBUTING.md"]["action"],
         "skip"
     );
-    assert!(op.warnings.iter().any(|warning| {
+    assert!(setup.warnings.iter().any(|warning| {
         warning.contains("CONTRIBUTING.md")
             && warning.contains("HEAD")
             && warning.contains("size bound")
@@ -2077,13 +2092,13 @@ fn default_scaffold_skips_when_index_plus_suffix_exceeds_the_document_bound() {
     let before = fs::read(p.join("CONTRIBUTING.md")).unwrap();
     let index = fs::read(p.join(".git/index")).unwrap();
 
-    let op = default_scaffold(&f, &p, false);
+    let setup = default_scaffold(&f, &p, false);
 
     assert_eq!(
-        serde_json::to_value(&op).unwrap()["scaffold"]["CONTRIBUTING.md"]["action"],
+        serde_json::to_value(&setup).unwrap()["scaffold"]["CONTRIBUTING.md"]["action"],
         "skip"
     );
-    assert!(op.warnings.iter().any(|warning| {
+    assert!(setup.warnings.iter().any(|warning| {
         warning.contains("CONTRIBUTING.md")
             && warning.contains("index")
             && warning.contains("size bound")
@@ -2333,7 +2348,7 @@ fn adopted_uncertain_write_rejects_staging_without_replacing_any_state() {
     let mut env = adopted_env(&f, &p);
     env.fault_hook = Some(Box::new(|b, _| {
         if b == Boundary::ScaffoldWritten {
-            Err(SetupError::interrupted())
+            Err(Error::interrupted())
         } else {
             Ok(())
         }
@@ -2613,9 +2628,9 @@ fn adopted_saved_intent_rechecks_intervening_ignored_path() {
     let head = git(&f, &p, &["rev-parse", "HEAD"]);
     let index = fs::read(p.join(".git/index")).unwrap();
     let mut env = adopted_env(&f, &p);
-    env.fault_hook = Some(Box::new(|b, op| {
+    env.fault_hook = Some(Box::new(|b, setup| {
         if b == Boundary::ScaffoldIntent {
-            fs::write(op.path.join(".git/info/exclude"), "README.md\n").unwrap();
+            fs::write(setup.path.join(".git/info/exclude"), "README.md\n").unwrap();
         }
         Ok(())
     }));
@@ -2649,9 +2664,9 @@ fn adopted_commit_rechecks_worktree_before_publication_and_recovers_unchanged_in
         let index = fs::read(p.join(".git/index")).unwrap();
         if boundary == Boundary::CommitPrepared {
             let mut env = adopted_env(&f, &p);
-            env.fault_hook = Some(Box::new(|b, op| {
+            env.fault_hook = Some(Box::new(|b, setup| {
                 if b == Boundary::CommitPrepared {
-                    fs::write(op.path.join("README.md"), "late edit\n").unwrap();
+                    fs::write(setup.path.join("README.md"), "late edit\n").unwrap();
                 }
                 Ok(())
             }));

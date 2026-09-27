@@ -20,25 +20,30 @@ complete MVP:
   commit. Safe missing collaboration files are added.
 - `--no-update-existing` keeps the earlier preservation policy: every occupied
   setup path is left alone and reported, while safe missing paths are still
-  created. Recorded and completed operations retain the policy they started
+  created. Recorded and completed setups retain the choices they started
   with.
-- `weforge init` also resumes an interrupted or completed operation from any
+- `weforge init` also resumes an interrupted or completed setup from any
   subdirectory. Recorded choices, initial history and the selected commit are
   retained across reruns.
-- Public is the default. Public creation and adoption require
-  `WEFORGE_DEV_SEED_CONFIG` to name an explicit development seed configuration
-  file; no production endpoint is bundled. A public result is ready only after
-  the seed confirms the recorded initial commit and tree; local readiness alone
-  remains incomplete. Setup waits up to three minutes by default, and accepts
-  `--timeout` to change that wait. Interrupted public setup resumes through
-  `init` in the project (or `new` for created projects). An unsupported public
-  request never silently creates a private repository.
+- Public is the default. Public creation and adoption use the WeForge seed's
+  registry at the built-in production endpoint. A public result is ready only
+  after the seed verifies its copy against the recorded initial commit. Setup
+  waits up to three minutes by default; `--timeout` changes that seed waiting
+  period. If confirmation is incomplete, rerun `init` in the project (or `new`
+  for a created project). A completed rerun reports the recorded confirmation
+  and its date without contacting the seed. An unsupported public request never
+  silently creates a private repository.
+- `weforge remove` takes the current Radicle checkout or an explicit `rad:z…`
+  repository ID off the seed. It asks `[y/N]` before deleting the seed's copy;
+  automation uses `--yes`. The local repository and copies on other Radicle
+  nodes are unchanged.
 
 Native development checks cover Linux x86_64; installer and login-startup checks
 are adapter-level, so real Ubuntu/Debian, macOS, Linux ARM64 and WSL2 lifecycle
-verification remains open. Public native checks use loopback TLS, disposable
-identities and a foreground seed service; they do not establish production seed
-operation or deployment. The current code is not a published release.
+verification remains open. Public native checks use a loopback registry,
+disposable identities and foreground seed services. A live run against
+`seed.weforge.build`, which has served the registry since 2026-09-26, has not
+been made yet. The current code is not a published release.
 
 ## Build
 
@@ -67,7 +72,7 @@ request JSON output if useful:
 cargo run -- new my-project --private --alias alice --json
 ```
 
-Resume the same operation either from its parent directory or from inside the
+Resume the same setup either from its parent directory or from inside the
 created repository:
 
 ```sh
@@ -84,27 +89,6 @@ cd existing-project
 cargo run --manifest-path ../weforge-cli/Cargo.toml -- \
   init --private --alias alice
 ```
-
-To adopt publicly, provide the development seed configuration before the first
-run. Its validated endpoint, certificate hashes, receiver NID and receiver
-address are recorded as the immutable binding; the configuration and CA file
-paths are not binding values. Use the same compatible configuration when
-resuming:
-
-```sh
-export WEFORGE_DEV_SEED_CONFIG=/absolute/path/to/development-seed.json
-cd existing-project
-cargo run --manifest-path ../weforge-cli/Cargo.toml -- init --public --alias alice
-```
-
-Public adoption saves its operation before it changes the checkout, then reuses
-the ordinary preservation rules below. If confirmation times out or connectivity
-is lost, local Radicle setup remains usable but the command is incomplete; run
-`weforge init` again from the project (or any subdirectory). The recorded branch,
-initial commit and first accepted receipt are retained. With `--no-commit`, the
-existing HEAD is the seed target; appended guidance remains uncommitted for your
-review and is not part of that target. An unborn manual adoption still needs your
-first commit before native setup and seed confirmation can continue.
 
 Default adoption leaves README unchanged and adds the agreed Radicle guidance
 once to eligible `CONTRIBUTING.md`, `AGENTS.md`, and `CLAUDE.md` files. It keeps
@@ -132,7 +116,43 @@ git push rad HEAD:'refs/heads/main'
 Use `--no-commit` to leave the index and history untouched. Eligible guidance is
 appended only to working files for manual review. Existing history is selected
 immediately; an unborn worktree must first receive a user-created initial
-commit, after which `weforge init` resumes the recorded operation.
+commit, after which `weforge init` resumes the recorded setup.
+
+### Public setup and removal
+
+To adopt publicly, use `--public` or accept the default Public choice. The
+production registry endpoint and seed node are built in:
+
+```sh
+cd existing-project
+cargo run --manifest-path ../weforge-cli/Cargo.toml -- init --public --alias alice
+```
+
+Public adoption saves its setup record before it changes the checkout, then
+reuses the preservation rules above. If confirmation times out or connectivity
+is lost, local Radicle setup remains usable but the command is incomplete; rerun
+`weforge init` from the project (or any subdirectory). The recorded branch,
+initial commit and registry binding are retained. With `--no-commit`, the
+existing HEAD is the seed target; appended guidance remains uncommitted for
+review and is not part of that target. An unborn manual adoption still needs
+your first commit before native setup and seed confirmation can continue.
+
+After public setup, the CLI shows the repository's page on the WeForge
+Explorer, exactly as the seed's status links it, for example
+`https://weforge.build/nodes/seed.weforge.build/rad:z…`.
+
+To remove a repository from the seed, run `weforge remove` in its Radicle
+checkout, or pass its `rad:z…` ID from anywhere. If the seed hosts it, a
+terminal run asks `[y/N]`; supply `--yes` for scripts and `--json` runs. Removal deletes
+only the seed's copy, leaving local and other nodes' copies alone. A completed
+public setup rerun still reports its earlier confirmation date; it does not
+re-host a repository after removal.
+
+For development and testing, `WEFORGE_REGISTRY_CONFIG` can point to an absolute
+JSON file with `version`, `url`, `seed_nid`, and `seed_address`. HTTP is allowed
+only for a registry URL with the literal `http://127.0.0.1` host. The effective
+registry binding is journaled so an unfinished setup cannot switch endpoints
+on resume. See [testing](docs/testing.md) for the loopback native setup.
 
 Run `cargo run -- new --help` or `cargo run -- init --help` for the supported
 overrides, including external prerequisite/node management, key protection,

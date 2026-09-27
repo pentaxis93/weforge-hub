@@ -10,7 +10,7 @@ use tempfile::TempDir;
 use weforge::radicle as native;
 use weforge::setup::run;
 use weforge::{
-    node::{self, Registration, ServiceAdapter, StartupState},
+    node::{self, ServiceAdapter, StartupService, StartupState},
     platform::{self, Architecture, Facts, Platform},
     tools::{self, InstallOutcome},
 };
@@ -524,29 +524,29 @@ struct FakeServices {
     files: BTreeMap<PathBuf, Vec<u8>>,
     available: bool,
     activated: Vec<String>,
-    compatible: Option<Registration>,
+    compatible: Option<StartupService>,
     active: bool,
     activation_sets_active: bool,
 }
 
 impl ServiceAdapter for FakeServices {
-    fn available(&mut self, _platform: Platform) -> Result<bool, weforge::report::SetupError> {
+    fn available(&mut self, _platform: Platform) -> Result<bool, weforge::report::Error> {
         Ok(self.available)
     }
 
-    fn read(&mut self, path: &Path) -> Result<Option<Vec<u8>>, weforge::report::SetupError> {
+    fn read(&mut self, path: &Path) -> Result<Option<Vec<u8>>, weforge::report::Error> {
         Ok(self.files.get(path).cloned())
     }
 
     fn find_compatible(
         &mut self,
         _platform: Platform,
-        _registration: &Registration,
-    ) -> Result<Option<Registration>, weforge::report::SetupError> {
+        _registration: &StartupService,
+    ) -> Result<Option<StartupService>, weforge::report::Error> {
         Ok(self.compatible.clone())
     }
 
-    fn install(&mut self, path: &Path, bytes: &[u8]) -> Result<(), weforge::report::SetupError> {
+    fn install(&mut self, path: &Path, bytes: &[u8]) -> Result<(), weforge::report::Error> {
         self.files.insert(path.to_path_buf(), bytes.to_vec());
         Ok(())
     }
@@ -556,7 +556,7 @@ impl ServiceAdapter for FakeServices {
         _platform: Platform,
         name: &str,
         _path: &Path,
-    ) -> Result<(), weforge::report::SetupError> {
+    ) -> Result<(), weforge::report::Error> {
         self.activated.push(name.to_owned());
         if self.activation_sets_active {
             self.active = true;
@@ -564,11 +564,7 @@ impl ServiceAdapter for FakeServices {
         Ok(())
     }
 
-    fn active(
-        &mut self,
-        _platform: Platform,
-        _name: &str,
-    ) -> Result<bool, weforge::report::SetupError> {
+    fn active(&mut self, _platform: Platform, _name: &str) -> Result<bool, weforge::report::Error> {
         Ok(self.active)
     }
 }
@@ -576,7 +572,7 @@ impl ServiceAdapter for FakeServices {
 #[test]
 fn startup_registration_reuses_owned_bytes_and_rejects_foreign_service() {
     let temp = TempDir::new().unwrap();
-    let registration = Registration::systemd(
+    let registration = StartupService::systemd(
         temp.path(),
         Path::new("/opt/we forge/bin/weforge"),
         Path::new("/home/alice/.radicle"),
@@ -607,7 +603,7 @@ fn startup_registration_reuses_owned_bytes_and_rejects_foreign_service() {
 #[test]
 fn startup_reuses_compatible_registration_and_requires_activation_readback() {
     let temp = TempDir::new().unwrap();
-    let expected = Registration::systemd(
+    let expected = StartupService::systemd(
         temp.path(),
         Path::new("/usr/bin/weforge"),
         Path::new("/home/alice/.radicle"),
@@ -641,7 +637,7 @@ fn startup_reuses_compatible_registration_and_requires_activation_readback() {
 #[test]
 fn compatible_registration_requires_structural_command_ownership() {
     let temp = TempDir::new().unwrap();
-    let systemd = Registration::systemd(
+    let systemd = StartupService::systemd(
         temp.path(),
         Path::new("/usr/bin/weforge"),
         Path::new("/home/alice/.radicle"),
@@ -673,7 +669,7 @@ fn compatible_registration_requires_structural_command_ownership() {
     assert_eq!(compatible.name, "owned");
     assert_eq!(compatible.path, owned_systemd);
 
-    let launchd = Registration::launchd(
+    let launchd = StartupService::launchd(
         temp.path(),
         Path::new("/usr/bin/weforge"),
         Path::new("/Users/alice/.radicle"),
@@ -711,7 +707,7 @@ fn compatible_registration_requires_structural_command_ownership() {
 #[test]
 fn compatible_launchd_registration_rejects_program_override() {
     let temp = TempDir::new().unwrap();
-    let expected = Registration::launchd(
+    let expected = StartupService::launchd(
         temp.path(),
         Path::new("/usr/bin/weforge"),
         Path::new("/Users/alice/.radicle"),
@@ -745,7 +741,7 @@ fn compatible_launchd_registration_rejects_program_override() {
 #[test]
 fn compatible_launchd_registration_rejects_ambiguous_program() {
     let temp = TempDir::new().unwrap();
-    let expected = Registration::launchd(
+    let expected = StartupService::launchd(
         temp.path(),
         Path::new("/usr/bin/weforge"),
         Path::new("/Users/alice/.radicle"),
@@ -779,7 +775,7 @@ fn compatible_launchd_registration_rejects_ambiguous_program() {
 #[test]
 fn compatible_systemd_registration_rejects_exec_start_drop_in() {
     let temp = TempDir::new().unwrap();
-    let expected = Registration::systemd(
+    let expected = StartupService::systemd(
         temp.path(),
         Path::new("/usr/bin/weforge"),
         Path::new("/home/alice/.radicle"),
@@ -812,7 +808,7 @@ fn compatible_systemd_registration_rejects_exec_start_drop_in() {
 #[test]
 fn compatible_systemd_registration_rejects_search_path_drop_in() {
     let temp = TempDir::new().unwrap();
-    let expected = Registration::systemd(
+    let expected = StartupService::systemd(
         temp.path(),
         Path::new("/usr/bin/weforge"),
         Path::new("/home/alice/.radicle"),
@@ -849,7 +845,7 @@ fn compatible_systemd_registration_rejects_search_path_drop_in() {
 #[test]
 fn compatible_systemd_registration_rejects_execution_root_override() {
     let temp = TempDir::new().unwrap();
-    let expected = Registration::systemd(
+    let expected = StartupService::systemd(
         temp.path(),
         Path::new("/usr/bin/weforge"),
         Path::new("/home/alice/.radicle"),
@@ -881,7 +877,7 @@ fn compatible_systemd_registration_rejects_execution_root_override() {
 #[test]
 fn launch_agent_escapes_paths_and_never_contains_credentials() {
     let temp = TempDir::new().unwrap();
-    let registration = Registration::launchd(
+    let registration = StartupService::launchd(
         temp.path(),
         Path::new("/Applications/WeForge & Co/weforge"),
         Path::new("/Users/alice/Radicle & Work"),
@@ -901,7 +897,7 @@ fn launch_agent_escapes_paths_and_never_contains_credentials() {
 #[test]
 fn unavailable_user_manager_is_actionable_and_does_not_install() {
     let temp = TempDir::new().unwrap();
-    let registration = Registration::systemd(
+    let registration = StartupService::systemd(
         temp.path(),
         Path::new("/usr/bin/weforge"),
         Path::new("/home/alice/.radicle"),
@@ -988,7 +984,7 @@ esac"#,
     processes
         .variables
         .insert("PATH".into(), bin.into_os_string());
-    let registration = Registration::launchd(
+    let registration = StartupService::launchd(
         temp.path(),
         Path::new("/opt/weforge/bin/weforge"),
         Path::new("/Users/alice/.radicle"),

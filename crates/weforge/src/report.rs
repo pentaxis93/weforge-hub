@@ -1,4 +1,4 @@
-use crate::state::{Operation, Origin};
+use crate::state::{Origin, Setup};
 use serde::Serialize;
 use std::path::PathBuf;
 
@@ -101,8 +101,9 @@ pub struct Resume {
     pub cwd: PathBuf,
     pub argv: Vec<String>,
 }
+/// The final result of a command, whether ready, incomplete or failed.
 #[derive(Clone, Debug, Serialize)]
-pub struct Ready {
+pub struct Report {
     pub schema_version: u32,
     pub status: String,
     pub path: Option<PathBuf>,
@@ -116,24 +117,28 @@ pub struct Ready {
 }
 #[derive(Debug, thiserror::Error)]
 #[error("{message}")]
-pub struct SetupError {
+pub struct Error {
     pub code: ErrorCode,
     pub message: String,
     pub path: Option<PathBuf>,
+    pub rid: Option<Box<String>>,
+    pub resume: Option<Box<Resume>>,
     pub recovery: String,
-    pub operation: Option<Box<Operation>>,
+    pub operation: Option<Box<Setup>>,
     pub signal: Option<i32>,
 }
-impl SetupError {
+impl Error {
     /// Error codes are a closed v1 automation contract.
     /// ```compile_fail
-    /// weforge::report::SetupError::new("invented_code", "invalid contract");
+    /// weforge::report::Error::new("invented_code", "invalid contract");
     /// ```
     pub fn new(code: ErrorCode, message: impl Into<String>) -> Self {
         Self {
             code,
             message: message.into(),
             path: None,
+            rid: None,
+            resume: None,
             recovery: "Correct the reported problem, then rerun the command.".into(),
             operation: None,
             signal: None,
@@ -145,14 +150,22 @@ impl SetupError {
     pub fn signal(signal: i32) -> Self {
         let mut e = Self::new(
             crate::report::ErrorCode::Interrupted,
-            "Setup was interrupted; resume the recorded operation.",
+            "Setup was interrupted; resume the recorded setup.",
         );
         e.signal = Some(signal);
         e
     }
-    pub fn owned(mut self, op: &Operation) -> Self {
-        self.path = Some(op.path.clone());
-        self.operation = Some(Box::new(op.clone()));
+    pub fn owned(mut self, setup: &Setup) -> Self {
+        self.path = Some(setup.path.clone());
+        self.operation = Some(Box::new(setup.clone()));
+        self
+    }
+    pub fn with_rid(mut self, rid: impl Into<String>) -> Self {
+        self.rid = Some(Box::new(rid.into()));
+        self
+    }
+    pub fn with_resume(mut self, resume: Resume) -> Self {
+        self.resume = Some(Box::new(resume));
         self
     }
     pub fn exit_code(&self) -> i32 {
@@ -164,36 +177,45 @@ impl SetupError {
             },
         }
     }
-    pub fn report(&self) -> Ready {
-        let op = self.operation.as_deref();
-        Ready {
+    pub fn report(&self) -> Report {
+        let setup = self.operation.as_deref();
+        Report {
             schema_version: 1,
-            status: if op.is_some() { "incomplete" } else { "error" }.into(),
+            status: if setup.is_some() || self.resume.is_some() {
+                "incomplete"
+            } else {
+                "error"
+            }
+            .into(),
             path: self.path.clone(),
-            rid: op.and_then(|o| o.rid.clone()),
-            visibility: op.map(|o| {
-                if o.policy.private {
+            rid: setup
+                .and_then(|o| o.rid.clone())
+                .or_else(|| self.rid.as_deref().cloned()),
+            visibility: setup.map(|o| {
+                if o.choices.private {
                     "private"
                 } else {
                     "public"
                 }
                 .into()
             }),
-            initial_commit: op.and_then(|o| o.initial_commit.clone()),
-            warnings: op.map(|o| o.warnings.clone()).unwrap_or_default(),
+            initial_commit: setup.and_then(|o| o.initial_commit.clone()),
+            warnings: setup.map(|o| o.warnings.clone()).unwrap_or_default(),
             error: Some(ErrorDetail {
                 code: self.code,
                 message: sanitize(&format!("{} {}", self.message, self.recovery)),
             }),
-            resume: op.map(|o| match o.origin {
-                Origin::Created => Resume {
-                    cwd: o.parent.clone(),
-                    argv: vec!["weforge".into(), "new".into(), o.name.clone()],
-                },
-                Origin::Adopted => Resume {
-                    cwd: o.path.clone(),
-                    argv: vec!["weforge".into(), "init".into()],
-                },
+            resume: self.resume.as_deref().cloned().or_else(|| {
+                setup.map(|o| match o.origin {
+                    Origin::Created => Resume {
+                        cwd: o.parent.clone(),
+                        argv: vec!["weforge".into(), "new".into(), o.name.clone()],
+                    },
+                    Origin::Adopted => Resume {
+                        cwd: o.path.clone(),
+                        argv: vec!["weforge".into(), "init".into()],
+                    },
+                })
             }),
             next_steps: vec![],
         }
@@ -207,7 +229,7 @@ pub fn sanitize(s: &str) -> String {
 pub fn shell_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
-pub fn render(report: &Ready, json: bool) -> String {
+pub fn render(report: &Report, json: bool) -> String {
     if json {
         return serde_json::to_string(report).expect("result contains only JSON-safe values");
     }
@@ -253,7 +275,7 @@ mod contract_tests {
     #[test]
     fn codes_round_trip_and_unknown_codes_are_rejected() {
         for code in ErrorCode::ALL {
-            let error = SetupError::new(*code, "test");
+            let error = Error::new(*code, "test");
             let json = serde_json::to_value(error.report()).unwrap();
             assert_eq!(json["error"]["code"], code.as_str());
             assert_eq!(

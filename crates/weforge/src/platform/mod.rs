@@ -1,4 +1,4 @@
-use crate::report::SetupError;
+use crate::report::Error;
 
 mod linux;
 mod macos;
@@ -47,7 +47,7 @@ pub fn prerequisite_command(
     platform: Platform,
     root: bool,
     automated: bool,
-) -> Result<CommandSpec, SetupError> {
+) -> Result<CommandSpec, Error> {
     match platform {
         Platform::LinuxApt | Platform::Wsl2 if root => Ok(CommandSpec {
             program: "apt-get".into(),
@@ -73,7 +73,7 @@ pub fn prerequisite_command(
                 completes_later: false,
             })
         }
-        Platform::MacOs if automated => Err(SetupError::new(
+        Platform::MacOs if automated => Err(Error::new(
             crate::report::ErrorCode::MissingPrerequisite,
             "Apple Command Line Tools require a user session. Run 'xcode-select --install' interactively, finish the system dialog, then resume.",
         )),
@@ -82,19 +82,19 @@ pub fn prerequisite_command(
             args: vec!["--install".into()],
             completes_later: true,
         }),
-        Platform::Other => Err(SetupError::new(
+        Platform::Other => Err(Error::new(
             crate::report::ErrorCode::MissingPrerequisite,
             "Install Git 2.34 and OpenSSH with the system package manager, then resume with --no-install if needed.",
         )),
     }
 }
 
-pub fn detect(_facts: &Facts) -> Result<Host, SetupError> {
+pub fn detect(_facts: &Facts) -> Result<Host, Error> {
     let architecture = match _facts.arch.as_str() {
         "x86_64" | "amd64" => Architecture::X86_64,
         "aarch64" | "arm64" => Architecture::Aarch64,
         other => {
-            return Err(SetupError::new(
+            return Err(Error::new(
                 crate::report::ErrorCode::UnsupportedEnvironment,
                 format!("Architecture {other} is not supported; use x86_64 or aarch64."),
             ));
@@ -107,14 +107,14 @@ pub fn detect(_facts: &Facts) -> Result<Host, SetupError> {
             Platform::MacOs
         }
         "macos" => {
-            return Err(SetupError::new(
+            return Err(Error::new(
                 crate::report::ErrorCode::UnsupportedEnvironment,
                 "macOS 13 or newer is required.",
             ));
         }
         "linux" if wsl => {
             if !lower.contains("wsl2") {
-                return Err(SetupError::new(
+                return Err(Error::new(
                     crate::report::ErrorCode::UnsupportedEnvironment,
                     "WSL1 is not supported; upgrade the distribution to WSL2.",
                 ));
@@ -130,7 +130,7 @@ pub fn detect(_facts: &Facts) -> Result<Host, SetupError> {
                 )
             })?;
             if version < (0, 67, 6) {
-                return Err(SetupError::new(
+                return Err(Error::new(
                     crate::report::ErrorCode::UnsupportedEnvironment,
                     "WSL 0.67.6 or newer is required; update WSL, restart the distribution, and resume.",
                 ));
@@ -138,7 +138,7 @@ pub fn detect(_facts: &Facts) -> Result<Host, SetupError> {
             match distribution_floor(&_facts.os_release) {
                 Some(true) => {}
                 Some(false) => {
-                    return Err(SetupError::new(
+                    return Err(Error::new(
                         crate::report::ErrorCode::UnsupportedEnvironment,
                         "WSL requires Ubuntu 22.04 or Debian 12 or newer; upgrade the distribution and resume.",
                     ));
@@ -155,7 +155,7 @@ pub fn detect(_facts: &Facts) -> Result<Host, SetupError> {
                 ));
             }
             if matches!(_facts.filesystem.as_str(), "9p" | "drvfs") {
-                return Err(SetupError::new(
+                return Err(Error::new(
                     crate::report::ErrorCode::UnsupportedEnvironment,
                     "WSL projects must use the Linux home filesystem, not DrvFS.",
                 ));
@@ -170,7 +170,7 @@ pub fn detect(_facts: &Facts) -> Result<Host, SetupError> {
         "linux" if apt_family(&_facts.os_release) => Platform::LinuxApt,
         "linux" => Platform::Other,
         other => {
-            return Err(SetupError::new(
+            return Err(Error::new(
                 crate::report::ErrorCode::UnsupportedEnvironment,
                 format!("Operating system {other} is not supported."),
             ));
@@ -179,7 +179,7 @@ pub fn detect(_facts: &Facts) -> Result<Host, SetupError> {
     if matches!(platform, Platform::LinuxApt | Platform::Wsl2)
         && kernel(&_facts.proc_version).is_some_and(|version| version < (5, 15))
     {
-        return Err(SetupError::new(
+        return Err(Error::new(
             crate::report::ErrorCode::UnsupportedEnvironment,
             "Linux kernel 5.15 or newer is required.",
         ));
@@ -253,6 +253,6 @@ fn version_triple(value: &str) -> Option<(u32, u32, u32)> {
     })
 }
 
-fn unverified(message: &str) -> SetupError {
-    SetupError::new(crate::report::ErrorCode::UnverifiedEnvironment, message)
+fn unverified(message: &str) -> Error {
+    Error::new(crate::report::ErrorCode::UnverifiedEnvironment, message)
 }

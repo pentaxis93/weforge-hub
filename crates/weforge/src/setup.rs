@@ -1,9 +1,10 @@
 use crate::{
-    cli::{Request, validate_alias, validate_name},
+    cli::{SetupRequest, validate_alias, validate_name},
     process::Processes,
     radicle::{self, ProfileState, SignerState},
-    report::{Ready, SetupError},
-    state::{self, FileIdentity, Locks, MARKER, Operation, Origin, POINTER, Policy, Transition},
+    registry::{self, config::RegistryConfig},
+    report::{Error, Report},
+    state::{self, Choices, FileIdentity, Locks, MARKER, Origin, POINTER, Setup, Transition},
 };
 use std::{
     fs,
@@ -49,11 +50,10 @@ pub enum Boundary {
     PolicySet,
     SeedConfigIntent,
     SeedConfigComplete,
-    SeedReceiptValidated,
-    SeedReceiptSaved,
+    SeedConfirmed,
     ReadySaved,
 }
-pub type FaultHook = Box<dyn FnMut(Boundary, &Operation) -> Result<(), SetupError> + Send>;
+pub type FaultHook = Box<dyn FnMut(Boundary, &Setup) -> Result<(), Error> + Send>;
 pub struct Environment {
     pub cwd: PathBuf,
     pub home: PathBuf,
@@ -64,8 +64,12 @@ pub struct Environment {
     pub passphrase: Option<String>,
     pub host: Option<crate::platform::Host>,
     pub fault_hook: Option<FaultHook>,
-    pub seed_config: Option<crate::seed::SeedConfig>,
-    pub seed_config_path: Option<PathBuf>,
+    /// Inline registry configuration; it takes precedence over the file.
+    pub registry: Option<RegistryConfig>,
+    /// The `WEFORGE_REGISTRY_CONFIG` override file.
+    pub registry_config_path: Option<PathBuf>,
+    /// Whether the retired `WEFORGE_DEV_SEED_CONFIG` is set.
+    pub retired_seed_config: bool,
     pub seed_timeout: Duration,
 }
 impl Environment {
@@ -81,15 +85,16 @@ impl Environment {
             passphrase: None,
             host: None,
             fault_hook: None,
-            seed_config: None,
-            seed_config_path: None,
-            seed_timeout: crate::seed::DEFAULT_TIMEOUT,
+            registry: None,
+            registry_config_path: None,
+            retired_seed_config: false,
+            seed_timeout: registry::config::DEFAULT_TIMEOUT,
         }
     }
-    pub(crate) fn checkpoint(&mut self, b: Boundary, op: &Operation) -> Result<(), SetupError> {
+    pub(crate) fn checkpoint(&mut self, b: Boundary, setup: &Setup) -> Result<(), Error> {
         self.processes.check_cancelled()?;
         if let Some(hook) = &mut self.fault_hook {
-            hook(b, op)?;
+            hook(b, setup)?;
         }
         self.processes.check_cancelled()
     }
@@ -119,14 +124,14 @@ pub const STAGES: &[Stage] = &[
     Stage::Verify,
 ];
 
-pub fn run(mut request: Request, env: &mut Environment) -> Result<Ready, SetupError> {
+pub fn run(mut request: SetupRequest, env: &mut Environment) -> Result<Report, Error> {
     env.automated = request.json || !env.interactive;
     env.seed_timeout = request
         .timeout
         .as_deref()
-        .map(crate::seed::parse_timeout)
+        .map(registry::config::parse_timeout)
         .transpose()?
-        .unwrap_or(crate::seed::DEFAULT_TIMEOUT);
+        .unwrap_or(registry::config::DEFAULT_TIMEOUT);
     if let Some(name) = &request.name {
         validate_name(name)?;
     }
@@ -146,9 +151,9 @@ pub fn run(mut request: Request, env: &mut Environment) -> Result<Ready, SetupEr
     };
     let recorded = state::exists(&journal)?;
     if recorded && request.name.is_some() {
-        let op = state::load(&journal)?;
-        if op.origin == Origin::Adopted {
-            return Err(state::conflict("This operation adopts an existing project; resume with weforge init from the project directory.").owned(&op));
+        let setup = state::load(&journal)?;
+        if setup.origin == Origin::Adopted {
+            return Err(state::conflict("This setup adopts an existing project; resume with weforge init from the project directory.").owned(&setup));
         }
     }
     let mut adoption = None;
@@ -161,21 +166,18 @@ pub fn run(mut request: Request, env: &mut Environment) -> Result<Ready, SetupEr
             });
         }
         if request.private == Some(false) {
-            env.seed_config = Some(crate::seed::configured(
-                env.seed_config_path.as_deref(),
-                env.seed_config.as_ref(),
-            )?);
+            env.registry = Some(effective_registry(env)?);
         }
         if request.name.is_none() {
             let (branch, head) = adoption_topology(&target, env)?;
             validate_name(target.file_name().and_then(|s| s.to_str()).unwrap_or("")).map_err(|_| {
-                SetupError::new(crate::report::ErrorCode::InvalidInput,
+                Error::new(crate::report::ErrorCode::InvalidInput,
                     "The project basename is not a supported native project name. Move the project to a directory with a compatible name before adoption.")
             })?;
-            adoption = Some(Operation::adopt(
+            adoption = Some(Setup::adopt(
                 target.clone(),
                 home.clone(),
-                Policy::from_request(&request),
+                Choices::from_request(&request),
                 branch,
                 head,
             )?);
@@ -192,7 +194,7 @@ pub fn run(mut request: Request, env: &mut Environment) -> Result<Ready, SetupEr
                 .as_ref()
                 .is_some_and(|alias| alias != &profile.alias)
             {
-                return Err(SetupError::new(
+                return Err(Error::new(
                     crate::report::ErrorCode::ChoiceConflict,
                     format!(
                         "Explicit alias conflicts with existing native alias {:?}; omit --alias to reuse it.",
@@ -204,19 +206,19 @@ pub fn run(mut request: Request, env: &mut Environment) -> Result<Ready, SetupEr
                 .protect_key
                 .is_some_and(|protect| protect != profile.encrypted)
             {
-                return Err(SetupError::new(
+                return Err(Error::new(
                     crate::report::ErrorCode::ChoiceConflict,
-                    "Existing native identity protection is preserved and cannot be changed by this operation.",
+                    "Existing native identity protection is preserved and cannot be changed by this setup.",
                 ));
             }
             request.alias = Some(profile.alias.clone());
             request.protect_key = Some(profile.encrypted);
         }
         if request.name.is_some() && state::exists(&target)? {
-            return Err(SetupError::new(
+            return Err(Error::new(
                 crate::report::ErrorCode::ExistingPath,
                 format!(
-                    "{} already exists and is not owned by this operation. Choose another project name.",
+                    "{} already exists and is not owned by this setup. Choose another project name.",
                     target.display()
                 ),
             ));
@@ -234,7 +236,7 @@ pub fn run(mut request: Request, env: &mut Environment) -> Result<Ready, SetupEr
             });
         }
         let alias = request.alias.as_deref().ok_or_else(|| {
-            SetupError::new(
+            Error::new(
                 crate::report::ErrorCode::InvalidInput,
                 "Automated creation without a native identity requires --alias <alias>.",
             )
@@ -245,7 +247,7 @@ pub fn run(mut request: Request, env: &mut Environment) -> Result<Ready, SetupEr
                 env.passphrase = Some(prompt_confirmed_passphrase(env)?);
                 env.passphrase_present = true;
             } else {
-                return Err(SetupError::new(
+                return Err(Error::new(
                     crate::report::ErrorCode::CredentialRequired,
                     "--protect-key requires a nonempty RAD_PASSPHRASE in automation.",
                 ));
@@ -255,133 +257,142 @@ pub fn run(mut request: Request, env: &mut Environment) -> Result<Ready, SetupEr
     env.processes.check_cancelled()?;
     let _locks = acquire_locks(&home, &target)?;
     // Re-read only after acquiring both locks; a prior invocation may have finished.
-    let mut op = if state::exists(&journal)? {
+    let mut setup = if state::exists(&journal)? {
         state::load(&journal)?
-    } else if let Some(mut op) = adoption {
-        validate_adoption(&op, env)?;
-        if read_pointer(&op.path, env)?.is_some() {
+    } else if let Some(mut setup) = adoption {
+        validate_adoption(&setup, env)?;
+        if read_pointer(&setup.path, env)?.is_some() {
             return Err(state::conflict(
-                "An operation pointer appeared before adoption; inspect it and restore the original configuration.",
+                "A setup pointer appeared before adoption; inspect it and restore the original configuration.",
             ));
         }
-        reject_native_start(&op.path, env)?;
-        op.policy = Policy::from_request(&request);
-        if !op.policy.private {
+        reject_native_start(&setup.path, env)?;
+        setup.choices = Choices::from_request(&request);
+        if !setup.choices.private {
             // The binding is part of the adopted operation's first durable
             // representation. A pre-pointer interruption must therefore resume
             // as public rather than leave a schema-1/2 operation to reinterpret.
-            let config = env.seed_config.as_ref().ok_or_else(|| {
-                SetupError::new(
-                    crate::report::ErrorCode::MissingPrerequisite,
-                    format!(
-                        "{} must name an explicit development seed configuration file.",
-                        crate::seed::CONFIG_ENV
-                    ),
-                )
-            })?;
-            op.set_public_seed(state::PublicSeedState {
-                binding: config.binding.clone(),
-                target: None,
-                receipt: None,
-            });
+            setup.set_public_seed(public_seed_state(env)?);
         }
-        op.save()?;
-        env.checkpoint(Boundary::AdoptionIntentSaved, &op)
-            .map_err(|e| e.owned(&op))?;
-        op
+        setup.save()?;
+        env.checkpoint(Boundary::AdoptionIntentSaved, &setup)
+            .map_err(|e| e.owned(&setup))?;
+        setup
     } else {
         if state::exists(&target)? {
-            return Err(SetupError::new(
+            return Err(Error::new(
                 crate::report::ErrorCode::ExistingPath,
-                "Target appeared before operation creation; choose another name.",
+                "Target appeared before setup began; choose another name.",
             ));
         }
-        let mut op = Operation::new(
+        let mut setup = Setup::new(
             cwd,
             request.name.clone().unwrap(),
             home.clone(),
-            Policy::from_request(&request),
+            Choices::from_request(&request),
         )?;
-        if !op.policy.private {
-            let config = env.seed_config.as_ref().ok_or_else(|| {
-                SetupError::new(
-                    crate::report::ErrorCode::MissingPrerequisite,
-                    format!(
-                        "{} must name an explicit development seed configuration file.",
-                        crate::seed::CONFIG_ENV
-                    ),
-                )
-            })?;
-            op.set_public_seed(state::PublicSeedState {
-                binding: config.binding.clone(),
-                target: None,
-                receipt: None,
-            });
+        if !setup.choices.private {
+            setup.set_public_seed(public_seed_state(env)?);
         }
-        op.transitions
+        setup
+            .transitions
             .insert("publication".into(), Transition::Intent);
-        op.save()?;
-        env.checkpoint(Boundary::IntentSaved, &op)
-            .map_err(|e| e.owned(&op))?;
-        op
+        setup.save()?;
+        env.checkpoint(Boundary::IntentSaved, &setup)
+            .map_err(|e| e.owned(&setup))?;
+        setup
     };
-    if request.name.is_some() && op.origin == Origin::Adopted {
-        return Err(state::conflict("This operation adopts an existing project; resume with weforge init from the project directory.").owned(&op));
+    if request.name.is_some() && setup.origin == Origin::Adopted {
+        return Err(state::conflict("This setup adopts an existing project; resume with weforge init from the project directory.").owned(&setup));
     }
-    if op.home != home || op.path != target {
+    if setup.home != home || setup.path != target {
         return Err(state::conflict(
             "Recorded HOME or project path changed; restore the original location.",
         )
-        .owned(&op));
+        .owned(&setup));
     }
-    if op.origin == Origin::Adopted {
-        validate_adoption(&op, env).map_err(|e| e.owned(&op))?;
-        validate_adoption_pointer(&op, env).map_err(|e| e.owned(&op))?;
-        radicle::reject_unrelated_setup(&op, env).map_err(|e| e.owned(&op))?;
+    if setup.origin == Origin::Adopted {
+        validate_adoption(&setup, env).map_err(|e| e.owned(&setup))?;
+        validate_adoption_pointer(&setup, env).map_err(|e| e.owned(&setup))?;
+        radicle::reject_unrelated_setup(&setup, env).map_err(|e| e.owned(&setup))?;
     }
-    op.policy.check(&request).map_err(|e| e.owned(&op))?;
-    if !op.policy.private
-        && op
-            .public_seed
-            .as_ref()
-            .is_none_or(|seed| seed.receipt.is_none())
-    {
-        let config =
-            crate::seed::configured(env.seed_config_path.as_deref(), env.seed_config.as_ref())
-                .map_err(|e| e.owned(&op))?;
-        let recorded = op
-            .public_seed
-            .as_ref()
-            .ok_or_else(|| state::conflict("Public operation has no recorded seed binding."))?;
-        if !config.binding_matches(&recorded.binding) {
-            return Err(SetupError::new(crate::report::ErrorCode::ChoiceConflict,
-                "Development seed configuration conflicts with the recorded public operation; restore the original endpoint or start a new project.").owned(&op));
-        }
-        env.seed_config = Some(config);
-    }
-    inspect_recorded_profile(&op, env).map_err(|e| e.owned(&op))?;
-    op.update_node_policy(&request).map_err(|e| e.owned(&op))?;
-    reconcile_locked(&mut op, env).map_err(|e| e.owned(&op))
+    setup.choices.check(&request).map_err(|e| e.owned(&setup))?;
+    bind_registry(&setup, env).map_err(|e| e.owned(&setup))?;
+    inspect_recorded_profile(&setup, env).map_err(|e| e.owned(&setup))?;
+    setup
+        .update_node_policy(&request)
+        .map_err(|e| e.owned(&setup))?;
+    reconcile_locked(&mut setup, env).map_err(|e| e.owned(&setup))
 }
-fn acquire_locks(home: &Path, target: &Path) -> Result<Locks, SetupError> {
+fn effective_registry(env: &Environment) -> Result<RegistryConfig, Error> {
+    registry::config::effective(
+        env.registry.as_ref(),
+        env.registry_config_path.as_deref(),
+        env.retired_seed_config,
+    )
+}
+
+/// The first public record of an operation: the endpoint resolved for this
+/// fresh public request, before any effect.
+fn public_seed_state(env: &Environment) -> Result<state::PublicSeedState, Error> {
+    let config = env.registry.as_ref().ok_or_else(|| {
+        state::conflict("A fresh public setup has no resolved registry configuration.")
+    })?;
+    Ok(state::PublicSeedState {
+        registry: config.binding().clone(),
+        target: None,
+        confirmation: None,
+    })
+}
+
+/// A public operation still waiting for its confirmation must finish against
+/// the registry it began with. A confirmed operation resolves nothing: its
+/// rerun is offline.
+fn bind_registry(setup: &Setup, env: &mut Environment) -> Result<(), Error> {
+    let Some(seed) = setup
+        .public_seed
+        .as_ref()
+        .filter(|_| !setup.choices.private)
+    else {
+        return Ok(());
+    };
+    if seed.confirmation.is_some() {
+        return Ok(());
+    }
+    let config = effective_registry(env)?;
+    if config.binding() != &seed.registry {
+        return Err(Error::new(
+            crate::report::ErrorCode::ChoiceConflict,
+            format!(
+                "The registry configuration differs from the one recorded for this public setup ({}); restore the original {} setting or start a new project.",
+                seed.registry.url,
+                registry::config::CONFIG_ENV
+            ),
+        ));
+    }
+    env.registry = Some(config);
+    Ok(())
+}
+
+fn acquire_locks(home: &Path, target: &Path) -> Result<Locks, Error> {
     Locks::acquire(home, target).map_err(|error| {
         // Atomic replacement permits a secure, read-only snapshot on contention.
         // If no valid matching record is readable, do not claim ownership.
         if error.code == "busy"
-            && let Ok(op) = state::load(&state::journal_path(home, target))
-            && op.home == home
-            && op.path == target
+            && let Ok(setup) = state::load(&state::journal_path(home, target))
+            && setup.home == home
+            && setup.path == target
         {
-            return error.owned(&op);
+            return error.owned(&setup);
         }
         error
     })
 }
-fn validate_environment(cwd: &Path, env: &Environment) -> Result<(), SetupError> {
+fn validate_environment(cwd: &Path, env: &Environment) -> Result<(), Error> {
     detect_host(cwd, env).map(|_| ())
 }
 
-fn detect_host(cwd: &Path, env: &Environment) -> Result<crate::platform::Host, SetupError> {
+fn detect_host(cwd: &Path, env: &Environment) -> Result<crate::platform::Host, Error> {
     if let Some(host) = &env.host {
         return Ok(host.clone());
     }
@@ -454,69 +465,70 @@ fn detect_host(cwd: &Path, env: &Environment) -> Result<crate::platform::Host, S
     crate::platform::detect(&facts)
 }
 
-pub fn reconcile(op: &mut Operation, env: &mut Environment) -> Result<Ready, SetupError> {
+pub fn reconcile(setup: &mut Setup, env: &mut Environment) -> Result<Report, Error> {
     let home = fs::canonicalize(&env.home).map_err(state::io_error)?;
-    let _locks = acquire_locks(&home, &op.path)?;
-    let mut durable = state::load(&op.journal())?;
-    if durable.id != op.id
+    let _locks = acquire_locks(&home, &setup.path)?;
+    let mut durable = state::load(&setup.journal())?;
+    if durable.id != setup.id
         || durable.home != fs::canonicalize(&env.home).map_err(state::io_error)?
     {
         return Err(state::conflict(
-            "Operation or HOME changed; restore the recorded state.",
+            "Setup or HOME changed; restore the recorded state.",
         ));
     }
+    bind_registry(&durable, env).map_err(|e| e.owned(&durable))?;
     inspect_recorded_profile(&durable, env).map_err(|e| e.owned(&durable))?;
     let result = reconcile_locked(&mut durable, env).map_err(|e| e.owned(&durable));
-    *op = durable;
+    *setup = durable;
     result
 }
-fn reconcile_locked(op: &mut Operation, env: &mut Environment) -> Result<Ready, SetupError> {
+fn reconcile_locked(setup: &mut Setup, env: &mut Environment) -> Result<Report, Error> {
     env.processes.check_cancelled()?;
-    validate_parent(op)?;
-    if op.origin == Origin::Adopted {
-        reconcile_adoption(op, env)?;
+    validate_parent(setup)?;
+    if setup.origin == Origin::Adopted {
+        reconcile_adoption(setup, env)?;
     } else {
-        publish_directory(op, env)?;
+        publish_directory(setup, env)?;
     }
-    ensure_tools(op, env)?;
-    crate::tools::configure_execution(&op.home, &op.tools, &mut env.processes)?;
-    ensure_identity(op, env)?;
-    if op.origin == Origin::Created {
-        initialize_git(op, env)?;
+    ensure_tools(setup, env)?;
+    crate::tools::configure_execution(&setup.home, &setup.tools, &mut env.processes)?;
+    ensure_identity(setup, env)?;
+    if setup.origin == Origin::Created {
+        initialize_git(setup, env)?;
     }
-    radicle::reject_unrelated_setup(op, env)?;
-    ensure_node(op, env)?;
-    if !op.complete("ready") && !op.complete("local_ready") {
-        crate::scaffold::ensure(op, env)?;
+    radicle::reject_unrelated_setup(setup, env)?;
+    ensure_node(setup, env)?;
+    if !setup.complete("ready") && !setup.complete("local_ready") {
+        crate::scaffold::ensure(setup, env)?;
     }
-    crate::git::ensure_commit(op, env)?;
-    radicle::ensure_repository(op, env)?;
+    crate::git::ensure_commit(setup, env)?;
+    radicle::ensure_repository(setup, env)?;
     // Read back all readiness prerequisites after the last native mutation.
-    verify_git(op, env)?;
-    crate::git::ensure_commit(op, env)?;
-    inspect_recorded_profile(op, env)?;
-    ensure_node(op, env)?;
-    radicle::verify_repository(op, env)?;
-    if op.policy.protect_key && !op.policy.no_startup {
+    verify_git(setup, env)?;
+    crate::git::ensure_commit(setup, env)?;
+    inspect_recorded_profile(setup, env)?;
+    ensure_node(setup, env)?;
+    radicle::verify_repository(setup, env)?;
+    if setup.choices.protect_key && !setup.choices.no_startup {
         let warning = "Automatic startup is registered, but this protected profile requires you to start the node with its passphrase at each login. Supply RAD_PASSPHRASE only to that invocation of weforge node-runner --profile; it is never persisted.";
-        if !op.warnings.iter().any(|w| w == warning) {
-            op.warnings.push(warning.into());
+        if !setup.warnings.iter().any(|w| w == warning) {
+            setup.warnings.push(warning.into());
         }
     }
-    if !op.policy.private {
-        let signer = ensure_public_local_ready(op, env)?;
-        return confirm_public_seed(op, env, signer);
+    if !setup.choices.private {
+        let preparation = ensure_public_local_ready(setup, env)?;
+        return confirm_public_seed(setup, env, preparation);
     }
-    op.transition("ready", Transition::Complete)?;
-    env.checkpoint(Boundary::ReadySaved, op)?;
+    setup.transition("ready", Transition::Complete)?;
+    env.checkpoint(Boundary::ReadySaved, setup)?;
     let mut next_steps = vec![
         format!(
             "cd {}",
-            crate::report::shell_quote(&op.path.to_string_lossy())
+            crate::report::shell_quote(&setup.path.to_string_lossy())
         ),
         "rad .".into(),
     ];
-    if op
+    if setup
         .scaffold
         .get("CONTRIBUTING.md")
         .is_some_and(|record| !record.skipped)
@@ -524,10 +536,11 @@ fn reconcile_locked(op: &mut Operation, env: &mut Environment) -> Result<Ready, 
         next_steps.push("Read CONTRIBUTING.md for the contribution workflow.".into());
     }
     next_steps.push("Run rad inspect --identity to inspect private access.".into());
-    next_steps.push(if op.origin == Origin::Adopted {
+    next_steps.push(if setup.origin == Origin::Adopted {
         let destination = format!(
             "refs/heads/{}",
-            op.branch
+            setup
+                .branch
                 .as_deref()
                 .ok_or_else(|| state::conflict("Missing recorded branch."))?
         );
@@ -538,386 +551,247 @@ fn reconcile_locked(op: &mut Operation, env: &mut Environment) -> Result<Ready, 
     } else {
         "Commit your changes and run git push rad to update local Radicle storage.".into()
     });
-    Ok(Ready {
+    Ok(Report {
         schema_version: 1,
         status: "ready".into(),
-        path: Some(op.path.clone()),
-        rid: op.rid.clone(),
+        path: Some(setup.path.clone()),
+        rid: setup.rid.clone(),
         visibility: Some("private".into()),
-        initial_commit: op.initial_commit.clone(),
-        warnings: op.warnings.clone(),
+        initial_commit: setup.initial_commit.clone(),
+        warnings: setup.warnings.clone(),
         error: None,
         resume: None,
         next_steps,
     })
 }
 
-struct PublicConfirmationPreparation {
-    signer: Option<radicle::NativeSigner>,
-    client: Option<crate::seed::PreparedSeedClient>,
-    connection: Option<crate::node::PreparedSeedConnection>,
-    receipt_evidence: radicle::SeedReceiptEvidence,
+/// Everything the deadline-bound public phase needs, prepared locally first.
+struct PublicPreparation {
+    signer: radicle::NativeSigner,
+    connection: crate::node::PreparedSeedConnection,
+    client: registry::transport::Client,
+    target: state::SeedTarget,
 }
 
+/// Fix the immutable target and finish all local public preparation. Returns
+/// `None` when the seed's confirmation is already recorded.
 fn ensure_public_local_ready(
-    op: &mut Operation,
+    setup: &mut Setup,
     env: &mut Environment,
-) -> Result<PublicConfirmationPreparation, SetupError> {
+) -> Result<Option<PublicPreparation>, Error> {
     env.processes.check_cancelled()?;
-    let rid = op
+    let rid = setup
         .rid
         .as_deref()
         .ok_or_else(|| state::conflict("Public readiness requires a recorded RID."))?;
-    let did = op
+    let did = setup
         .did
         .as_deref()
         .and_then(|value| value.strip_prefix("did:key:"))
         .ok_or_else(|| state::conflict("Public readiness requires a canonical creator DID."))?;
-    let branch = op
+    let branch = setup
         .branch
         .as_deref()
         .ok_or_else(|| state::conflict("Public readiness requires a recorded branch."))?;
-    let initial_commit = op
+    let initial_commit = setup
         .initial_commit
         .as_deref()
         .ok_or_else(|| state::conflict("Public readiness requires a recorded initial commit."))?;
-    let tree = env
-        .processes
-        .git(&op.path, &["show", "-s", "--format=%T", initial_commit])?;
-    if !tree.status.success() {
-        return Err(state::conflict(
-            "The recorded initial commit tree could not be read; preserve the original project before resuming.",
-        ));
-    }
-    let initial_tree = tree.stdout.trim().to_owned();
-    if !valid_object_id(&initial_tree) {
-        return Err(state::conflict(
-            "The recorded initial commit has an invalid tree; preserve the original project before resuming.",
-        ));
-    }
     let target = state::SeedTarget {
         rid: rid.to_owned(),
         creator_nid: did.to_owned(),
         branch: format!("refs/heads/{branch}"),
         initial_commit: initial_commit.to_owned(),
-        initial_tree,
     };
-    let (receiptless, receiver_nid, receiver_address, receipt) = {
-        let seed = op
-            .public_seed
-            .as_ref()
-            .ok_or_else(|| state::conflict("Public operation has no recorded seed state."))?;
-        if let Some(recorded) = &seed.target
-            && recorded != &target
-        {
-            return Err(state::conflict(
-                "The immutable public initial target changed; restore the original project before resuming.",
-            ));
-        }
-        (
-            seed.receipt.is_none(),
-            seed.binding.receiver_nid.clone(),
-            seed.binding.receiver_address.clone(),
-            seed.receipt.clone(),
-        )
-    };
-    if !receiptless {
-        if let Some(receipt) = &receipt {
-            let evidence = radicle::prepare_seed_receipt_evidence(op)?;
-            radicle::validate_seed_receipt_with(&evidence, receipt)?;
-            return Ok(PublicConfirmationPreparation {
-                signer: None,
-                client: None,
-                connection: None,
-                receipt_evidence: evidence,
-            });
-        }
-        return Err(state::conflict("Public receipt state is incomplete."));
+    let seed = setup
+        .public_seed
+        .as_ref()
+        .ok_or_else(|| state::conflict("Public setup has no recorded seed state."))?;
+    if let Some(recorded) = &seed.target
+        && recorded != &target
+    {
+        return Err(state::conflict(
+            "The immutable public initial target changed; restore the original project before resuming.",
+        ));
     }
+    if seed.confirmation.is_some() {
+        return Ok(None);
+    }
+    let config = env
+        .registry
+        .clone()
+        .filter(|config| config.binding() == &seed.registry)
+        .ok_or_else(|| {
+            state::conflict("Public seed confirmation has no resolved registry configuration.")
+        })?;
 
     // These checks can block on the native policy SQLite store, key unlock, or
-    // config filesystem. They must finish before the service deadline exists.
-    let signer = radicle::prepare_seed_signer(op, env)?;
+    // config filesystem. They must finish before the seed deadline exists.
+    let signer = radicle::prepare_seed_signer(setup, env)?;
     env.processes.check_cancelled()?;
-    if !op.complete("seed_config") {
-        op.transition("seed_config", Transition::Intent)?;
-        env.checkpoint(Boundary::SeedConfigIntent, op)?;
+    if !setup.complete("seed_config") {
+        setup.transition("seed_config", Transition::Intent)?;
+        env.checkpoint(Boundary::SeedConfigIntent, setup)?;
     }
     let connection = crate::node::prepare_seed(
-        op.profile
+        setup
+            .profile
             .as_deref()
             .ok_or_else(|| state::conflict("Missing recorded native profile."))?,
         &target.rid,
-        &receiver_nid,
-        &receiver_address,
+        &target.creator_nid,
+        config.seed_nid(),
+        config.seed_address(),
         &env.processes,
     )?;
     env.processes.check_cancelled()?;
-    if !op.complete("seed_config") {
-        op.transition("seed_config", Transition::Complete)?;
-        env.checkpoint(Boundary::SeedConfigComplete, op)?;
+    if !setup.complete("seed_config") {
+        setup.transition("seed_config", Transition::Complete)?;
+        env.checkpoint(Boundary::SeedConfigComplete, setup)?;
     }
 
-    let seed = op
+    let seed = setup
         .public_seed
         .as_mut()
-        .ok_or_else(|| state::conflict("Public operation has no recorded seed state."))?;
+        .ok_or_else(|| state::conflict("Public setup has no recorded seed state."))?;
     if seed.target.is_none() {
-        seed.target = Some(target);
+        seed.target = Some(target.clone());
     }
-    if !op.complete("local_ready") {
-        op.transition("local_ready", Transition::Complete)?;
-        env.checkpoint(Boundary::ReadySaved, op)?;
+    if !setup.complete("local_ready") {
+        setup.transition("local_ready", Transition::Complete)?;
+        env.checkpoint(Boundary::ReadySaved, setup)?;
     }
-    // Root parsing, endpoint parsing and TLS configuration are all local work.
-    // Do them before taking the confirmation deadline so it describes only the
-    // bounded remote/control/signing phase.
-    let config = env.seed_config.as_ref().ok_or_else(|| SetupError::new(
-        crate::report::ErrorCode::MissingPrerequisite,
-        "Public seed confirmation needs the recorded development seed configuration; local work remains usable, then resume.",
-    ))?;
-    let client = crate::seed::prepare(config)?;
-    let receipt_evidence = radicle::prepare_seed_receipt_evidence(op)?;
+    // Building the HTTP client is local work: do it before taking the
+    // deadline so the deadline describes only the remote phase.
+    let client = registry::transport::Client::new(&config)?;
     env.processes.check_cancelled()?;
-    Ok(PublicConfirmationPreparation {
-        signer: Some(signer),
-        client: Some(client),
-        connection: Some(connection),
-        receipt_evidence,
-    })
+    Ok(Some(PublicPreparation {
+        signer,
+        connection,
+        client,
+        target,
+    }))
 }
 
 /// The public phase is intentionally foreground and single-operation. Local
 /// readiness (including signer preparation) happens before this deadline; every
-/// network request, native connection and retry thereafter shares it.
+/// request, native control exchange, signature and wait thereafter shares it.
 fn confirm_public_seed(
-    op: &mut Operation,
+    setup: &mut Setup,
     env: &mut Environment,
-    preparation: PublicConfirmationPreparation,
-) -> Result<Ready, SetupError> {
-    let seed = op
-        .public_seed
-        .as_ref()
-        .ok_or_else(|| state::conflict("Public operation has no recorded seed state."))?;
-    let target = seed
-        .target
-        .clone()
-        .ok_or_else(|| state::conflict("Public local readiness has no immutable target."))?;
-    if let Some(receipt) = &seed.receipt {
-        radicle::validate_seed_receipt_with(&preparation.receipt_evidence, receipt)?;
-        if !op.complete("seed_receipt") {
-            op.transition("seed_receipt", Transition::Complete)?;
-            env.checkpoint(Boundary::SeedReceiptSaved, op)?;
+    preparation: Option<PublicPreparation>,
+) -> Result<Report, Error> {
+    let Some(mut preparation) = preparation else {
+        if !setup.complete("ready") {
+            setup.transition("ready", Transition::Complete)?;
+            env.checkpoint(Boundary::ReadySaved, setup)?;
         }
-        if !op.complete("ready") {
-            op.transition("ready", Transition::Complete)?;
-            env.checkpoint(Boundary::ReadySaved, op)?;
-        }
-        return Ok(public_ready(op, true));
-    }
-    let client = preparation
-        .client
-        .as_ref()
-        .ok_or_else(|| state::conflict("Public seed confirmation has no prepared TLS client."))?;
-    let connection = preparation.connection.as_ref().ok_or_else(|| {
-        state::conflict("Public seed confirmation has no prepared native connection.")
-    })?;
+        return public_ready(setup, false);
+    };
     let deadline = std::time::Instant::now()
         .checked_add(env.seed_timeout)
         .ok_or_else(|| {
-            SetupError::new(
+            Error::new(
                 crate::report::ErrorCode::InvalidInput,
                 "Seed confirmation timeout is too large.",
             )
         })?;
-    let mut action = crate::seed::protocol::Action::Get;
-    let mut need_connection = false;
-    loop {
-        env.processes.check_cancelled()?;
-        if std::time::Instant::now() >= deadline {
-            return Err(seed_incomplete(
-                op,
-                "Seed confirmation timed out; local public setup remains usable.",
-            ));
-        }
-        // A lookup must precede any connection/inventory mutation. Later
-        // retryable/uncertain outcomes always return here rather than replaying
-        // Accept or Resume.
-        if need_connection {
-            match crate::node::connect_seed(connection, &env.processes, deadline) {
-                Ok(()) => need_connection = false,
-                Err(error) if crate::node::retryable_seed_connection(&error) => {
-                    // Native control is independent of the authenticated
-                    // service request. If a Session/Connect/readback or
-                    // inventory exchange fails transiently, wait within the
-                    // same absolute deadline and restart with Get so an
-                    // uncertain mutation is never replayed blindly.
-                    retry_wait(env, deadline, 0)?;
-                    action = crate::seed::protocol::Action::Get;
-                    need_connection = false;
-                    continue;
-                }
-                Err(error) => return Err(error),
-            }
-        }
-        match crate::seed::request_prepared(
-            client,
-            action,
-            &target,
-            preparation.signer.as_ref().ok_or_else(|| {
-                state::conflict("Public seed confirmation lost its prepared native signer.")
-            })?,
-            &env.processes,
-            deadline,
-        ) {
-            Ok(response) => {
-                if let Some(receipt) = response.receipt {
-                    let historical =
-                        response.historical || action != crate::seed::protocol::Action::Resume;
-                    save_receipt(op, env, &preparation.receipt_evidence, receipt)?;
-                    op.transition("ready", Transition::Complete)?;
-                    env.checkpoint(Boundary::ReadySaved, op)?;
-                    return Ok(public_ready(op, historical));
-                }
-                if response.ok {
-                    action = crate::seed::protocol::Action::Resume;
-                    need_connection = true;
-                    continue;
-                }
-                match response.remote_code.as_deref() {
-                    // The service's recovery marker intentionally says not
-                    // retryable, but a trusted lookup miss authorizes exactly
-                    // one Accept of the frozen target.
-                    Some("not-found") if action == crate::seed::protocol::Action::Get => {
-                        action = crate::seed::protocol::Action::Accept;
-                        need_connection = true;
-                    }
-                    _ if response.recovery.as_ref().is_some_and(|r| r.retryable) => {
-                        retry_wait(
-                            env,
-                            deadline,
-                            response.recovery.as_ref().map_or(0, |r| r.after_seconds),
-                        )?;
-                        action = crate::seed::protocol::Action::Get;
-                    }
-                    code => {
-                        return Err(seed_incomplete(
-                            op,
-                            &format!(
-                                "Seed service rejected the recorded operation{}; local public setup remains usable.",
-                                code.map(|c| format!(" ({c})")).unwrap_or_default()
-                            ),
-                        ));
-                    }
-                }
-            }
-            Err(error) => {
-                if uncertain_seed_request(&error) {
-                    // Transport loss after an attempted mutation is uncertain:
-                    // wait and look up instead of repeating a mutation.
-                    retry_wait(env, deadline, 0)?;
-                    action = crate::seed::protocol::Action::Get;
-                } else {
-                    return Err(error);
-                }
-            }
-        }
+    let confirmed = registry::flow::confirm_add(
+        &preparation.client,
+        &preparation.signer,
+        &preparation.target,
+        &mut preparation.connection,
+        &env.processes,
+        deadline,
+    )
+    .map_err(|error| seed_incomplete(setup, error))?;
+    if !state::valid_confirmation_url(&confirmed.url) {
+        return Err(Error::new(
+            crate::report::ErrorCode::ToolVerificationFailed,
+            format!(
+                "The WeForge registry's status url is empty or longer than {} bytes; nothing was recorded.",
+                state::MAX_CONFIRMATION_URL_BYTES
+            ),
+        ));
     }
-}
-
-fn uncertain_seed_request(error: &SetupError) -> bool {
-    error.code == crate::report::ErrorCode::ToolFailed
-        && !error.message.starts_with("Native seed signer failure:")
-}
-
-fn retry_wait(
-    env: &Environment,
-    deadline: std::time::Instant,
-    after_seconds: u64,
-) -> Result<(), SetupError> {
-    let wait =
-        std::time::Duration::from_secs(after_seconds).max(std::time::Duration::from_millis(250));
-    let until = std::time::Instant::now()
-        + wait.min(deadline.saturating_duration_since(std::time::Instant::now()));
-    while std::time::Instant::now() < until {
-        env.processes.check_cancelled()?;
-        std::thread::sleep(std::time::Duration::from_millis(25));
-    }
-    env.processes.check_cancelled()
-}
-
-fn save_receipt(
-    op: &mut Operation,
-    env: &mut Environment,
-    evidence: &radicle::SeedReceiptEvidence,
-    receipt: state::SeedReceipt,
-) -> Result<(), SetupError> {
-    radicle::validate_seed_receipt_with(evidence, &receipt)?;
-    if let Some(first) = op
+    let confirmed_at = time::OffsetDateTime::now_utc()
+        .replace_nanosecond(0)
+        .ok()
+        .and_then(|now| {
+            now.format(&time::format_description::well_known::Rfc3339)
+                .ok()
+        })
+        .ok_or_else(|| state::conflict("The confirmation time cannot be recorded."))?;
+    setup
         .public_seed
-        .as_ref()
-        .and_then(|seed| seed.receipt.as_ref())
-    {
-        if first != &receipt {
-            return Err(state::conflict(
-                "The seed supplied a different receipt for this immutable public operation.",
-            ));
-        }
-    } else {
-        env.checkpoint(Boundary::SeedReceiptValidated, op)?;
-        op.public_seed
-            .as_mut()
-            .ok_or_else(|| state::conflict("Public operation has no recorded seed state."))?
-            .receipt = Some(receipt);
-        op.transition("seed_receipt", Transition::Complete)?;
-        env.checkpoint(Boundary::SeedReceiptSaved, op)?;
-    }
-    Ok(())
+        .as_mut()
+        .ok_or_else(|| state::conflict("Public setup has no recorded seed state."))?
+        .confirmation = Some(state::SeedConfirmation {
+        confirmed_at,
+        url: confirmed.url,
+    });
+    setup.transition("seed_verified", Transition::Complete)?;
+    env.checkpoint(Boundary::SeedConfirmed, setup)?;
+    setup.transition("ready", Transition::Complete)?;
+    env.checkpoint(Boundary::ReadySaved, setup)?;
+    public_ready(setup, true)
 }
 
-fn seed_incomplete(op: &Operation, message: &str) -> SetupError {
-    let resume = match op.origin {
+/// Timeouts and final refusals keep local work usable: say how to resume.
+fn seed_incomplete(setup: &Setup, mut error: Error) -> Error {
+    if !matches!(
+        error.code,
+        crate::report::ErrorCode::ToolFailed | crate::report::ErrorCode::PublicUnavailable
+    ) {
+        return error;
+    }
+    let resume = match setup.origin {
         Origin::Created => {
             "Resume with weforge new from the original parent or weforge init inside the owned project."
         }
         Origin::Adopted => "Resume with weforge init inside the adopted project.",
     };
-    SetupError::new(
-        crate::report::ErrorCode::ToolFailed,
-        format!("{message} {resume}"),
-    )
+    error.message = format!("{} {resume}", error.message);
+    error
 }
 
-fn public_ready(op: &Operation, historical: bool) -> Ready {
-    let mut next_steps = vec![
+fn public_ready(setup: &Setup, fresh: bool) -> Result<Report, Error> {
+    let confirmation = setup
+        .public_seed
+        .as_ref()
+        .and_then(|seed| seed.confirmation.as_ref())
+        .ok_or_else(|| state::conflict("Public readiness has no recorded seed confirmation."))?;
+    let next_steps = vec![
         format!(
             "cd {}",
-            crate::report::shell_quote(&op.path.to_string_lossy())
+            crate::report::shell_quote(&setup.path.to_string_lossy())
         ),
         "rad .".into(),
+        if fresh {
+            "The WeForge seed verified the initial commit and hosts this repository.".into()
+        } else {
+            format!(
+                "The WeForge seed confirmed the initial state on {}.",
+                confirmation.confirmed_at
+            )
+        },
+        format!("View it at {}.", confirmation.url),
     ];
-    next_steps.push(if historical {
-        "The selected seed already held the recorded initial state; its historical receipt was retained.".into()
-    } else { "The selected seed received the recorded initial state.".into() });
-    Ready {
+    Ok(Report {
         schema_version: 1,
         status: "ready".into(),
-        path: Some(op.path.clone()),
-        rid: op.rid.clone(),
+        path: Some(setup.path.clone()),
+        rid: setup.rid.clone(),
         visibility: Some("public".into()),
-        initial_commit: op.initial_commit.clone(),
-        warnings: op.warnings.clone(),
+        initial_commit: setup.initial_commit.clone(),
+        warnings: setup.warnings.clone(),
         error: None,
         resume: None,
         next_steps,
-    }
+    })
 }
 
-fn valid_object_id(value: &str) -> bool {
-    value.len() == 40 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
-}
-
-fn profile_path(env: &Environment) -> PathBuf {
+pub(crate) fn profile_path(env: &Environment) -> PathBuf {
     env.processes
         .variables
         .get(std::ffi::OsStr::new("RAD_HOME"))
@@ -925,33 +799,37 @@ fn profile_path(env: &Environment) -> PathBuf {
         .unwrap_or_else(|| env.home.join(".radicle"))
 }
 
-fn inspect_recorded_profile(op: &Operation, env: &Environment) -> Result<(), SetupError> {
+fn inspect_recorded_profile(setup: &Setup, env: &Environment) -> Result<(), Error> {
     match radicle::inspect_profile_with(
         &profile_path(env),
         env.passphrase.as_deref(),
         &env.processes,
     )? {
-        ProfileState::Absent if op.complete("identity") => Err(state::conflict(
+        ProfileState::Absent if setup.complete("identity") => Err(state::conflict(
             "The recorded native identity disappeared; restore it before resuming.",
         )),
         ProfileState::Absent => Ok(()),
         ProfileState::Ready(info) => {
-            if info.alias != op.policy.alias {
+            if info.alias != setup.choices.alias {
                 return Err(state::conflict(
                     "Native identity alias differs from the recorded choice; restore it before resuming.",
                 ));
             }
-            if info.encrypted != op.policy.protect_key {
+            if info.encrypted != setup.choices.protect_key {
                 return Err(state::conflict(
                     "Native identity protection differs from its recorded state.",
                 ));
             }
-            if op.did.as_ref().is_some_and(|did| did != &info.did) {
+            if setup.did.as_ref().is_some_and(|did| did != &info.did) {
                 return Err(state::conflict(
                     "Native identity DID differs from the recorded identity.",
                 ));
             }
-            if op.profile.as_ref().is_some_and(|path| path != &info.path) {
+            if setup
+                .profile
+                .as_ref()
+                .is_some_and(|path| path != &info.path)
+            {
                 return Err(state::conflict(
                     "Native profile path differs from the recorded identity.",
                 ));
@@ -961,7 +839,7 @@ fn inspect_recorded_profile(op: &Operation, env: &Environment) -> Result<(), Set
     }
 }
 
-fn ensure_tools(op: &mut Operation, env: &mut Environment) -> Result<(), SetupError> {
+fn ensure_tools(setup: &mut Setup, env: &mut Environment) -> Result<(), Error> {
     let path = env
         .processes
         .variables
@@ -970,14 +848,14 @@ fn ensure_tools(op: &mut Operation, env: &mut Environment) -> Result<(), SetupEr
         .unwrap_or_default();
     let initial = match crate::tools::discover_on_path(&path, &env.processes) {
         Ok(toolset) => {
-            op.tools = toolset.paths;
-            return op.transition("tools", Transition::Complete);
+            setup.tools = toolset.paths;
+            return setup.transition("tools", Transition::Complete);
         }
         Err(error) if error.code == "interrupted" => return Err(error),
         Err(error) => error,
     };
-    if op.policy.no_install {
-        return Err(SetupError::new(
+    if setup.choices.no_install {
+        return Err(Error::new(
             crate::report::ErrorCode::MissingPrerequisite,
             format!(
                 "{} Automatic installation is disabled by --no-install.",
@@ -989,9 +867,9 @@ fn ensure_tools(op: &mut Operation, env: &mut Environment) -> Result<(), SetupEr
         Ok(system) => system,
         Err(error) if error.code == "interrupted" => return Err(error),
         Err(_) => {
-            install_system_prerequisites(op, env, &path)?;
+            install_system_prerequisites(setup, env, &path)?;
             crate::tools::discover_system_on_path(&path, &env.processes).map_err(|error| {
-                SetupError::new(crate::report::ErrorCode::MissingPrerequisite,
+                Error::new(crate::report::ErrorCode::MissingPrerequisite,
                     format!(
                         "{} Run 'sudo apt-get install git openssh-client' as an administrator, then resume.",
                         error.message
@@ -1001,13 +879,13 @@ fn ensure_tools(op: &mut Operation, env: &mut Environment) -> Result<(), SetupEr
         }
     };
     if let Ok(toolset) = crate::tools::discover_on_path(&path, &env.processes) {
-        op.tools = toolset.paths;
-        return op.transition("tools", Transition::Complete);
+        setup.tools = toolset.paths;
+        return setup.transition("tools", Transition::Complete);
     }
-    let target = detect_host(&op.path, env)?.target;
-    match op.transitions.get("tools_install") {
+    let target = detect_host(&setup.path, env)?.target;
+    match setup.transitions.get("tools_install") {
         Some(Transition::Intent | Transition::Uncertain) => {
-            match crate::tools::managed_target_state(&op.home, &target)? {
+            match crate::tools::managed_target_state(&setup.home, &target)? {
                 Some(true) => {}
                 Some(false) => {
                     return Err(state::conflict(
@@ -1020,69 +898,74 @@ fn ensure_tools(op: &mut Operation, env: &mut Environment) -> Result<(), SetupEr
             }
         }
         Some(Transition::Complete) => {}
-        None => op.transition("tools_install", Transition::Intent)?,
+        None => setup.transition("tools_install", Transition::Intent)?,
     }
-    if !op.complete("tools_install") {
-        op.transition("tools_install", Transition::Intent)?;
+    if !setup.complete("tools_install") {
+        setup.transition("tools_install", Transition::Intent)?;
     }
     let verifier = system
         .get("ssh-keygen")
         .ok_or_else(|| state::conflict("Validated signature verifier is missing."))?;
-    let managed =
-        crate::tools::install_managed_with(&op.home, &target, &op.id, verifier, &env.processes)?;
+    let managed = crate::tools::install_managed_with(
+        &setup.home,
+        &target,
+        &setup.id,
+        verifier,
+        &env.processes,
+    )?;
     let mut composed = managed.paths;
     composed.extend(system);
     let toolset = crate::tools::validate_composed(composed, &env.processes)?;
-    op.tools = toolset.paths;
-    op.transition("tools_install", Transition::Complete)?;
-    op.transition("tools", Transition::Complete)
+    setup.tools = toolset.paths;
+    setup.transition("tools_install", Transition::Complete)?;
+    setup.transition("tools", Transition::Complete)
 }
 
 fn install_system_prerequisites(
-    op: &mut Operation,
+    setup: &mut Setup,
     env: &Environment,
     path: &std::ffi::OsStr,
-) -> Result<(), SetupError> {
+) -> Result<(), Error> {
     if matches!(
-        op.transitions.get("system_prerequisites"),
+        setup.transitions.get("system_prerequisites"),
         Some(Transition::Intent | Transition::Uncertain)
     ) {
         if crate::tools::discover_system_on_path(path, &env.processes).is_ok() {
-            return op.transition("system_prerequisites", Transition::Complete);
+            return setup.transition("system_prerequisites", Transition::Complete);
         }
         return Err(state::conflict(
             "System package installation has uncertain effects; inspect installed Git/OpenSSH packages before resuming.",
         ));
     }
-    let host = detect_host(&op.path, env)?;
+    let host = detect_host(&setup.path, env)?;
     let command = crate::platform::prerequisite_command(
         host.platform,
         unsafe { libc::geteuid() } == 0,
         env.automated,
     )?;
-    op.transition("system_prerequisites", Transition::Intent)?;
-    op.transition("system_prerequisites", Transition::Uncertain)?;
+    setup.transition("system_prerequisites", Transition::Intent)?;
+    setup.transition("system_prerequisites", Transition::Uncertain)?;
     let args: Vec<_> = command.args.iter().map(String::as_str).collect();
     let output = env.processes.execute(
-        &op.parent,
+        &setup.parent,
         &command.program,
         &args,
         std::time::Duration::from_secs(300),
     )?;
     if !output.status.success() {
-        return Err(SetupError::new(
+        return Err(Error::new(
             crate::report::ErrorCode::MissingPrerequisite,
             "Prerequisite installation failed. Run 'sudo apt-get install git openssh-client' as an administrator, then resume.",
         ));
     }
     if command.completes_later {
-        return Err(SetupError::new(
+        return Err(Error::new(
             crate::report::ErrorCode::MissingPrerequisite,
             "Apple Command Line Tools installation was requested; finish the system dialog, then resume.",
         ));
     }
     crate::tools::discover_system_on_path(path, &env.processes).map_err(|error| {
-        SetupError::new(
+        Error::new(
             crate::report::ErrorCode::MissingPrerequisite,
             format!(
                 "Package installation returned success but Git/OpenSSH readback failed: {}",
@@ -1090,50 +973,51 @@ fn install_system_prerequisites(
             ),
         )
     })?;
-    op.transition("system_prerequisites", Transition::Complete)
+    setup.transition("system_prerequisites", Transition::Complete)
 }
 
-fn ensure_identity(op: &mut Operation, env: &mut Environment) -> Result<(), SetupError> {
+fn ensure_identity(setup: &mut Setup, env: &mut Environment) -> Result<(), Error> {
     let path = profile_path(env);
     let observed = radicle::inspect_profile_with(&path, env.passphrase.as_deref(), &env.processes)?;
     let info = match observed {
         ProfileState::Ready(info) => info,
         ProfileState::Absent => {
-            if op.complete("identity") {
+            if setup.complete("identity") {
                 return Err(state::conflict(
                     "The recorded native identity disappeared; restore it before resuming.",
                 ));
             }
             if matches!(
-                op.transitions.get("identity"),
+                setup.transitions.get("identity"),
                 Some(Transition::Intent | Transition::Uncertain)
             ) {
                 return Err(state::conflict(
                     "Native identity creation has no trustworthy readback and will not be replayed automatically.",
                 ));
             }
-            if op.policy.protect_key && env.passphrase.is_none() {
+            if setup.choices.protect_key && env.passphrase.is_none() {
                 if env.interactive {
                     env.passphrase = Some(prompt_confirmed_passphrase(env)?);
                     env.passphrase_present = true;
                 } else {
-                    return Err(SetupError::new(
+                    return Err(Error::new(
                         crate::report::ErrorCode::CredentialRequired,
                         "Protected identity creation requires RAD_PASSPHRASE in automation.",
                     ));
                 }
             }
-            let rad = op.tools.get("rad").cloned().ok_or_else(|| {
+            let rad = setup.tools.get("rad").cloned().ok_or_else(|| {
                 state::conflict("Identity creation requires the recorded rad command.")
             })?;
-            op.transition("identity", Transition::Intent)?;
-            op.transition("identity", Transition::Uncertain)?;
+            setup.transition("identity", Transition::Intent)?;
+            setup.transition("identity", Transition::Uncertain)?;
             let creation = radicle::authenticate_new(
                 &env.processes,
                 &rad,
                 &path,
-                &op.policy.alias,
-                op.policy
+                &setup.choices.alias,
+                setup
+                    .choices
                     .protect_key
                     .then_some(env.passphrase.as_deref().unwrap_or_default()),
             );
@@ -1150,37 +1034,37 @@ fn ensure_identity(op: &mut Operation, env: &mut Environment) -> Result<(), Setu
             }
         }
     };
-    if info.alias != op.policy.alias {
+    if info.alias != setup.choices.alias {
         return Err(state::conflict(
             "Native identity alias differs from the recorded choice; restore it before resuming.",
         ));
     }
-    if info.encrypted != op.policy.protect_key {
+    if info.encrypted != setup.choices.protect_key {
         return Err(state::conflict(
             "Native identity protection differs from its recorded state.",
         ));
     }
-    if op.did.as_ref().is_some_and(|did| did != &info.did) {
+    if setup.did.as_ref().is_some_and(|did| did != &info.did) {
         return Err(state::conflict(
             "Native identity DID differs from the recorded identity.",
         ));
     }
-    op.profile = Some(info.path);
-    op.did = Some(info.did);
-    op.transition("identity", Transition::Complete)
+    setup.profile = Some(info.path);
+    setup.did = Some(info.did);
+    setup.transition("identity", Transition::Complete)
 }
 
-fn ensure_node(op: &mut Operation, env: &mut Environment) -> Result<(), SetupError> {
-    let rad = op
+fn ensure_node(setup: &mut Setup, env: &mut Environment) -> Result<(), Error> {
+    let rad = setup
         .tools
         .get("rad")
         .cloned()
         .ok_or_else(|| state::conflict("Recorded Radicle command is missing."))?;
-    let did = op
+    let did = setup
         .did
         .clone()
         .ok_or_else(|| state::conflict("Node stage requires the recorded native DID."))?;
-    let profile = op
+    let profile = setup
         .profile
         .clone()
         .ok_or_else(|| state::conflict("Node stage requires the recorded native profile."))?;
@@ -1191,19 +1075,19 @@ fn ensure_node(op: &mut Operation, env: &mut Environment) -> Result<(), SetupErr
     let mut observed = crate::node::probe(&env.processes, &rad, &profile, &did)?;
     let mut startup_pending = false;
 
-    if !op.policy.no_startup {
+    if !setup.choices.no_startup {
         let executable = std::env::current_exe().map_err(state::io_error)?;
-        let platform = detect_host(&op.path, env)?.platform;
+        let platform = detect_host(&setup.path, env)?.platform;
         let registration = if platform == crate::platform::Platform::MacOs {
-            crate::node::Registration::launchd(&op.home, &executable, &profile)?
+            crate::node::StartupService::launchd(&setup.home, &executable, &profile)?
         } else {
-            crate::node::Registration::systemd(&op.home, &executable, &profile)?
+            crate::node::StartupService::systemd(&setup.home, &executable, &profile)?
         };
-        crate::node::save_runner_tools(&op.home, &profile, &op.tools)?;
+        crate::node::save_runner_tools(&setup.home, &profile, &setup.tools)?;
         let mut services = crate::node::NativeServices {
             processes: &env.processes,
         };
-        if op.complete("startup") {
+        if setup.complete("startup") {
             if !crate::node::startup_ready_with(
                 &mut services,
                 platform,
@@ -1217,13 +1101,13 @@ fn ensure_node(op: &mut Operation, env: &mut Environment) -> Result<(), SetupErr
         } else {
             use crate::node::ServiceAdapter;
             if !services.available(platform)? {
-                return Err(SetupError::new(
+                return Err(Error::new(
                     crate::report::ErrorCode::StartupUnavailable,
                     "The user service manager is unavailable; enable it and resume, or explicitly resume with --no-startup or --external-node to journal that policy change.",
                 ));
             }
-            op.transition("startup", Transition::Intent)?;
-            op.transition("startup", Transition::Uncertain)?;
+            setup.transition("startup", Transition::Intent)?;
+            setup.transition("startup", Transition::Uncertain)?;
             crate::node::ensure_startup_with(
                 &mut services,
                 platform,
@@ -1236,7 +1120,7 @@ fn ensure_node(op: &mut Operation, env: &mut Environment) -> Result<(), SetupErr
                 &registration,
                 !identity.encrypted,
             )? {
-                return Err(SetupError::new(
+                return Err(Error::new(
                     crate::report::ErrorCode::StartupUnavailable,
                     "The startup supervisor could not be read back after activation.",
                 ));
@@ -1255,11 +1139,11 @@ fn ensure_node(op: &mut Operation, env: &mut Environment) -> Result<(), SetupErr
             },
         )?;
         if startup_pending && observed == crate::node::NodeState::Healthy {
-            op.transition("startup", Transition::Complete)?;
+            setup.transition("startup", Transition::Complete)?;
             startup_pending = false;
         }
     } else {
-        op.transition("startup", Transition::Complete)?;
+        setup.transition("startup", Transition::Complete)?;
     }
 
     let node_signer = if identity.encrypted && env.passphrase.is_none() {
@@ -1267,41 +1151,41 @@ fn ensure_node(op: &mut Operation, env: &mut Environment) -> Result<(), SetupErr
     } else {
         identity.signer
     };
-    let action = crate::node::decide_node(observed, node_signer, op.policy.external_node)?;
+    let action = crate::node::decide_node(observed, node_signer, setup.choices.external_node)?;
     match action {
         crate::node::NodeAction::Reuse => {
             if matches!(
-                op.transitions.get("node_start"),
+                setup.transitions.get("node_start"),
                 Some(Transition::Intent | Transition::Uncertain)
             ) {
-                op.transition("node_start", Transition::Complete)?;
+                setup.transition("node_start", Transition::Complete)?;
             }
         }
         crate::node::NodeAction::WaitForUnlock => {
-            return Err(SetupError::new(
+            return Err(Error::new(
                 crate::report::ErrorCode::UnlockRequired,
                 "The protected node needs its passphrase. Supply RAD_PASSPHRASE for this invocation and resume; each login requires you to start the node with the passphrase.",
             ));
         }
         crate::node::NodeAction::Start => {
-            if !op.policy.no_startup && env.passphrase.is_none() {
-                return Err(SetupError::new(
+            if !setup.choices.no_startup && env.passphrase.is_none() {
+                return Err(Error::new(
                     crate::report::ErrorCode::NodeUnavailable,
                     "The activated node supervisor is registered, but the native node did not become healthy; inspect the supervisor before starting another process.",
                 ));
             }
             if matches!(
-                op.transitions.get("node_start"),
+                setup.transitions.get("node_start"),
                 Some(Transition::Intent | Transition::Uncertain)
             ) {
                 return Err(state::conflict(
                     "Node start has no trustworthy completion evidence; inspect node status before resuming.",
                 ));
             }
-            op.transition("node_start", Transition::Intent)?;
-            op.transition("node_start", Transition::Uncertain)?;
+            setup.transition("node_start", Transition::Intent)?;
+            setup.transition("node_start", Transition::Uncertain)?;
             if let Some(passphrase) = &env.passphrase {
-                let node = op
+                let node = setup
                     .tools
                     .get("radicle-node")
                     .ok_or_else(|| state::conflict("Missing recorded node executable."))?;
@@ -1319,18 +1203,18 @@ fn ensure_node(op: &mut Operation, env: &mut Environment) -> Result<(), SetupErr
             if crate::node::probe(&env.processes, &rad, &profile, &did)?
                 != crate::node::NodeState::Healthy
             {
-                return Err(SetupError::new(
+                return Err(Error::new(
                     crate::report::ErrorCode::NodeUnavailable,
                     "The native Radicle node is not healthy after start.",
                 ));
             }
-            op.transition("node_start", Transition::Complete)?;
+            setup.transition("node_start", Transition::Complete)?;
             if startup_pending {
-                op.transition("startup", Transition::Complete)?;
+                setup.transition("startup", Transition::Complete)?;
             }
         }
     }
-    op.transition("node", Transition::Complete)
+    setup.transition("node", Transition::Complete)
 }
 
 fn poll_node(
@@ -1339,7 +1223,7 @@ fn poll_node(
     profile: &Path,
     did: &str,
     signer: SignerState,
-) -> Result<crate::node::NodeState, SetupError> {
+) -> Result<crate::node::NodeState, Error> {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     loop {
         let state = crate::node::probe(processes, rad, profile, did)?;
@@ -1355,10 +1239,10 @@ fn poll_node(
         );
     }
 }
-fn validate_parent(op: &Operation) -> Result<(), SetupError> {
-    state::plain_path(&op.parent)?;
-    if fs::canonicalize(&op.parent).map_err(state::io_error)? != op.parent
-        || FileIdentity::read(&op.parent)? != op.parent_identity
+fn validate_parent(setup: &Setup) -> Result<(), Error> {
+    state::plain_path(&setup.parent)?;
+    if fs::canonicalize(&setup.parent).map_err(state::io_error)? != setup.parent
+        || FileIdentity::read(&setup.parent)? != setup.parent_identity
     {
         return Err(state::conflict(
             "Canonical parent was moved or replaced; restore the original directory.",
@@ -1366,98 +1250,108 @@ fn validate_parent(op: &Operation) -> Result<(), SetupError> {
     }
     Ok(())
 }
-fn marker_matches(path: &Path, op: &Operation) -> Result<(), SetupError> {
+fn marker_matches(path: &Path, setup: &Setup) -> Result<(), Error> {
     let mut file = state::secure_file(&path.join(MARKER))?;
     let mut marker = String::new();
     file.read_to_string(&mut marker).map_err(state::io_error)?;
-    if marker != op.id {
+    if marker != setup.id {
         return Err(state::conflict(
-            "Ownership marker differs; restore the original operation directory.",
+            "Ownership marker differs; restore the original project directory.",
         ));
     }
     Ok(())
 }
-fn check_root(op: &Operation) -> Result<(), SetupError> {
-    validate_parent(op)?;
-    state::plain_path(&op.path)?;
-    let actual = FileIdentity::read(&op.path)?;
-    if op.directory.as_ref().or(op.prepared_directory.as_ref()) != Some(&actual) {
+fn check_root(setup: &Setup) -> Result<(), Error> {
+    validate_parent(setup)?;
+    state::plain_path(&setup.path)?;
+    let actual = FileIdentity::read(&setup.path)?;
+    if setup
+        .directory
+        .as_ref()
+        .or(setup.prepared_directory.as_ref())
+        != Some(&actual)
+    {
         return Err(state::conflict(
             "Project device/inode changed; restore the original project directory.",
         ));
     }
     Ok(())
 }
-fn publish_directory(op: &mut Operation, env: &mut Environment) -> Result<(), SetupError> {
-    if state::exists(&op.path)? {
-        check_root(op)?;
-        if op.directory.is_none() {
-            marker_matches(&op.path, op)?;
-            op.directory = Some(FileIdentity::read(&op.path)?);
-            op.transition("publication", Transition::Complete)?;
+fn publish_directory(setup: &mut Setup, env: &mut Environment) -> Result<(), Error> {
+    if state::exists(&setup.path)? {
+        check_root(setup)?;
+        if setup.directory.is_none() {
+            marker_matches(&setup.path, setup)?;
+            setup.directory = Some(FileIdentity::read(&setup.path)?);
+            setup.transition("publication", Transition::Complete)?;
         }
         return Ok(());
     }
-    if op.directory.is_some() {
+    if setup.directory.is_some() {
         return Err(state::conflict(
             "Recorded project directory is missing; restore it before resuming.",
         ));
     }
-    if !state::exists(&op.temporary)? {
-        if op.prepared_directory.is_some() {
+    if !state::exists(&setup.temporary)? {
+        if setup.prepared_directory.is_some() {
             return Err(state::conflict(
                 "Prepared directory disappeared; restore it before resuming.",
             ));
         }
         fs::DirBuilder::new()
             .mode(0o700)
-            .create(&op.temporary)
+            .create(&setup.temporary)
             .map_err(state::io_error)?;
-        let marker = op.temporary.join(MARKER);
+        let marker = setup.temporary.join(MARKER);
         let mut file = fs::OpenOptions::new()
             .write(true)
             .create_new(true)
             .mode(0o600)
             .open(marker)
             .map_err(state::io_error)?;
-        file.write_all(op.id.as_bytes()).map_err(state::io_error)?;
+        file.write_all(setup.id.as_bytes())
+            .map_err(state::io_error)?;
         file.sync_all().map_err(state::io_error)?;
-        state::sync_dir(&op.temporary)?;
-        state::sync_dir(&op.parent)?;
+        state::sync_dir(&setup.temporary)?;
+        state::sync_dir(&setup.parent)?;
     }
-    marker_matches(&op.temporary, op)?;
-    let actual = FileIdentity::read(&op.temporary)?;
-    if op.prepared_directory.as_ref().is_some_and(|i| i != &actual) {
+    marker_matches(&setup.temporary, setup)?;
+    let actual = FileIdentity::read(&setup.temporary)?;
+    if setup
+        .prepared_directory
+        .as_ref()
+        .is_some_and(|i| i != &actual)
+    {
         return Err(state::conflict(
             "Prepared directory was replaced; restore its original inode.",
         ));
     }
-    op.prepared_directory = Some(actual);
-    op.save()?;
-    env.checkpoint(Boundary::DirectoryPrepared, op)?;
-    validate_parent(op)?;
-    state::publish(&op.temporary, &op.path)?;
-    state::sync_dir(&op.parent)?;
-    env.checkpoint(Boundary::DirectoryPublished, op)?;
-    check_root(op)?;
-    marker_matches(&op.path, op)?;
-    op.directory = Some(FileIdentity::read(&op.path)?);
-    op.transition("publication", Transition::Complete)?;
-    env.checkpoint(Boundary::PublicationSaved, op)
+    setup.prepared_directory = Some(actual);
+    setup.save()?;
+    env.checkpoint(Boundary::DirectoryPrepared, setup)?;
+    validate_parent(setup)?;
+    state::publish(&setup.temporary, &setup.path)?;
+    state::sync_dir(&setup.parent)?;
+    env.checkpoint(Boundary::DirectoryPublished, setup)?;
+    check_root(setup)?;
+    marker_matches(&setup.path, setup)?;
+    setup.directory = Some(FileIdentity::read(&setup.path)?);
+    setup.transition("publication", Transition::Complete)?;
+    env.checkpoint(Boundary::PublicationSaved, setup)
 }
-fn git_ok(env: &Environment, path: &Path, args: &[&str]) -> Result<String, SetupError> {
+fn git_ok(env: &Environment, path: &Path, args: &[&str]) -> Result<String, Error> {
     let output = env.processes.git(path, args)?;
     if !output.status.success() {
-        return Err(SetupError::new(
+        return Err(Error::new(
             crate::report::ErrorCode::ToolFailed,
             "Git failed. Inspect the repository configuration and locks, then resume.",
         ));
     }
     Ok(output.stdout.trim_end_matches('\n').to_owned())
 }
-fn verify_git(op: &Operation, env: &Environment) -> Result<(), SetupError> {
-    check_root(op)?;
-    if !fs::symlink_metadata(op.path.join(".git"))
+fn verify_git(setup: &Setup, env: &Environment) -> Result<(), Error> {
+    check_root(setup)?;
+    if !fs::symlink_metadata(setup.path.join(".git"))
         .map_err(state::io_error)?
         .is_dir()
     {
@@ -1465,19 +1359,23 @@ fn verify_git(op: &Operation, env: &Environment) -> Result<(), SetupError> {
             "Setup requires an ordinary .git directory; linked worktrees are not owned.",
         ));
     }
-    if op.git_directory.is_none() {
+    if setup.git_directory.is_none() {
         return Err(state::conflict(
             "Git intent has no durable directory ownership evidence. Preserve this directory; create a new project with a different name and copy your work there.",
         ));
     }
-    if op.git_directory.as_ref() != Some(&FileIdentity::read(&op.path.join(".git"))?) {
+    if setup.git_directory.as_ref() != Some(&FileIdentity::read(&setup.path.join(".git"))?) {
         return Err(state::conflict(
             "Git directory device/inode changed; restore the original Git directory.",
         ));
     }
-    state::plain_path(&op.path.join(".git/config"))?;
-    if git_ok(env, &op.path, &["rev-parse", "--is-bare-repository"])? != "false"
-        || Path::new(&git_ok(env, &op.path, &["rev-parse", "--show-toplevel"])?) != op.path
+    state::plain_path(&setup.path.join(".git/config"))?;
+    if git_ok(env, &setup.path, &["rev-parse", "--is-bare-repository"])? != "false"
+        || Path::new(&git_ok(
+            env,
+            &setup.path,
+            &["rev-parse", "--show-toplevel"],
+        )?) != setup.path
     {
         return Err(state::conflict(
             "Git root or repository mode changed; restore the recorded ordinary worktree.",
@@ -1485,10 +1383,10 @@ fn verify_git(op: &Operation, env: &Environment) -> Result<(), SetupError> {
     }
     let branch = env
         .processes
-        .git(&op.path, &["symbolic-ref", "--quiet", "HEAD"])?;
+        .git(&setup.path, &["symbolic-ref", "--quiet", "HEAD"])?;
     if !branch.status.success()
         || Some(branch.stdout.trim_end_matches('\n'))
-            != op
+            != setup
                 .branch
                 .as_ref()
                 .map(|b| format!("refs/heads/{b}"))
@@ -1500,10 +1398,10 @@ fn verify_git(op: &Operation, env: &Environment) -> Result<(), SetupError> {
     }
     Ok(())
 }
-fn initialize_git(op: &mut Operation, env: &mut Environment) -> Result<(), SetupError> {
-    check_root(op)?;
-    let git_path = op.path.join(".git");
-    if op.branch.is_none() {
+fn initialize_git(setup: &mut Setup, env: &mut Environment) -> Result<(), Error> {
+    check_root(setup)?;
+    let git_path = setup.path.join(".git");
+    if setup.branch.is_none() {
         if state::exists(&git_path)? {
             return Err(state::conflict(
                 "An unexpected .git directory appeared before Git initialization intent; preserve it and restore the recorded state.",
@@ -1511,111 +1409,116 @@ fn initialize_git(op: &mut Operation, env: &mut Environment) -> Result<(), Setup
         }
         let output = env
             .processes
-            .git(&op.parent, &["config", "--get", "init.defaultBranch"])?;
+            .git(&setup.parent, &["config", "--get", "init.defaultBranch"])?;
         let branch = if output.status.success() {
             output.stdout.trim_end_matches('\n').to_owned()
         } else if output.status.code() == Some(1) {
             "main".into()
         } else {
-            return Err(SetupError::new(
+            return Err(Error::new(
                 crate::report::ErrorCode::ToolFailed,
                 "Cannot read init.defaultBranch; fix Git configuration and resume.",
             ));
         };
         let valid = env
             .processes
-            .git(&op.parent, &["check-ref-format", "--branch", &branch])?;
+            .git(&setup.parent, &["check-ref-format", "--branch", &branch])?;
         if !valid.status.success() {
             return Err(state::conflict(
                 "Configured init.defaultBranch is not a valid branch.",
             ));
         }
-        op.branch = Some(branch);
-        op.transition("git", Transition::Intent)?;
+        setup.branch = Some(branch);
+        setup.transition("git", Transition::Intent)?;
     }
-    if matches!(op.transitions.get("git"), Some(Transition::Uncertain))
-        && op.git_directory.is_none()
+    if matches!(setup.transitions.get("git"), Some(Transition::Uncertain))
+        && setup.git_directory.is_none()
     {
         return Err(state::conflict(
-            "Git initialization has no durable directory ownership evidence. Preserve this directory and its contents; create a new project with a different name and copy your work there. This operation cannot safely adopt an unproven Git directory.",
+            "Git initialization has no durable directory ownership evidence. Preserve this directory and its contents; create a new project with a different name and copy your work there. This setup cannot safely adopt an unproven Git directory.",
         ));
     }
     if !state::exists(&git_path)? {
-        if op.complete("git") {
+        if setup.complete("git") {
             return Err(state::conflict(
                 "Recorded Git directory disappeared; restore it before resuming.",
             ));
         }
-        marker_matches(&op.path, op)?;
+        marker_matches(&setup.path, setup)?;
         // Persist before launch so even SIGKILL or a failed readback leaves a
         // conservative record. Only verified, durable readback clears uncertainty.
-        op.transition("git", Transition::Uncertain)?;
+        setup.transition("git", Transition::Uncertain)?;
         git_ok(
             env,
-            &op.path,
+            &setup.path,
             &[
                 "init",
                 "--template=",
                 "--initial-branch",
-                op.branch.as_deref().unwrap(),
+                setup.branch.as_deref().unwrap(),
                 ".",
             ],
         )?;
         state::sync_file(&git_path.join("HEAD"))?;
         state::sync_file(&git_path.join("config"))?;
         state::sync_dir(&git_path)?;
-        state::sync_dir(&op.path)?;
-        op.git_directory = Some(FileIdentity::read(&git_path)?);
-        verify_git(op, env)?;
-        op.transition("git", Transition::Complete)?;
-        env.checkpoint(Boundary::GitCreated, op)?;
+        state::sync_dir(&setup.path)?;
+        setup.git_directory = Some(FileIdentity::read(&git_path)?);
+        verify_git(setup, env)?;
+        setup.transition("git", Transition::Complete)?;
+        env.checkpoint(Boundary::GitCreated, setup)?;
     }
-    verify_git(op, env)?;
-    op.transition("git", Transition::Complete)?;
+    verify_git(setup, env)?;
+    setup.transition("git", Transition::Complete)?;
     let pointer = env
         .processes
-        .git(&op.path, &["config", "--local", "--get-all", POINTER])?;
-    let expected = op.journal();
+        .git(&setup.path, &["config", "--local", "--get-all", POINTER])?;
+    let expected = setup.journal();
     let expected = expected
         .to_str()
         .ok_or_else(|| state::conflict("Journal path is not UTF-8."))?;
     if pointer.status.code() == Some(1) {
-        if op.complete("pointer") {
+        if setup.complete("pointer") {
             return Err(state::conflict(
-                "Git-local operation pointer disappeared; restore it before resuming.",
+                "Git-local setup pointer disappeared; restore it before resuming.",
             ));
         }
-        marker_matches(&op.path, op)?;
-        op.transition("pointer", Transition::Intent)?;
-        op.transition("pointer", Transition::Uncertain)?;
-        git_ok(env, &op.path, &["config", "--local", POINTER, expected])?;
+        marker_matches(&setup.path, setup)?;
+        setup.transition("pointer", Transition::Intent)?;
+        setup.transition("pointer", Transition::Uncertain)?;
+        git_ok(env, &setup.path, &["config", "--local", POINTER, expected])?;
         state::sync_file(&git_path.join("config"))?;
         state::sync_dir(&git_path)?;
     } else if !pointer.status.success() || pointer.stdout.trim_end_matches('\n') != expected {
         return Err(state::conflict(
-            "Git-local operation pointer conflicts with the recorded operation.",
+            "Git-local setup pointer conflicts with the recorded setup.",
         ));
     }
-    verify_git(op, env)?;
-    if git_ok(env, &op.path, &["config", "--local", "--get-all", POINTER])? != expected {
+    verify_git(setup, env)?;
+    if git_ok(
+        env,
+        &setup.path,
+        &["config", "--local", "--get-all", POINTER],
+    )? != expected
+    {
         return Err(state::conflict(
-            "Operation pointer changed during installation.",
+            "Setup pointer changed during installation.",
         ));
     }
-    op.transition("pointer", Transition::Complete)?;
-    env.checkpoint(Boundary::PointerInstalled, op)?;
-    check_root(op)?;
-    if state::exists(&op.path.join(MARKER))? {
-        marker_matches(&op.path, op)?;
-        op.transition("marker_removal", Transition::Intent)?;
-        fs::remove_file(op.path.join(MARKER)).map_err(state::io_error)?;
-        state::sync_dir(&op.path)?;
+    setup.transition("pointer", Transition::Complete)?;
+    env.checkpoint(Boundary::PointerInstalled, setup)?;
+    check_root(setup)?;
+    if state::exists(&setup.path.join(MARKER))? {
+        marker_matches(&setup.path, setup)?;
+        setup.transition("marker_removal", Transition::Intent)?;
+        fs::remove_file(setup.path.join(MARKER)).map_err(state::io_error)?;
+        state::sync_dir(&setup.path)?;
     }
-    op.transition("marker_removal", Transition::Complete)?;
-    env.checkpoint(Boundary::MarkerRemoved, op)
+    setup.transition("marker_removal", Transition::Complete)?;
+    env.checkpoint(Boundary::MarkerRemoved, setup)
 }
 // A missing config key (exit 1) is distinct from failed or ambiguous readback.
-fn read_pointer(root: &Path, env: &Environment) -> Result<Option<String>, SetupError> {
+fn read_pointer(root: &Path, env: &Environment) -> Result<Option<String>, Error> {
     let out = env
         .processes
         .git(root, &["config", "--local", "--null", "--get-all", POINTER])?;
@@ -1630,16 +1533,13 @@ fn read_pointer(root: &Path, env: &Environment) -> Result<Option<String>, SetupE
         return Ok(Some(value.to_owned()));
     }
     Err(state::conflict(
-        "Cannot read one valid Git-local operation pointer; inspect weforge.operation and restore its single original value.",
+        "Cannot read one valid Git-local setup pointer; inspect weforge.operation and restore its single original value.",
     ))
 }
 
-fn adoption_topology(
-    root: &Path,
-    env: &Environment,
-) -> Result<(String, Option<String>), SetupError> {
+fn adoption_topology(root: &Path, env: &Environment) -> Result<(String, Option<String>), Error> {
     let unsupported = || {
-        SetupError::new(
+        Error::new(
             crate::report::ErrorCode::UnownedRepository,
             "Adoption requires an ordinary non-bare worktree with its own .git directory and named branch. Use an ordinary checkout on a named branch, then retry init.",
         )
@@ -1700,7 +1600,7 @@ fn adoption_topology(
     Ok((branch.into(), head))
 }
 
-fn reject_native_start(root: &Path, env: &Environment) -> Result<(), SetupError> {
+fn reject_native_start(root: &Path, env: &Environment) -> Result<(), Error> {
     let out = env
         .processes
         .git(root, &["config", "--null", "--get-regexp", "^remote\\."])?;
@@ -1721,7 +1621,7 @@ fn reject_native_start(root: &Path, env: &Environment) -> Result<(), SetupError>
         if key.starts_with("remote.rad.")
             || ((key.ends_with(".url") || key.ends_with(".pushurl")) && value.starts_with("rad:"))
         {
-            return Err(SetupError::new(
+            return Err(Error::new(
                 crate::report::ErrorCode::UnownedRadicleRepository,
                 "This worktree already has unrelated Radicle configuration. Preserve it and use its native workflow, or restore the intended non-Radicle configuration before adoption.",
             ));
@@ -1730,9 +1630,9 @@ fn reject_native_start(root: &Path, env: &Environment) -> Result<(), SetupError>
     Ok(())
 }
 
-fn validate_adoption(op: &Operation, env: &Environment) -> Result<(), SetupError> {
-    verify_git(op, env)?;
-    adoption_topology(&op.path, env).map_err(|error| {
+fn validate_adoption(setup: &Setup, env: &Environment) -> Result<(), Error> {
+    verify_git(setup, env)?;
+    adoption_topology(&setup.path, env).map_err(|error| {
         if error.code == crate::report::ErrorCode::UnownedRepository {
             state::conflict(
                 "Adopted worktree topology changed; restore the recorded ordinary checkout and branch.",
@@ -1741,57 +1641,54 @@ fn validate_adoption(op: &Operation, env: &Environment) -> Result<(), SetupError
             error
         }
     })?;
-    crate::git::verify_starting_head(op, env)
+    crate::git::verify_starting_head(setup, env)
 }
 
-fn validate_adoption_pointer(
-    op: &Operation,
-    env: &Environment,
-) -> Result<Option<String>, SetupError> {
-    let pointer = read_pointer(&op.path, env)?;
+fn validate_adoption_pointer(setup: &Setup, env: &Environment) -> Result<Option<String>, Error> {
+    let pointer = read_pointer(&setup.path, env)?;
     if pointer
         .as_deref()
-        .is_some_and(|p| Some(p) != op.journal().to_str())
-        || (pointer.is_none() && op.complete("pointer"))
+        .is_some_and(|p| Some(p) != setup.journal().to_str())
+        || (pointer.is_none() && setup.complete("pointer"))
     {
         return Err(state::conflict(
-            "Git-local operation pointer changed or disappeared; restore weforge.operation to the recorded journal path before resuming init.",
+            "Git-local setup pointer changed or disappeared; restore weforge.operation to the recorded journal path before resuming init.",
         ));
     }
     Ok(pointer)
 }
 
-fn reconcile_adoption(op: &mut Operation, env: &mut Environment) -> Result<(), SetupError> {
-    validate_adoption(op, env)?;
-    radicle::reject_unrelated_setup(op, env)?;
-    if validate_adoption_pointer(op, env)?.is_none() {
-        op.transition("pointer", Transition::Intent)?;
-        let journal = op.journal();
+fn reconcile_adoption(setup: &mut Setup, env: &mut Environment) -> Result<(), Error> {
+    validate_adoption(setup, env)?;
+    radicle::reject_unrelated_setup(setup, env)?;
+    if validate_adoption_pointer(setup, env)?.is_none() {
+        setup.transition("pointer", Transition::Intent)?;
+        let journal = setup.journal();
         let expected = journal
             .to_str()
             .ok_or_else(|| state::conflict("Journal path is not UTF-8."))?;
-        git_ok(env, &op.path, &["config", "--local", POINTER, expected])?;
-        state::sync_file(&op.path.join(".git/config"))?;
-        state::sync_dir(&op.path.join(".git"))?;
-        env.checkpoint(Boundary::AdoptionPointerWritten, op)?;
+        git_ok(env, &setup.path, &["config", "--local", POINTER, expected])?;
+        state::sync_file(&setup.path.join(".git/config"))?;
+        state::sync_dir(&setup.path.join(".git"))?;
+        env.checkpoint(Boundary::AdoptionPointerWritten, setup)?;
     }
-    validate_adoption(op, env)?;
-    if read_pointer(&op.path, env)?.as_deref() != op.journal().to_str() {
+    validate_adoption(setup, env)?;
+    if read_pointer(&setup.path, env)?.as_deref() != setup.journal().to_str() {
         return Err(state::conflict(
-            "Operation pointer changed during installation; restore its recorded journal path.",
+            "Setup pointer changed during installation; restore its recorded journal path.",
         ));
     }
-    op.transition("pointer", Transition::Complete)?;
-    op.transition("adoption", Transition::Complete)?;
-    env.checkpoint(Boundary::PointerInstalled, op)
+    setup.transition("pointer", Transition::Complete)?;
+    setup.transition("adoption", Transition::Complete)?;
+    env.checkpoint(Boundary::PointerInstalled, setup)
 }
 
-fn discover(cwd: &Path, home: &Path, env: &Environment) -> Result<(PathBuf, PathBuf), SetupError> {
+fn discover(cwd: &Path, home: &Path, env: &Environment) -> Result<(PathBuf, PathBuf), Error> {
     let inside = env
         .processes
         .git(cwd, &["rev-parse", "--is-inside-work-tree"])?;
     if !inside.status.success() || inside.stdout.trim() != "true" {
-        return Err(SetupError::new(
+        return Err(Error::new(
             crate::report::ErrorCode::NotGit,
             "init requires a non-bare Git worktree. Use weforge new <name> --private to create one.",
         ));
@@ -1813,16 +1710,16 @@ fn discover(cwd: &Path, home: &Path, env: &Environment) -> Result<(PathBuf, Path
         }
     }
     if state::exists(&expected)? {
-        let op = state::load(&expected)?;
-        if op.home != home || op.path != root {
+        let setup = state::load(&expected)?;
+        if setup.home != home || setup.path != root {
             return Err(state::conflict(
                 "Journal does not match this HOME and project path; restore the original record.",
             ));
         }
-        if pointer.is_none() && op.origin == Origin::Created {
-            return Err(SetupError::new(
+        if pointer.is_none() && setup.origin == Origin::Created {
+            return Err(Error::new(
                 crate::report::ErrorCode::UnownedRepository,
-                "Created project has no local operation pointer; resume with weforge new from its recorded parent.",
+                "Created project has no local setup pointer; resume with weforge new from its recorded parent.",
             ));
         }
     } else {
@@ -1831,11 +1728,11 @@ fn discover(cwd: &Path, home: &Path, env: &Environment) -> Result<(PathBuf, Path
 
     Ok((root, expected))
 }
-fn prompt(env: &Environment, message: &str) -> Result<String, SetupError> {
+pub(crate) fn prompt(env: &Environment, message: &str) -> Result<String, Error> {
     prompt_raw(env, message).map(|answer| answer.trim().to_owned())
 }
 
-fn prompt_raw(env: &Environment, message: &str) -> Result<String, SetupError> {
+fn prompt_raw(env: &Environment, message: &str) -> Result<String, Error> {
     eprint!("{message}");
     std::io::stderr().flush().map_err(state::io_error)?;
     let mut answer = Vec::new();
@@ -1869,7 +1766,7 @@ fn prompt_raw(env: &Environment, message: &str) -> Result<String, SetupError> {
             return Err(state::io_error(error));
         }
         if count == 0 {
-            return Err(SetupError::new(
+            return Err(Error::new(
                 crate::report::ErrorCode::InvalidInput,
                 "Terminal input ended before a choice was supplied.",
             ));
@@ -1880,24 +1777,24 @@ fn prompt_raw(env: &Environment, message: &str) -> Result<String, SetupError> {
         answer.push(byte[0]);
     }
     String::from_utf8(answer).map_err(|_| {
-        SetupError::new(
+        Error::new(
             crate::report::ErrorCode::InvalidInput,
             "Terminal input is not UTF-8.",
         )
     })
 }
 
-fn prompt_confirmed_passphrase(env: &Environment) -> Result<String, SetupError> {
+fn prompt_confirmed_passphrase(env: &Environment) -> Result<String, Error> {
     let first = hidden_prompt(env, "Enter key passphrase: ")?;
     let second = hidden_prompt(env, "Confirm key passphrase: ")?;
     if first.is_empty() {
-        return Err(SetupError::new(
+        return Err(Error::new(
             crate::report::ErrorCode::CredentialRequired,
             "Protected identity creation requires a nonempty passphrase.",
         ));
     }
     if first != second {
-        return Err(SetupError::new(
+        return Err(Error::new(
             crate::report::ErrorCode::CredentialRequired,
             "The key passphrase confirmation did not match.",
         ));
@@ -1905,7 +1802,7 @@ fn prompt_confirmed_passphrase(env: &Environment) -> Result<String, SetupError> 
     Ok(first)
 }
 
-fn hidden_prompt(env: &Environment, message: &str) -> Result<String, SetupError> {
+fn hidden_prompt(env: &Environment, message: &str) -> Result<String, Error> {
     let mut original = std::mem::MaybeUninit::<libc::termios>::uninit();
     if unsafe { libc::tcgetattr(libc::STDIN_FILENO, original.as_mut_ptr()) } != 0 {
         return Err(state::io_error(std::io::Error::last_os_error()));
@@ -1923,29 +1820,4 @@ fn hidden_prompt(env: &Environment, message: &str) -> Result<String, SetupError>
         return Err(state::io_error(std::io::Error::last_os_error()));
     }
     answer
-}
-
-#[cfg(test)]
-mod tests {
-    use super::uncertain_seed_request;
-    use crate::report::{ErrorCode, SetupError};
-
-    #[test]
-    fn malformed_or_untrusted_response_stops_without_replaying_mutation() {
-        let rejected = SetupError::new(
-            ErrorCode::ToolVerificationFailed,
-            "Seed TLS validation failed.",
-        );
-        // A rejected Accept has no recovery action: confirm_public_seed returns
-        // it directly instead of spending retry time on Get/Accept again.
-        assert!(!uncertain_seed_request(&rejected));
-        assert!(uncertain_seed_request(&SetupError::new(
-            ErrorCode::ToolFailed,
-            "transport reset",
-        )));
-        assert!(!uncertain_seed_request(&SetupError::new(
-            ErrorCode::ToolFailed,
-            "Native seed signer failure: agent socket refused the request",
-        )));
-    }
 }

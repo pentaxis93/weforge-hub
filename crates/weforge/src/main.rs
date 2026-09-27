@@ -1,9 +1,9 @@
 use clap::Parser;
 use std::{io::IsTerminal, sync::atomic::Ordering};
 use weforge::{
-    cli::Cli,
-    report::{SetupError, render},
-    setup::{Environment, run},
+    cli::{Cli, Invocation},
+    report::{Error, render},
+    setup::Environment,
 };
 fn main() {
     let args: Vec<_> = std::env::args_os().collect();
@@ -20,7 +20,7 @@ fn main() {
                 print!("{e}");
                 return;
             }
-            let error = SetupError::new(
+            let error = Error::new(
                 weforge::report::ErrorCode::InvalidInput,
                 "Invalid or missing command arguments. Run weforge --help or weforge new --help for usage.",
             );
@@ -28,9 +28,9 @@ fn main() {
             std::process::exit(2);
         }
     };
-    let mut request = cli.request();
-    if let Some(profile) = request.node_profile.take() {
-        match weforge::node::run_runner(&profile) {
+    let mut invocation = cli.invocation();
+    if let Invocation::NodeRunner(profile) = &invocation {
+        match weforge::node::run_runner(profile) {
             Ok(()) => return,
             Err(error) => {
                 eprintln!(
@@ -45,19 +45,25 @@ fn main() {
             }
         }
     }
-    request.json = json;
+    if let Invocation::Setup(request) = &mut invocation {
+        request.json = json;
+    }
     let result = (|| {
         let cwd = std::env::current_dir().map_err(weforge::state::io_error)?;
         let home = std::env::var_os("HOME")
             .filter(|h| !h.is_empty())
             .ok_or_else(|| {
-                SetupError::new(
+                Error::new(
                     weforge::report::ErrorCode::UnsupportedEnvironment,
                     "HOME must identify the local user's home directory.",
                 )
             })?;
         let mut env = Environment::new(cwd, home.into());
-        env.seed_config_path = std::env::var_os(weforge::seed::CONFIG_ENV).map(Into::into);
+        env.registry_config_path = std::env::var_os(weforge::registry::config::CONFIG_ENV)
+            .filter(|v| !v.is_empty())
+            .map(Into::into);
+        env.retired_seed_config = std::env::var_os(weforge::registry::config::RETIRED_CONFIG_ENV)
+            .is_some_and(|v| !v.is_empty());
         env.interactive = std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
         env.passphrase_present = std::env::var_os("RAD_PASSPHRASE").is_some_and(|p| !p.is_empty());
         env.passphrase = std::env::var("RAD_PASSPHRASE")
@@ -94,10 +100,17 @@ fn main() {
             }
             .map_err(weforge::state::io_error)?;
         }
-        run(request, &mut env)
+        match invocation {
+            Invocation::Setup(request) => {
+                weforge::setup::run(request, &mut env).map(|report| (report, 0))
+            }
+            Invocation::Remove(request) => weforge::remove::run(request, &mut env)
+                .map(|removal| (removal.report, removal.exit)),
+            Invocation::NodeRunner(_) => unreachable!(),
+        }
     })();
     let (report, exit) = match result {
-        Ok(ready) => (ready, 0),
+        Ok(result) => result,
         Err(error) => (error.report(), error.exit_code()),
     };
     println!("{}", render(&report, json));

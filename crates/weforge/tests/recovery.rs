@@ -6,10 +6,10 @@ use std::{
 };
 use support::*;
 use weforge::{
-    report::SetupError,
+    report::Error,
     scaffold,
     setup::{Boundary, run},
-    state::{self, Operation, Policy},
+    state::{self, Choices, Setup},
 };
 
 fn text(out: std::process::Output) -> String {
@@ -20,25 +20,25 @@ fn text(out: std::process::Output) -> String {
         .into()
 }
 
-fn default_scaffold_operation(f: &Fixture, root: &std::path::Path) -> Operation {
+fn default_scaffold_operation(f: &Fixture, root: &std::path::Path) -> Setup {
     let mut request = adoption_request();
     request.no_update_existing = None;
     let branch = text(f.git(root, &["branch", "--show-current"]));
     let head = text(f.git(root, &["rev-parse", "HEAD"]));
-    let op = Operation::adopt(
+    let setup = Setup::adopt(
         root.to_owned(),
         f.home.clone(),
-        Policy::from_request(&request),
+        Choices::from_request(&request),
         branch,
         Some(head),
     )
     .unwrap();
-    state::private_dir(op.journal().parent().unwrap()).unwrap();
-    op.save().unwrap();
-    op
+    state::private_dir(setup.journal().parent().unwrap()).unwrap();
+    setup.save().unwrap();
+    setup
 }
 
-fn default_adoption_request() -> weforge::cli::Request {
+fn default_adoption_request() -> weforge::cli::SetupRequest {
     let mut request = adoption_request();
     request.no_update_existing = None;
     request
@@ -82,7 +82,7 @@ fn every_ownership_boundary_resumes_same_operation() {
         let mut env = f.env();
         env.fault_hook = Some(Box::new(move |b, _| {
             if b == boundary {
-                Err(SetupError::interrupted())
+                Err(Error::interrupted())
             } else {
                 Ok(())
             }
@@ -93,7 +93,7 @@ fn every_ownership_boundary_resumes_same_operation() {
             "{boundary:?}"
         );
         let before = f.state();
-        let omitted = weforge::cli::Request {
+        let omitted = weforge::cli::SetupRequest {
             name: Some("my-project".into()),
             json: true,
             ..Default::default()
@@ -199,10 +199,10 @@ fn schema_two_actions_load_without_changing_schema_one_meaning_and_reject_tamper
     let root = independent(&adopted, true);
     let branch = text(adopted.git(&root, &["branch", "--show-current"]));
     let head = text(adopted.git(&root, &["rev-parse", "HEAD"]));
-    let old = Operation::adopt(
+    let old = Setup::adopt(
         root.clone(),
         adopted.home.clone(),
-        Policy::from_request(&adoption_request()),
+        Choices::from_request(&adoption_request()),
         branch,
         Some(head),
     )
@@ -224,12 +224,12 @@ fn schema_two_actions_load_without_changing_schema_one_meaning_and_reject_tamper
             .status
             .success()
     );
-    let mut op = default_scaffold_operation(&adopted, &root);
+    let mut setup = default_scaffold_operation(&adopted, &root);
     let mut env = adopted.env();
     env.cwd = root.clone();
-    scaffold::ensure(&mut op, &mut env).unwrap();
-    assert_eq!(state::load(&op.journal()).unwrap().schema_version, 2);
-    let original = fs::read(op.journal()).unwrap();
+    scaffold::ensure(&mut setup, &mut env).unwrap();
+    assert_eq!(state::load(&setup.journal()).unwrap().schema_version, 2);
+    let original = fs::read(setup.journal()).unwrap();
     let original_json: serde_json::Value = serde_json::from_slice(&original).unwrap();
     for mutation in ["version", "action", "evidence"] {
         let mut value = original_json.clone();
@@ -239,8 +239,8 @@ fn schema_two_actions_load_without_changing_schema_one_meaning_and_reject_tamper
             _ => value["scaffold"]["CONTRIBUTING.md"]["append"]["suffix_digest"] = "wrong".into(),
         }
         let bytes = serde_json::to_vec_pretty(&value).unwrap();
-        fs::write(op.journal(), &bytes).unwrap();
-        let error = state::load(&op.journal()).unwrap_err();
+        fs::write(setup.journal(), &bytes).unwrap();
+        let error = state::load(&setup.journal()).unwrap_err();
         assert_eq!(error.code, "state_conflict", "{mutation}: {error:?}");
         assert!(
             error.message.contains("compatible")
@@ -249,16 +249,16 @@ fn schema_two_actions_load_without_changing_schema_one_meaning_and_reject_tamper
             "{mutation}: {}",
             error.message
         );
-        assert_eq!(fs::read(op.journal()).unwrap(), bytes);
+        assert_eq!(fs::read(setup.journal()).unwrap(), bytes);
     }
-    fs::write(op.journal(), original).unwrap();
+    fs::write(setup.journal(), original).unwrap();
 }
 
 #[test]
 fn schema_two_uncertain_create_rejects_committed_non_guidance_without_rewriting_evidence() {
     let f = Fixture::new();
     let root = independent(&f, true);
-    let mut op = default_scaffold_operation(&f, &root);
+    let mut setup = default_scaffold_operation(&f, &root);
     let mut env = f.env();
     env.cwd = root.clone();
     let mut writes = 0;
@@ -266,16 +266,16 @@ fn schema_two_uncertain_create_rejects_committed_non_guidance_without_rewriting_
         if boundary == Boundary::ScaffoldWritten {
             writes += 1;
             if writes == 2 {
-                return Err(SetupError::interrupted());
+                return Err(Error::interrupted());
             }
         }
         Ok(())
     }));
     assert_eq!(
-        scaffold::ensure(&mut op, &mut env).unwrap_err().code,
+        scaffold::ensure(&mut setup, &mut env).unwrap_err().code,
         "interrupted"
     );
-    let recorded = state::load(&op.journal()).unwrap();
+    let recorded = state::load(&setup.journal()).unwrap();
     let content = recorded.scaffold["CONTRIBUTING.md"].content.clone();
     let digest = recorded.scaffold["CONTRIBUTING.md"].digest.clone();
 
@@ -286,7 +286,7 @@ fn schema_two_uncertain_create_rejects_committed_non_guidance_without_rewriting_
             .status
             .success()
     );
-    let mut resumed = state::load(&op.journal()).unwrap();
+    let mut resumed = state::load(&setup.journal()).unwrap();
     let mut resumed_env = f.env();
     resumed_env.cwd = root.clone();
 
@@ -294,7 +294,7 @@ fn schema_two_uncertain_create_rejects_committed_non_guidance_without_rewriting_
 
     assert_eq!(error.code, "state_conflict");
     assert!(error.message.contains("CONTRIBUTING.md"), "{error}");
-    let preserved = state::load(&op.journal()).unwrap();
+    let preserved = state::load(&setup.journal()).unwrap();
     assert_eq!(preserved.scaffold["CONTRIBUTING.md"].content, content);
     assert_eq!(preserved.scaffold["CONTRIBUTING.md"].digest, digest);
     assert!(
@@ -318,7 +318,7 @@ fn schema_two_manual_commit_requires_document_guidance_and_the_canonical_shared_
         env.cwd = root.clone();
         env.fault_hook = Some(Box::new(|boundary, _| {
             if boundary == Boundary::ScaffoldComplete {
-                Err(SetupError::interrupted())
+                Err(Error::interrupted())
             } else {
                 Ok(())
             }
@@ -378,18 +378,18 @@ fn shorter_nested_claude_fences_do_not_satisfy_manual_append_resolution() {
             .status
             .success()
     );
-    let mut op = default_scaffold_operation(&f, &root);
+    let mut setup = default_scaffold_operation(&f, &root);
     let mut env = f.env();
     env.cwd = root.clone();
     env.fault_hook = Some(Box::new(|boundary, _| {
         if boundary == Boundary::BeforeScaffoldAppend {
-            Err(SetupError::interrupted())
+            Err(Error::interrupted())
         } else {
             Ok(())
         }
     }));
     assert_eq!(
-        scaffold::ensure(&mut op, &mut env).unwrap_err().code,
+        scaffold::ensure(&mut setup, &mut env).unwrap_err().code,
         "interrupted"
     );
     let fenced = "````markdown\n```\n@AGENTS.md\n```\n````\n";
@@ -400,7 +400,7 @@ fn shorter_nested_claude_fences_do_not_satisfy_manual_append_resolution() {
             .status
             .success()
     );
-    let mut resumed = state::load(&op.journal()).unwrap();
+    let mut resumed = state::load(&setup.journal()).unwrap();
     let mut resumed_env = f.env();
     resumed_env.cwd = root.clone();
 
@@ -429,7 +429,7 @@ fn append_fault_boundaries_never_duplicate_or_replay_an_uncertain_write() {
                     .status
                     .success()
             );
-            let mut op = default_scaffold_operation(&f, &root);
+            let mut setup = default_scaffold_operation(&f, &root);
             let mut env = f.env();
             env.cwd = root.clone();
             let mut observed_appends = 0;
@@ -437,19 +437,19 @@ fn append_fault_boundaries_never_duplicate_or_replay_an_uncertain_write() {
                 if observed == boundary {
                     observed_appends += 1;
                     if observed_appends == ordinal {
-                        return Err(SetupError::interrupted());
+                        return Err(Error::interrupted());
                     }
                 }
                 Ok(())
             }));
             assert_eq!(
-                scaffold::ensure(&mut op, &mut env).unwrap_err().code,
+                scaffold::ensure(&mut setup, &mut env).unwrap_err().code,
                 "interrupted",
                 "{boundary:?} append {ordinal}"
             );
             let target = ["CONTRIBUTING.md", "AGENTS.md", "CLAUDE.md"][ordinal - 1];
             let after_fault = fs::read_to_string(root.join(target)).unwrap();
-            let mut resumed = state::load(&op.journal()).unwrap();
+            let mut resumed = state::load(&setup.journal()).unwrap();
             let mut resume_env = f.env();
             resume_env.cwd = root.clone();
             let result = scaffold::ensure(&mut resumed, &mut resume_env);
@@ -507,7 +507,7 @@ fn append_boundary_resumption_reuses_operation_setup_commit_and_rid() {
                 if observed == boundary {
                     observed_appends += 1;
                     if observed_appends == ordinal {
-                        return Err(SetupError::interrupted());
+                        return Err(Error::interrupted());
                     }
                 }
                 Ok(())
@@ -594,28 +594,28 @@ fn partial_append_can_be_manually_resolved_and_later_work_is_preserved() {
             .status
             .success()
     );
-    let mut op = default_scaffold_operation(&f, &root);
+    let mut setup = default_scaffold_operation(&f, &root);
     let mut env = f.env();
     env.cwd = root.clone();
     env.fault_hook = Some(Box::new(|boundary, _| {
         if boundary == Boundary::BeforeScaffoldAppend {
-            Err(SetupError::interrupted())
+            Err(Error::interrupted())
         } else {
             Ok(())
         }
     }));
     assert_eq!(
-        scaffold::ensure(&mut op, &mut env).unwrap_err().code,
+        scaffold::ensure(&mut setup, &mut env).unwrap_err().code,
         "interrupted"
     );
-    let evidence = op.scaffold["CONTRIBUTING.md"].append.clone().unwrap();
+    let evidence = setup.scaffold["CONTRIBUTING.md"].append.clone().unwrap();
     let partial = format!(
         "{}{}",
         evidence.working_before,
         &evidence.suffix[..evidence.suffix.len() / 2]
     );
     fs::write(root.join("CONTRIBUTING.md"), &partial).unwrap();
-    let mut resumed = state::load(&op.journal()).unwrap();
+    let mut resumed = state::load(&setup.journal()).unwrap();
     let mut resume_env = f.env();
     resume_env.cwd = root.clone();
     let error = scaffold::ensure(&mut resumed, &mut resume_env).unwrap_err();
@@ -641,7 +641,7 @@ fn partial_append_can_be_manually_resolved_and_later_work_is_preserved() {
     let later = format!("{}later uncommitted owner edit\n", evidence.working_after);
     fs::write(root.join("CONTRIBUTING.md"), &later).unwrap();
 
-    let mut resolved = state::load(&op.journal()).unwrap();
+    let mut resolved = state::load(&setup.journal()).unwrap();
     let mut resolved_env = f.env();
     resolved_env.cwd = root.clone();
     scaffold::ensure(&mut resolved, &mut resolved_env).unwrap();
@@ -663,7 +663,7 @@ fn partial_append_can_be_manually_resolved_and_later_work_is_preserved() {
             .status
             .success()
     );
-    let mut descendant = state::load(&op.journal()).unwrap();
+    let mut descendant = state::load(&setup.journal()).unwrap();
     let mut descendant_env = f.env();
     descendant_env.cwd = root.clone();
     scaffold::ensure(&mut descendant, &mut descendant_env).unwrap();
@@ -691,7 +691,7 @@ fn append_write_races_preserve_bytes_and_accept_explicit_manual_resolution() {
                 .status
                 .success()
         );
-        let mut op = default_scaffold_operation(&f, &root);
+        let mut setup = default_scaffold_operation(&f, &root);
         let moved_root = f.parent.join("my-project-before-race");
         let foreign_root = f.parent.join("foreign-root");
         let hook_root = root.clone();
@@ -726,7 +726,7 @@ fn append_write_races_preserve_bytes_and_accept_explicit_manual_resolution() {
             Ok(())
         }));
 
-        let error = scaffold::ensure(&mut op, &mut env).unwrap_err();
+        let error = scaffold::ensure(&mut setup, &mut env).unwrap_err();
 
         assert_eq!(error.code, "state_conflict", "{kind}: {error}");
         assert!(error.message.contains("CONTRIBUTING.md"), "{kind}: {error}");
@@ -773,7 +773,7 @@ fn append_write_races_preserve_bytes_and_accept_explicit_manual_resolution() {
             _ => unreachable!(),
         }
 
-        let evidence = state::load(&op.journal()).unwrap().scaffold["CONTRIBUTING.md"]
+        let evidence = state::load(&setup.journal()).unwrap().scaffold["CONTRIBUTING.md"]
             .append
             .clone()
             .unwrap();
@@ -788,7 +788,7 @@ fn append_write_races_preserve_bytes_and_accept_explicit_manual_resolution() {
                 .success()
         );
         let resolution = text(f.git(&root, &["rev-parse", "HEAD"]));
-        let mut resumed = state::load(&op.journal()).unwrap();
+        let mut resumed = state::load(&setup.journal()).unwrap();
         let mut resume_env = f.env();
         resume_env.cwd = root.clone();
 
@@ -829,21 +829,21 @@ fn manual_append_resolution_requires_exactly_one_guidance_section_and_expected_m
                 .status
                 .success()
         );
-        let mut op = default_scaffold_operation(&f, &root);
+        let mut setup = default_scaffold_operation(&f, &root);
         let mut env = f.env();
         env.cwd = root.clone();
         env.fault_hook = Some(Box::new(|boundary, _| {
             if boundary == Boundary::BeforeScaffoldAppend {
-                Err(SetupError::interrupted())
+                Err(Error::interrupted())
             } else {
                 Ok(())
             }
         }));
         assert_eq!(
-            scaffold::ensure(&mut op, &mut env).unwrap_err().code,
+            scaffold::ensure(&mut setup, &mut env).unwrap_err().code,
             "interrupted"
         );
-        let evidence = op.scaffold["CONTRIBUTING.md"].append.clone().unwrap();
+        let evidence = setup.scaffold["CONTRIBUTING.md"].append.clone().unwrap();
         let committed = if kind == "duplicate" {
             format!("{}{}", evidence.working_after, evidence.suffix)
         } else {
@@ -864,7 +864,7 @@ fn manual_append_resolution_requires_exactly_one_guidance_section_and_expected_m
                 .success()
         );
 
-        let mut resumed = state::load(&op.journal()).unwrap();
+        let mut resumed = state::load(&setup.journal()).unwrap();
         let mut resume_env = f.env();
         resume_env.cwd = root.clone();
         let error = scaffold::ensure(&mut resumed, &mut resume_env).unwrap_err();
@@ -890,13 +890,13 @@ fn complete_append_rejects_an_unrecorded_later_working_result() {
             .status
             .success()
     );
-    let mut op = default_scaffold_operation(&f, &root);
+    let mut setup = default_scaffold_operation(&f, &root);
     let mut env = f.env();
     env.cwd = root.clone();
-    scaffold::ensure(&mut op, &mut env).unwrap();
+    scaffold::ensure(&mut setup, &mut env).unwrap();
     fs::write(root.join("CONTRIBUTING.md"), "later replacement\n").unwrap();
 
-    let mut resumed = state::load(&op.journal()).unwrap();
+    let mut resumed = state::load(&setup.journal()).unwrap();
     let mut resume_env = f.env();
     resume_env.cwd = root.clone();
     let error = scaffold::ensure(&mut resumed, &mut resume_env).unwrap_err();
@@ -921,10 +921,10 @@ fn recorded_setup_candidate_defers_append_recovery_to_task_two_evidence() {
             .success()
     );
     let parent = text(f.git(&root, &["rev-parse", "HEAD"]));
-    let mut op = default_scaffold_operation(&f, &root);
+    let mut setup = default_scaffold_operation(&f, &root);
     let mut env = f.env();
     env.cwd = root.clone();
-    scaffold::ensure(&mut op, &mut env).unwrap();
+    scaffold::ensure(&mut setup, &mut env).unwrap();
     assert!(f.git(&root, &["add", "CONTRIBUTING.md"]).status.success());
     assert!(
         f.git(&root, &["commit", "-m", "Simulated setup candidate"])
@@ -932,17 +932,17 @@ fn recorded_setup_candidate_defers_append_recovery_to_task_two_evidence() {
             .success()
     );
     let candidate = text(f.git(&root, &["rev-parse", "HEAD"]));
-    op.commit_transaction = Some(state::CommitTransaction {
+    setup.commit_transaction = Some(state::CommitTransaction {
         parent: Some(parent),
         candidate,
         old_index_digest: None,
         new_index_digest: scaffold::digest(b"candidate-index"),
         new_index: b"candidate-index".to_vec(),
     });
-    op.save().unwrap();
+    setup.save().unwrap();
     fs::write(root.join("CONTRIBUTING.md"), "later work after candidate\n").unwrap();
 
-    let mut resumed = state::load(&op.journal()).unwrap();
+    let mut resumed = state::load(&setup.journal()).unwrap();
     let mut resume_env = f.env();
     resume_env.cwd = root.clone();
     scaffold::ensure(&mut resumed, &mut resume_env).unwrap();
@@ -979,7 +979,7 @@ fn append_candidate_and_ref_publication_resume_with_recorded_three_view_evidence
         env.cwd = root.clone();
         env.fault_hook = Some(Box::new(move |observed, _| {
             if observed == boundary {
-                Err(SetupError::interrupted())
+                Err(Error::interrupted())
             } else {
                 Ok(())
             }
@@ -1083,7 +1083,7 @@ fn append_candidate_ancestor_preserves_later_commit_index_and_worktree() {
         env.cwd = root.clone();
         env.fault_hook = Some(Box::new(move |observed, _| {
             if observed == boundary {
-                Err(SetupError::interrupted())
+                Err(Error::interrupted())
             } else {
                 Ok(())
             }
@@ -1166,7 +1166,7 @@ fn append_candidate_reports_changed_dimension_without_leaking_content() {
         env.cwd = root.clone();
         env.fault_hook = Some(Box::new(move |observed, _| {
             if observed == boundary {
-                Err(SetupError::interrupted())
+                Err(Error::interrupted())
             } else {
                 Ok(())
             }
@@ -1315,7 +1315,7 @@ fn branch_change_at_final_index_boundary_never_publishes_the_replacement_index()
         env.cwd = root.clone();
         env.fault_hook = Some(Box::new(|boundary, _| {
             if boundary == Boundary::CommitPrepared {
-                Err(SetupError::interrupted())
+                Err(Error::interrupted())
             } else {
                 Ok(())
             }
@@ -1407,7 +1407,7 @@ fn append_publication_rejects_tampered_candidate_and_replacement_index() {
         env.cwd = root.clone();
         env.fault_hook = Some(Box::new(|boundary, _| {
             if boundary == Boundary::CommitPrepared {
-                Err(SetupError::interrupted())
+                Err(Error::interrupted())
             } else {
                 Ok(())
             }
@@ -1416,8 +1416,8 @@ fn append_publication_rejects_tampered_candidate_and_replacement_index() {
             run(default_adoption_request(), &mut env).unwrap_err().code,
             "interrupted"
         );
-        let mut op = state::load(&f.journal()).unwrap();
-        let transaction = op.commit_transaction.as_mut().unwrap();
+        let mut setup = state::load(&f.journal()).unwrap();
+        let transaction = setup.commit_transaction.as_mut().unwrap();
         if tamper == "candidate" {
             let tree = text(f.git(&root, &["rev-parse", &format!("{parent}^{{tree}}")])).to_owned();
             let malicious = f.git(
@@ -1430,7 +1430,7 @@ fn append_publication_rejects_tampered_candidate_and_replacement_index() {
             transaction.new_index = fs::read(root.join(".git/index")).unwrap();
             transaction.new_index_digest = scaffold::digest(&transaction.new_index);
         }
-        op.save().unwrap();
+        setup.save().unwrap();
         let index = fs::read(root.join(".git/index")).unwrap();
         let worktree = fs::read(root.join("CONTRIBUTING.md")).unwrap();
 
@@ -1459,7 +1459,7 @@ fn append_descriptor_rejects_growth_before_any_unbounded_read_or_write() {
             .status
             .success()
     );
-    let mut op = default_scaffold_operation(&f, &root);
+    let mut setup = default_scaffold_operation(&f, &root);
     let target = root.join("CONTRIBUTING.md");
     let mut env = f.env();
     env.cwd = root.clone();
@@ -1471,7 +1471,7 @@ fn append_descriptor_rejects_growth_before_any_unbounded_read_or_write() {
         Ok(())
     }));
 
-    let error = scaffold::ensure(&mut op, &mut env).unwrap_err();
+    let error = scaffold::ensure(&mut setup, &mut env).unwrap_err();
 
     assert_eq!(error.code, "state_conflict");
     assert!(error.message.contains("size bound"), "{}", error.message);
@@ -1503,10 +1503,10 @@ fn replaced_root_and_symlink_parent_are_rejected() {
 fn foreign_target_wins_publication_race() {
     let f = Fixture::new();
     let mut env = f.env();
-    env.fault_hook = Some(Box::new(|b, op| {
+    env.fault_hook = Some(Box::new(|b, setup| {
         if b == Boundary::DirectoryPrepared {
-            fs::create_dir(&op.path).unwrap();
-            fs::write(op.path.join("keep"), "foreign").unwrap();
+            fs::create_dir(&setup.path).unwrap();
+            fs::write(setup.path.join("keep"), "foreign").unwrap();
         }
         Ok(())
     }));
@@ -1532,11 +1532,11 @@ fn simultaneous_invocation_fails_busy_without_duplicate_operation() {
     let (tx, rx) = std::sync::mpsc::channel();
     let hook = env.fault_hook.take().unwrap();
     let mut hook = hook;
-    env.fault_hook = Some(Box::new(move |boundary, op| {
+    env.fault_hook = Some(Box::new(move |boundary, setup| {
         if boundary == Boundary::IntentSaved {
             tx.send(()).unwrap();
         }
-        hook(boundary, op)
+        hook(boundary, setup)
     }));
     let worker = std::thread::spawn(move || run(request(), &mut env));
     assert!(
@@ -1656,7 +1656,14 @@ fn signals_stop_children_emit_one_result_and_release_locks() {
         let mut child = f
             .command()
             .env("PATH", path)
-            .args(["new", "my-project", "--private", "--alias", "alice", "--json"])
+            .args([
+                "new",
+                "my-project",
+                "--private",
+                "--alias",
+                "alice",
+                "--json",
+            ])
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
             .spawn()
@@ -1728,13 +1735,13 @@ fn native_processes_have_closed_stdin_and_bounded_runtime() {
 fn root_replacement_after_pointer_never_removes_foreign_marker() {
     let f = Fixture::new();
     let mut env = f.env();
-    env.fault_hook = Some(Box::new(|boundary, op| {
+    env.fault_hook = Some(Box::new(|boundary, setup| {
         if boundary == Boundary::PointerInstalled {
-            fs::rename(&op.path, op.parent.join("original")).unwrap();
-            fs::create_dir(&op.path).unwrap();
-            fs::write(op.path.join(".weforge-owner"), &op.id).unwrap();
+            fs::rename(&setup.path, setup.parent.join("original")).unwrap();
+            fs::create_dir(&setup.path).unwrap();
+            fs::write(setup.path.join(".weforge-owner"), &setup.id).unwrap();
             fs::set_permissions(
-                op.path.join(".weforge-owner"),
+                setup.path.join(".weforge-owner"),
                 fs::Permissions::from_mode(0o600),
             )
             .unwrap();
@@ -1749,10 +1756,10 @@ fn root_replacement_after_pointer_never_removes_foreign_marker() {
 fn unexpected_git_before_git_intent_is_preserved() {
     let f = Fixture::new();
     let mut env = f.env();
-    env.fault_hook = Some(Box::new(|boundary, op| {
+    env.fault_hook = Some(Box::new(|boundary, setup| {
         if boundary == Boundary::PublicationSaved {
-            fs::create_dir(op.path.join(".git")).unwrap();
-            fs::write(op.path.join(".git/keep"), "foreign").unwrap();
+            fs::create_dir(setup.path.join(".git")).unwrap();
+            fs::write(setup.path.join(".git/keep"), "foreign").unwrap();
         }
         Ok(())
     }));
@@ -1798,7 +1805,7 @@ fn completed_invocation_releases_locks_even_during_an_unrelated_fork() {
                 }
             }
             child_pid.store(child, std::sync::atomic::Ordering::Relaxed);
-            return Err(SetupError::interrupted());
+            return Err(Error::interrupted());
         }
         Ok(())
     }));
@@ -1837,7 +1844,14 @@ fn kill_releases_kernel_locks_and_resumes_published_operation() {
     let mut child = f
         .command()
         .env("PATH", path)
-        .args(["new", "my-project", "--private", "--alias", "alice", "--json"])
+        .args([
+            "new",
+            "my-project",
+            "--private",
+            "--alias",
+            "alice",
+            "--json",
+        ])
         .stdout(std::process::Stdio::null())
         .spawn()
         .unwrap();
@@ -1871,9 +1885,9 @@ fn recovery_preserves_user_content_without_duplicating_commit_or_scaffold() {
     let index = fs::read(target.join(".git/index")).unwrap();
     let readme = fs::read(target.join("README.md")).unwrap();
     let head = f.git(&target, &["rev-parse", "HEAD"]).stdout;
-    let mut op = weforge::state::load(&f.journal()).unwrap();
+    let mut setup = weforge::state::load(&f.journal()).unwrap();
     assert_eq!(
-        weforge::setup::reconcile(&mut op, &mut f.env())
+        weforge::setup::reconcile(&mut setup, &mut f.env())
             .unwrap()
             .status,
         "ready"
@@ -1893,7 +1907,7 @@ fn git_created_gap_rejects_replaced_git_directory() {
     let mut env = f.env();
     env.fault_hook = Some(Box::new(|boundary, _| {
         if boundary == Boundary::GitCreated {
-            Err(SetupError::interrupted())
+            Err(Error::interrupted())
         } else {
             Ok(())
         }
@@ -1920,7 +1934,7 @@ fn git_intent_without_durable_readback_stops_before_pointer_write() {
     let mut env = f.env();
     env.fault_hook = Some(Box::new(|boundary, _| {
         if boundary == Boundary::GitCreated {
-            Err(SetupError::interrupted())
+            Err(Error::interrupted())
         } else {
             Ok(())
         }
@@ -2039,16 +2053,18 @@ fn descendant_held_output_obeys_deadline_and_group_cleanup() {
 fn uncertain_git_and_pointer_adopt_matching_durable_readback() {
     let f = Fixture::new();
     let ready = run(request(), &mut f.env()).unwrap();
-    let mut op = weforge::state::load(&f.journal()).unwrap();
-    op.transition("git", weforge::state::Transition::Uncertain)
+    let mut setup = weforge::state::load(&f.journal()).unwrap();
+    setup
+        .transition("git", weforge::state::Transition::Uncertain)
         .unwrap();
-    op.transition("pointer", weforge::state::Transition::Uncertain)
+    setup
+        .transition("pointer", weforge::state::Transition::Uncertain)
         .unwrap();
-    let head = f.git(&op.path, &["rev-parse", "HEAD"]).stdout;
+    let head = f.git(&setup.path, &["rev-parse", "HEAD"]).stdout;
     assert_eq!(run(request(), &mut f.env()).unwrap().rid, ready.rid);
     let recovered = weforge::state::load(&f.journal()).unwrap();
     assert!(recovered.complete("git") && recovered.complete("pointer"));
-    assert_eq!(f.git(&op.path, &["rev-parse", "HEAD"]).stdout, head);
+    assert_eq!(f.git(&setup.path, &["rev-parse", "HEAD"]).stdout, head);
 }
 
 #[test]
@@ -2077,7 +2093,7 @@ fn adoption_ownership_resumes_from_subdirectory_preserving_user_history() {
             };
             env.fault_hook = Some(Box::new(move |b, _| {
                 if b == boundary {
-                    Err(SetupError::interrupted())
+                    Err(Error::interrupted())
                 } else {
                     Ok(())
                 }
@@ -2088,10 +2104,13 @@ fn adoption_ownership_resumes_from_subdirectory_preserving_user_history() {
             let report = error.report();
             assert_eq!(report.resume.as_ref().unwrap().cwd, root);
             assert_eq!(report.resume.unwrap().argv, ["weforge", "init"]);
-            let op = f.state();
-            assert_eq!(op["origin"], "adopted");
-            assert_eq!(op["starting_head"], serde_json::to_value(&initial).unwrap());
-            assert_eq!(op["branch"], "topic");
+            let setup = f.state();
+            assert_eq!(setup["origin"], "adopted");
+            assert_eq!(
+                setup["starting_head"],
+                serde_json::to_value(&initial).unwrap()
+            );
+            assert_eq!(setup["branch"], "topic");
             assert!(!root.join(".weforge-owner").exists());
             assert!(!f.home.join(".radicle").exists());
             if boundary == Boundary::AdoptionIntentSaved {
@@ -2109,7 +2128,7 @@ fn adoption_ownership_resumes_from_subdirectory_preserving_user_history() {
             env.cwd = root.join("sub");
             env.fault_hook = Some(Box::new(|b, _| {
                 if b == Boundary::PointerInstalled {
-                    Err(SetupError::interrupted())
+                    Err(Error::interrupted())
                 } else {
                     Ok(())
                 }
@@ -2118,8 +2137,8 @@ fn adoption_ownership_resumes_from_subdirectory_preserving_user_history() {
                 run(Default::default(), &mut env).unwrap_err().code,
                 "interrupted"
             );
-            assert_eq!(f.state()["id"], op["id"]);
-            assert_eq!(f.state()["starting_head"], op["starting_head"]);
+            assert_eq!(f.state()["id"], setup["id"]);
+            assert_eq!(f.state()["starting_head"], setup["starting_head"]);
             assert_eq!(f.git(&root, &["rev-parse", "HEAD"]).stdout, head);
             assert_eq!(fs::read(root.join(".git/index")).unwrap(), index);
             assert_eq!(
@@ -2153,7 +2172,7 @@ fn adoption_rejects_changed_ownership_without_effects() {
         env.cwd = root.clone();
         env.fault_hook = Some(Box::new(|b, _| {
             if b == Boundary::PointerInstalled {
-                Err(SetupError::interrupted())
+                Err(Error::interrupted())
             } else {
                 Ok(())
             }
@@ -2235,7 +2254,7 @@ fn adoption_rejects_changed_ownership_without_effects() {
             env.cwd = f.parent.clone();
             request()
         } else {
-            weforge::cli::Request {
+            weforge::cli::SetupRequest {
                 no_startup: Some(true),
                 ..Default::default()
             }
@@ -2258,7 +2277,7 @@ fn created_journal_without_origin_fields_still_resumes_new() {
     let mut env = f.env();
     env.fault_hook = Some(Box::new(|b, _| {
         if b == Boundary::IntentSaved {
-            Err(SetupError::interrupted())
+            Err(Error::interrupted())
         } else {
             Ok(())
         }
@@ -2287,7 +2306,7 @@ fn adoption_enters_shared_pipeline_without_touching_user_owner_marker() {
     env.cwd = root.clone();
     env.fault_hook = Some(Box::new(|b, _| {
         if b == Boundary::ScaffoldIntent {
-            Err(SetupError::interrupted())
+            Err(Error::interrupted())
         } else {
             Ok(())
         }
@@ -2296,10 +2315,10 @@ fn adoption_enters_shared_pipeline_without_touching_user_owner_marker() {
         run(adoption_request(), &mut env).unwrap_err().code,
         "interrupted"
     );
-    let op = weforge::state::load(&f.journal()).unwrap();
-    assert!(op.complete("pointer"));
-    assert!(op.did.is_some());
-    assert!(!op.tools.is_empty());
+    let setup = weforge::state::load(&f.journal()).unwrap();
+    assert!(setup.complete("pointer"));
+    assert!(setup.did.is_some());
+    assert!(!setup.tools.is_empty());
     assert_eq!(fs::read(root.join(".git/index")).unwrap(), index);
     assert_eq!(
         fs::read_to_string(root.join(".weforge-owner")).unwrap(),
@@ -2309,7 +2328,7 @@ fn adoption_enters_shared_pipeline_without_touching_user_owner_marker() {
         fs::read_to_string(root.join("user.txt")).unwrap(),
         "dirty work\n"
     );
-    assert!(op.rid.is_none());
+    assert!(setup.rid.is_none());
 }
 
 #[test]
@@ -2320,7 +2339,7 @@ fn adoption_checks_history_again_before_commit_selection() {
     env.cwd = root.clone();
     env.fault_hook = Some(Box::new(|b, _| {
         if b == Boundary::PointerInstalled {
-            Err(SetupError::interrupted())
+            Err(Error::interrupted())
         } else {
             Ok(())
         }
@@ -2329,7 +2348,7 @@ fn adoption_checks_history_again_before_commit_selection() {
         run(adoption_request(), &mut env).unwrap_err().code,
         "interrupted"
     );
-    let mut op = weforge::state::load(&f.journal()).unwrap();
+    let mut setup = weforge::state::load(&f.journal()).unwrap();
     assert!(
         f.git(&root, &["checkout", "--orphan", "replacement"])
             .status
@@ -2343,13 +2362,13 @@ fn adoption_checks_history_again_before_commit_selection() {
     assert!(f.git(&root, &["branch", "-M", "topic"]).status.success());
     let before = snapshot(f.temp.path());
     assert_eq!(
-        weforge::git::ensure_commit(&mut op, &mut env)
+        weforge::git::ensure_commit(&mut setup, &mut env)
             .unwrap_err()
             .code,
         "state_conflict"
     );
     assert!(snapshot(f.temp.path()) == before);
-    assert!(op.initial_commit.is_none());
+    assert!(setup.initial_commit.is_none());
 }
 
 #[test]
@@ -2360,7 +2379,7 @@ fn adoption_pre_pointer_resume_rejects_intervening_native_setup() {
     env.cwd = root.clone();
     env.fault_hook = Some(Box::new(|b, _| {
         if b == Boundary::AdoptionIntentSaved {
-            Err(SetupError::interrupted())
+            Err(Error::interrupted())
         } else {
             Ok(())
         }
@@ -2399,7 +2418,7 @@ fn adoption_rejects_malformed_recorded_paths_without_effects() {
         env.cwd = root.clone();
         env.fault_hook = Some(Box::new(|b, _| {
             if b == Boundary::AdoptionIntentSaved {
-                Err(SetupError::interrupted())
+                Err(Error::interrupted())
             } else {
                 Ok(())
             }
@@ -2434,7 +2453,7 @@ fn adoption_named_branch_is_unambiguous_when_a_tag_has_the_same_name() {
     env.cwd = root;
     env.fault_hook = Some(Box::new(|b, _| {
         if b == Boundary::PointerInstalled {
-            Err(SetupError::interrupted())
+            Err(Error::interrupted())
         } else {
             Ok(())
         }
@@ -2452,7 +2471,7 @@ fn adoption_validation_preserves_git_tool_failures() {
     env.cwd = root.clone();
     env.fault_hook = Some(Box::new(|boundary, _| {
         if boundary == Boundary::PointerInstalled {
-            Err(SetupError::interrupted())
+            Err(Error::interrupted())
         } else {
             Ok(())
         }

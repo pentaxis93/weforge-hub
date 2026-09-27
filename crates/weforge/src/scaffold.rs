@@ -1,8 +1,8 @@
 //! Embedded collaboration content and exclusive, per-path publication.
 use crate::{
-    report::SetupError,
+    report::Error,
     setup::{Boundary, Environment},
-    state::{self, AppendEvidence, Operation, ScaffoldAction, ScaffoldPath, Transition},
+    state::{self, AppendEvidence, ScaffoldAction, ScaffoldPath, Setup, Transition},
 };
 use sha2::{Digest, Sha256};
 use std::{
@@ -64,7 +64,7 @@ fn templates(name: &str) -> Vec<(&'static str, String, &'static str)> {
         ),
     ]
 }
-fn collision(path: &str) -> SetupError {
+fn collision(path: &str) -> Error {
     state::conflict(&format!(
         "Generated path {path} is occupied, changed, ignored, or has an unsafe ancestor. Preserve it and move the conflicting content aside, or commit the intended setup paths manually before resuming."
     ))
@@ -83,8 +83,8 @@ struct ObservedFile {
     inode: u64,
 }
 impl Parent {
-    fn open(op: &Operation, path: &str, create: bool) -> Result<Option<Self>, SetupError> {
-        let root = CString::new(op.path.as_os_str().as_bytes()).map_err(|_| collision(path))?;
+    fn open(setup: &Setup, path: &str, create: bool) -> Result<Option<Self>, Error> {
+        let root = CString::new(setup.path.as_os_str().as_bytes()).map_err(|_| collision(path))?;
         let fd = unsafe {
             libc::open(
                 root.as_ptr(),
@@ -96,7 +96,7 @@ impl Parent {
         }
         let mut dir = unsafe { File::from_raw_fd(fd) };
         let meta = dir.metadata().map_err(state::io_error)?;
-        if op
+        if setup
             .directory
             .as_ref()
             .is_none_or(|id| id.device != meta.dev() || id.inode != meta.ino())
@@ -134,7 +134,7 @@ impl Parent {
         }
         Err(collision(path))
     }
-    fn read(&self, path: &str, mode: &str) -> Result<Option<Vec<u8>>, SetupError> {
+    fn read(&self, path: &str, mode: &str) -> Result<Option<Vec<u8>>, Error> {
         let mut stat = std::mem::MaybeUninit::<libc::stat>::uninit();
         if unsafe {
             libc::fstatat(
@@ -204,7 +204,7 @@ impl Parent {
         }
         Ok(Some(bytes))
     }
-    fn create(&self, path: &str, record: &ScaffoldPath) -> Result<(), SetupError> {
+    fn create(&self, path: &str, record: &ScaffoldPath) -> Result<(), Error> {
         if record.mode == "120000" {
             let target = CString::new(record.content.as_str()).map_err(|_| collision(path))?;
             if unsafe { libc::symlinkat(target.as_ptr(), self.dir.as_raw_fd(), self.leaf.as_ptr()) }
@@ -235,7 +235,7 @@ impl Parent {
         }
         self.dir.sync_all().map_err(state::io_error)
     }
-    fn regular(&self, path: &str) -> Result<Option<ObservedFile>, SetupError> {
+    fn regular(&self, path: &str) -> Result<Option<ObservedFile>, Error> {
         let mut stat = std::mem::MaybeUninit::<libc::stat>::uninit();
         if unsafe {
             libc::fstatat(
@@ -297,7 +297,7 @@ impl Parent {
             inode: meta.ino(),
         }))
     }
-    fn append(&self, path: &str, mode: &str, evidence: &AppendEvidence) -> Result<(), SetupError> {
+    fn append(&self, path: &str, mode: &str, evidence: &AppendEvidence) -> Result<(), Error> {
         let fd = unsafe {
             libc::openat(
                 self.dir.as_raw_fd(),
@@ -363,7 +363,7 @@ impl Parent {
         }
         Ok(())
     }
-    fn same_entry(&self, file: &File) -> Result<bool, SetupError> {
+    fn same_entry(&self, file: &File) -> Result<bool, Error> {
         let mut stat = std::mem::MaybeUninit::<libc::stat>::uninit();
         if unsafe {
             libc::fstatat(
@@ -382,7 +382,7 @@ impl Parent {
     }
 }
 
-fn read_bounded_descriptor(file: &mut File, path: &str) -> Result<Vec<u8>, SetupError> {
+fn read_bounded_descriptor(file: &mut File, path: &str) -> Result<Vec<u8>, Error> {
     file.seek(SeekFrom::Start(0)).map_err(state::io_error)?;
     let mut bytes = Vec::new();
     file.take(MAX_DOCUMENT_BYTES + 1)
@@ -398,9 +398,9 @@ fn read_bounded_descriptor(file: &mut File, path: &str) -> Result<Vec<u8>, Setup
 }
 // Only link to the selected shared skill. A skipped custom target is not part
 // of our commit, even if its pathname currently looks like an ordinary file.
-fn link_target_ready(op: &Operation) -> bool {
+fn link_target_ready(setup: &Setup) -> bool {
     let path = ".agents/skills/weforge-radicle/SKILL.md";
-    let Some(record) = op.scaffold.get(path) else {
+    let Some(record) = setup.scaffold.get(path) else {
         return false;
     };
     if record.skipped || record.transition != Transition::Complete {
@@ -411,23 +411,24 @@ fn link_target_ready(op: &Operation) -> bool {
     } else {
         record.content.as_bytes()
     };
-    matches!(Parent::open(op, path, false).and_then(|parent| parent.map(|p| p.read(path, "100644")).unwrap_or(Ok(None))), Ok(Some(bytes)) if bytes == expected)
+    matches!(Parent::open(setup, path, false).and_then(|parent| parent.map(|p| p.read(path, "100644")).unwrap_or(Ok(None))), Ok(Some(bytes)) if bytes == expected)
 }
-pub fn matches(op: &Operation, path: &str, record: &ScaffoldPath) -> Result<bool, SetupError> {
-    if record.mode == "120000" && !link_target_ready(op) {
+pub fn matches(setup: &Setup, path: &str, record: &ScaffoldPath) -> Result<bool, Error> {
+    if record.mode == "120000" && !link_target_ready(setup) {
         return Ok(false);
     }
-    Ok(match Parent::open(op, path, false)? {
+    Ok(match Parent::open(setup, path, false)? {
         Some(parent) => parent.read(path, &record.mode)?.is_some_and(|bytes| {
             digest(&bytes) == record.digest && bytes == record.content.as_bytes()
         }),
         None => false,
     })
 }
-fn ignored(op: &Operation, env: &Environment, path: &str) -> Result<bool, SetupError> {
-    let out = env
-        .processes
-        .git(&op.path, &["check-ignore", "--no-index", "-q", "--", path])?;
+fn ignored(setup: &Setup, env: &Environment, path: &str) -> Result<bool, Error> {
+    let out = env.processes.git(
+        &setup.path,
+        &["check-ignore", "--no-index", "-q", "--", path],
+    )?;
     match out.status.code() {
         Some(0) => Ok(true),
         Some(1) => Ok(false),
@@ -436,33 +437,30 @@ fn ignored(op: &Operation, env: &Environment, path: &str) -> Result<bool, SetupE
         ))),
     }
 }
-pub fn check_ignored(op: &Operation, env: &Environment, path: &str) -> Result<(), SetupError> {
-    if ignored(op, env, path)? {
+pub fn check_ignored(setup: &Setup, env: &Environment, path: &str) -> Result<(), Error> {
+    if ignored(setup, env, path)? {
         Err(collision(path))
     } else {
         Ok(())
     }
 }
-fn check_unowned(op: &Operation, env: &Environment, path: &str) -> Result<(), SetupError> {
-    if op.origin == state::Origin::Adopted && crate::git::scaffold_path_owned(op, env, path)? {
+fn check_unowned(setup: &Setup, env: &Environment, path: &str) -> Result<(), Error> {
+    if setup.origin == state::Origin::Adopted && crate::git::scaffold_path_owned(setup, env, path)?
+    {
         return Err(collision(path));
     }
-    check_ignored(op, env, path)
+    check_ignored(setup, env, path)
 }
-fn reconcile_owned_write(
-    op: &mut Operation,
-    env: &Environment,
-    path: &str,
-) -> Result<(), SetupError> {
-    let record = &op.scaffold[path];
-    if op.origin == state::Origin::Adopted
+fn reconcile_owned_write(setup: &mut Setup, env: &Environment, path: &str) -> Result<(), Error> {
+    let record = &setup.scaffold[path];
+    if setup.origin == state::Origin::Adopted
         && record.manual_resolution.is_none()
-        && crate::git::scaffold_path_owned(op, env, path)?
+        && crate::git::scaffold_path_owned(setup, env, path)?
     {
         let resolution =
-            crate::git::scaffold_resolution(op, env, path, record, record.content.as_bytes())?
+            crate::git::scaffold_resolution(setup, env, path, record, record.content.as_bytes())?
                 .ok_or_else(|| collision(path))?;
-        op.scaffold.get_mut(path).unwrap().manual_resolution = Some(resolution);
+        setup.scaffold.get_mut(path).unwrap().manual_resolution = Some(resolution);
     }
     Ok(())
 }
@@ -486,12 +484,12 @@ struct IndexEntry {
 }
 
 fn git_stdout(
-    op: &Operation,
+    setup: &Setup,
     env: &Environment,
     args: &[&str],
     path: &str,
-) -> Result<String, SetupError> {
-    let output = env.processes.git(&op.path, args)?;
+) -> Result<String, Error> {
+    let output = env.processes.git(&setup.path, args)?;
     if output.status.success() {
         Ok(output.stdout)
     } else {
@@ -501,7 +499,7 @@ fn git_stdout(
     }
 }
 
-fn parse_entry(output: &str, path: &str, tree: bool) -> Result<Option<GitEntry>, SetupError> {
+fn parse_entry(output: &str, path: &str, tree: bool) -> Result<Option<GitEntry>, Error> {
     if output.is_empty() {
         return Ok(None);
     }
@@ -534,29 +532,25 @@ fn parse_entry(output: &str, path: &str, tree: bool) -> Result<Option<GitEntry>,
 }
 
 fn head_entry(
-    op: &Operation,
+    setup: &Setup,
     env: &Environment,
     head: &str,
     path: &str,
-) -> Result<Option<GitEntry>, SetupError> {
+) -> Result<Option<GitEntry>, Error> {
     parse_entry(
-        &git_stdout(op, env, &["ls-tree", "-z", head, "--", path], path)?,
+        &git_stdout(setup, env, &["ls-tree", "-z", head, "--", path], path)?,
         path,
         true,
     )
 }
 
-fn index_entry(
-    op: &Operation,
-    env: &Environment,
-    path: &str,
-) -> Result<Option<IndexEntry>, SetupError> {
-    let staged = git_stdout(op, env, &["ls-files", "--stage", "-z", "--", path], path)?;
+fn index_entry(setup: &Setup, env: &Environment, path: &str) -> Result<Option<IndexEntry>, Error> {
+    let staged = git_stdout(setup, env, &["ls-files", "--stage", "-z", "--", path], path)?;
     let Some(entry) = parse_entry(&staged, path, false)? else {
         return Ok(None);
     };
-    let tagged = git_stdout(op, env, &["ls-files", "-v", "-z", "--", path], path)?;
-    let debug = git_stdout(op, env, &["ls-files", "--debug", "--", path], path)?;
+    let tagged = git_stdout(setup, env, &["ls-files", "-v", "-z", "--", path], path)?;
+    let debug = git_stdout(setup, env, &["ls-files", "--debug", "--", path], path)?;
     let raw_flags = debug
         .lines()
         .last()
@@ -581,13 +575,8 @@ fn index_entry(
     }))
 }
 
-fn blob(
-    op: &Operation,
-    env: &Environment,
-    oid: &str,
-    path: &str,
-) -> Result<Option<String>, SetupError> {
-    let size = git_stdout(op, env, &["cat-file", "-s", oid], path)?;
+fn blob(setup: &Setup, env: &Environment, oid: &str, path: &str) -> Result<Option<String>, Error> {
+    let size = git_stdout(setup, env, &["cat-file", "-s", oid], path)?;
     let size = size
         .trim_end_matches('\n')
         .parse::<u64>()
@@ -595,7 +584,7 @@ fn blob(
     if size > MAX_DOCUMENT_BYTES {
         return Ok(None);
     }
-    match env.processes.git(&op.path, &["cat-file", "blob", oid]) {
+    match env.processes.git(&setup.path, &["cat-file", "blob", oid]) {
         Ok(output) if output.status.success() => Ok(Some(output.stdout)),
         Ok(_) => Err(state::conflict(&format!(
             "Git could not inspect {path}; repair the repository state before resuming init."
@@ -610,14 +599,10 @@ fn blob(
     }
 }
 
-fn current_head(
-    op: &Operation,
-    env: &Environment,
-    path: &str,
-) -> Result<Option<String>, SetupError> {
+fn current_head(setup: &Setup, env: &Environment, path: &str) -> Result<Option<String>, Error> {
     let output = env
         .processes
-        .git(&op.path, &["rev-parse", "--verify", "HEAD"])?;
+        .git(&setup.path, &["rev-parse", "--verify", "HEAD"])?;
     match output.status.code() {
         Some(0) => Ok(Some(output.stdout.trim_end_matches('\n').into())),
         Some(128) => Ok(None),
@@ -750,14 +735,14 @@ fn record(
     }
 }
 
-fn append_conflict(path: &str, difference: &str) -> SetupError {
+fn append_conflict(path: &str, difference: &str) -> Error {
     state::conflict(&format!(
         "Cannot safely append guidance to {path}: {difference}. Review the preserved file and its HEAD/index state, add or repair the required section exactly once, manually commit the intended resolution, then rerun weforge init from the repository."
     ))
 }
 
 fn skip_record(
-    op: &mut Operation,
+    setup: &mut Setup,
     path: &str,
     content: String,
     mode: &str,
@@ -766,8 +751,8 @@ fn skip_record(
     let warning = format!(
         "Skipped {path}: {reason}; collaboration guidance may be unavailable. Review the preserved path and add the required guidance manually."
     );
-    if !op.warnings.contains(&warning) {
-        op.warnings.push(warning);
+    if !setup.warnings.contains(&warning) {
+        setup.warnings.push(warning);
     }
     record(
         ScaffoldAction::Skip,
@@ -780,53 +765,53 @@ fn skip_record(
 }
 
 fn exact_shared_path(
-    op: &Operation,
+    setup: &Setup,
     env: &Environment,
     path: &str,
     content: &str,
     mode: &str,
-) -> Result<bool, SetupError> {
-    let Some(head) = current_head(op, env, path)? else {
+) -> Result<bool, Error> {
+    let Some(head) = current_head(setup, env, path)? else {
         return Ok(false);
     };
-    let Some(head_entry) = head_entry(op, env, &head, path)? else {
+    let Some(head_entry) = head_entry(setup, env, &head, path)? else {
         return Ok(false);
     };
-    let Some(index) = index_entry(op, env, path)? else {
+    let Some(index) = index_entry(setup, env, path)? else {
         return Ok(false);
     };
-    let observed = match Parent::open(op, path, false)? {
+    let observed = match Parent::open(setup, path, false)? {
         Some(parent) => parent.read(path, mode)?,
         None => None,
     };
     Ok(head_entry.mode == mode
         && index.entry.mode == mode
         && index.flags == "ordinary"
-        && blob(op, env, &head_entry.oid, path)?.as_deref() == Some(content)
-        && blob(op, env, &index.entry.oid, path)?.as_deref() == Some(content)
+        && blob(setup, env, &head_entry.oid, path)?.as_deref() == Some(content)
+        && blob(setup, env, &index.entry.oid, path)?.as_deref() == Some(content)
         && observed.as_deref() == Some(content.as_bytes()))
 }
 
 fn plan_guidance(
-    op: &mut Operation,
+    setup: &mut Setup,
     env: &Environment,
     path: &str,
     content: String,
-) -> Result<ScaffoldPath, SetupError> {
-    if ignored(op, env, path)? {
+) -> Result<ScaffoldPath, Error> {
+    if ignored(setup, env, path)? {
         return Ok(skip_record(
-            op,
+            setup,
             path,
             content,
             "100644",
             "the path is ignored by Git",
         ));
     }
-    let parent = match Parent::open(op, path, false) {
+    let parent = match Parent::open(setup, path, false) {
         Ok(parent) => parent,
         Err(_) => {
             return Ok(skip_record(
-                op,
+                setup,
                 path,
                 content,
                 "100644",
@@ -842,7 +827,7 @@ fn plan_guidance(
         Ok(observed) => observed.flatten(),
         Err(_) => {
             return Ok(skip_record(
-                op,
+                setup,
                 path,
                 content,
                 "100644",
@@ -851,9 +836,9 @@ fn plan_guidance(
         }
     };
     let Some(working) = working else {
-        if crate::git::scaffold_path_owned(op, env, path)? {
+        if crate::git::scaffold_path_owned(setup, env, path)? {
             return Ok(skip_record(
-                op,
+                setup,
                 path,
                 content,
                 "100644",
@@ -873,7 +858,7 @@ fn plan_guidance(
         Ok(text) => text,
         Err(_) => {
             return Ok(skip_record(
-                op,
+                setup,
                 path,
                 content,
                 &working.mode,
@@ -881,35 +866,40 @@ fn plan_guidance(
             ));
         }
     };
-    if op.policy.no_commit {
-        let unmerged = git_stdout(op, env, &["ls-files", "--unmerged", "-z", "--", path], path)?;
+    if setup.choices.no_commit {
+        let unmerged = git_stdout(
+            setup,
+            env,
+            &["ls-files", "--unmerged", "-z", "--", path],
+            path,
+        )?;
         if !unmerged.is_empty() {
             return Ok(skip_record(
-                op,
+                setup,
                 path,
                 content,
                 &working.mode,
                 "the index has unresolved stages for this document",
             ));
         }
-        if index_entry(op, env, path)?.is_some_and(|entry| entry.flags != "ordinary") {
+        if index_entry(setup, env, path)?.is_some_and(|entry| entry.flags != "ordinary") {
             return Ok(skip_record(
-                op,
+                setup,
                 path,
                 content,
                 &working.mode,
                 "the target has exceptional index flags",
             ));
         }
-        return append_or_satisfied(op, path, content, &working, working_text, None);
+        return append_or_satisfied(setup, path, content, &working, working_text, None);
     }
-    let head = current_head(op, env, path)?;
+    let head = current_head(setup, env, path)?;
     let head_view = head
         .as_deref()
-        .map(|head| head_entry(op, env, head, path))
+        .map(|head| head_entry(setup, env, head, path))
         .transpose()?
         .flatten();
-    let index = index_entry(op, env, path)?;
+    let index = index_entry(setup, env, path)?;
     match (&head_view, &index) {
         (None, None) => {
             return Err(append_conflict(
@@ -925,7 +915,7 @@ fn plan_guidance(
         }
         (Some(_), None) => {
             return Ok(skip_record(
-                op,
+                setup,
                 path,
                 content,
                 &working.mode,
@@ -942,25 +932,25 @@ fn plan_guidance(
         || head_view.mode != working.mode
     {
         return Ok(skip_record(
-            op,
+            setup,
             path,
             content,
             &working.mode,
             "HEAD, index and working modes or index flags are not ordinary and equal",
         ));
     }
-    let Some(head_text) = blob(op, env, &head_view.oid, path)? else {
+    let Some(head_text) = blob(setup, env, &head_view.oid, path)? else {
         return Ok(skip_record(
-            op,
+            setup,
             path,
             content,
             &working.mode,
             "the HEAD document is non-UTF-8 or exceeds the safe size bound",
         ));
     };
-    let Some(index_text) = blob(op, env, &index.entry.oid, path)? else {
+    let Some(index_text) = blob(setup, env, &index.entry.oid, path)? else {
         return Ok(skip_record(
-            op,
+            setup,
             path,
             content,
             &working.mode,
@@ -1018,7 +1008,7 @@ fn plan_guidance(
         append_suffix(path).ok_or_else(|| append_conflict(path, "the path has no append asset"))?;
     if !appended_size_fits(&head_text, &suffix) {
         return Ok(skip_record(
-            op,
+            setup,
             path,
             content,
             &working.mode,
@@ -1027,7 +1017,7 @@ fn plan_guidance(
     }
     if !appended_size_fits(&index_text, &suffix) {
         return Ok(skip_record(
-            op,
+            setup,
             path,
             content,
             &working.mode,
@@ -1035,7 +1025,7 @@ fn plan_guidance(
         ));
     }
     append_or_satisfied(
-        op,
+        setup,
         path,
         content,
         &working,
@@ -1045,13 +1035,13 @@ fn plan_guidance(
 }
 
 fn append_or_satisfied(
-    op: &mut Operation,
+    setup: &mut Setup,
     path: &str,
     template: String,
     working: &ObservedFile,
     working_text: String,
     baseline: Option<(String, GitEntry, IndexEntry)>,
-) -> Result<ScaffoldPath, SetupError> {
+) -> Result<ScaffoldPath, Error> {
     match recognize(path, &working_text) {
         Recognition::Present => Ok(record(
             ScaffoldAction::Satisfied,
@@ -1067,7 +1057,7 @@ fn append_or_satisfied(
                 .ok_or_else(|| append_conflict(path, "the path has no append asset"))?;
             let Some(total) = working_text.len().checked_add(suffix.len()) else {
                 return Ok(skip_record(
-                    op,
+                    setup,
                     path,
                     template,
                     &working.mode,
@@ -1076,7 +1066,7 @@ fn append_or_satisfied(
             };
             if total as u64 > MAX_DOCUMENT_BYTES {
                 return Ok(skip_record(
-                    op,
+                    setup,
                     path,
                     template,
                     &working.mode,
@@ -1124,23 +1114,23 @@ fn append_or_satisfied(
 }
 
 fn plan_path(
-    op: &mut Operation,
+    setup: &mut Setup,
     env: &Environment,
     path: &str,
     content: String,
     mode: &str,
-) -> Result<ScaffoldPath, SetupError> {
+) -> Result<ScaffoldPath, Error> {
     if matches!(path, "CONTRIBUTING.md" | "AGENTS.md" | "CLAUDE.md") {
-        return plan_guidance(op, env, path, content);
+        return plan_guidance(setup, env, path, content);
     }
-    let occupied = match Parent::open(op, path, false) {
+    let occupied = match Parent::open(setup, path, false) {
         Ok(Some(parent)) => !matches!(parent.read(path, mode), Ok(None)),
         Ok(None) => false,
         Err(_) => true,
     };
-    if path == "README.md" && (occupied || crate::git::scaffold_path_owned(op, env, path)?) {
+    if path == "README.md" && (occupied || crate::git::scaffold_path_owned(setup, env, path)?) {
         return Ok(skip_record(
-            op,
+            setup,
             path,
             content,
             mode,
@@ -1148,7 +1138,7 @@ fn plan_path(
         ));
     }
     if occupied {
-        if exact_shared_path(op, env, path, &content, mode)? {
+        if exact_shared_path(setup, env, path, &content, mode)? {
             return Ok(record(
                 ScaffoldAction::Satisfied,
                 String::new(),
@@ -1159,34 +1149,34 @@ fn plan_path(
             ));
         }
         return Ok(skip_record(
-            op,
+            setup,
             path,
             content,
             mode,
             "occupied shared guidance differs or is not safely committed",
         ));
     }
-    if crate::git::scaffold_path_owned(op, env, path)? {
+    if crate::git::scaffold_path_owned(setup, env, path)? {
         return Ok(skip_record(
-            op,
+            setup,
             path,
             content,
             mode,
             "the missing path collides with a HEAD or index entry, including a deletion",
         ));
     }
-    if ignored(op, env, path)? {
+    if ignored(setup, env, path)? {
         return Ok(skip_record(
-            op,
+            setup,
             path,
             content,
             mode,
             "the missing path is ignored by Git",
         ));
     }
-    if mode == "120000" && !link_target_selected(op) {
+    if mode == "120000" && !link_target_selected(setup) {
         return Ok(skip_record(
-            op,
+            setup,
             path,
             content,
             mode,
@@ -1203,8 +1193,9 @@ fn plan_path(
     ))
 }
 
-fn link_target_selected(op: &Operation) -> bool {
-    op.scaffold
+fn link_target_selected(setup: &Setup) -> bool {
+    setup
+        .scaffold
         .get(".agents/skills/weforge-radicle/SKILL.md")
         .is_some_and(|record| {
             !record.skipped
@@ -1216,37 +1207,37 @@ fn link_target_selected(op: &Operation) -> bool {
 }
 
 pub(crate) fn revalidate_append_baseline(
-    op: &Operation,
+    setup: &Setup,
     env: &Environment,
     path: &str,
     evidence: &AppendEvidence,
-) -> Result<(), SetupError> {
-    if op.policy.no_commit {
+) -> Result<(), Error> {
+    if setup.choices.no_commit {
         return Ok(());
     }
-    let current = current_head(op, env, path)?;
+    let current = current_head(setup, env, path)?;
     if current != evidence.head_commit {
         return Err(append_conflict(path, "HEAD changed after append selection"));
     }
     let head = current
         .as_deref()
         .ok_or_else(|| append_conflict(path, "HEAD disappeared"))?;
-    let head_entry = head_entry(op, env, head, path)?;
+    let head_entry = head_entry(setup, env, head, path)?;
     if head_entry.as_ref().map(|entry| (&entry.oid, &entry.mode))
         != evidence.head_blob.as_ref().zip(evidence.head_mode.as_ref())
     {
         return Err(append_conflict(path, "HEAD changed after append selection"));
     }
-    revalidate_append_index(op, env, path, evidence)
+    revalidate_append_index(setup, env, path, evidence)
 }
 
 pub(crate) fn revalidate_append_index(
-    op: &Operation,
+    setup: &Setup,
     env: &Environment,
     path: &str,
     evidence: &AppendEvidence,
-) -> Result<(), SetupError> {
-    let index = index_entry(op, env, path)?;
+) -> Result<(), Error> {
+    let index = index_entry(setup, env, path)?;
     if index
         .as_ref()
         .map(|entry| (&entry.entry.oid, &entry.entry.mode, entry.flags.as_str()))
@@ -1265,15 +1256,15 @@ pub(crate) fn revalidate_append_index(
 }
 
 pub(crate) fn verify_append_worktree(
-    op: &Operation,
+    setup: &Setup,
     path: &str,
     record: &ScaffoldPath,
-) -> Result<(), SetupError> {
+) -> Result<(), Error> {
     let evidence = record
         .append
         .as_ref()
         .ok_or_else(|| append_conflict(path, "recorded append evidence is incomplete"))?;
-    let parent = Parent::open(op, path, false).map_err(|_| {
+    let parent = Parent::open(setup, path, false).map_err(|_| {
         append_conflict(
             path,
             "working file identity or incomplete write could not be verified",
@@ -1321,13 +1312,13 @@ pub(crate) fn verify_append_worktree(
 }
 
 fn commit_descends_from(
-    op: &Operation,
+    setup: &Setup,
     env: &Environment,
     ancestor: &str,
     descendant: &str,
-) -> Result<bool, SetupError> {
+) -> Result<bool, Error> {
     let output = env.processes.git(
-        &op.path,
+        &setup.path,
         &["merge-base", "--is-ancestor", ancestor, descendant],
     )?;
     match output.status.code() {
@@ -1367,35 +1358,35 @@ pub(crate) fn create_has_required_content(path: &str, bytes: &[u8]) -> bool {
 }
 
 pub(crate) fn commit_has_resolved_append(
-    op: &Operation,
+    setup: &Setup,
     env: &Environment,
     commit: &str,
     path: &str,
     mode: &str,
-) -> Result<bool, SetupError> {
-    let Some(entry) = head_entry(op, env, commit, path)? else {
+) -> Result<bool, Error> {
+    let Some(entry) = head_entry(setup, env, commit, path)? else {
         return Ok(false);
     };
     if entry.mode != mode {
         return Ok(false);
     }
-    let Some(content) = blob(op, env, &entry.oid, path)? else {
+    let Some(content) = blob(setup, env, &entry.oid, path)? else {
         return Ok(false);
     };
     Ok(guidance_count(path, &content) == 1)
 }
 
 fn verify_recorded_append_resolution(
-    op: &Operation,
+    setup: &Setup,
     env: &Environment,
     path: &str,
     mode: &str,
     resolution: &str,
-) -> Result<(), SetupError> {
-    let current = current_head(op, env, path)?
+) -> Result<(), Error> {
+    let current = current_head(setup, env, path)?
         .ok_or_else(|| append_conflict(path, "the recorded resolution history disappeared"))?;
-    if !commit_descends_from(op, env, resolution, &current)?
-        || !commit_has_resolved_append(op, env, resolution, path, mode)?
+    if !commit_descends_from(setup, env, resolution, &current)?
+        || !commit_has_resolved_append(setup, env, resolution, path, mode)?
     {
         return Err(append_conflict(
             path,
@@ -1406,22 +1397,26 @@ fn verify_recorded_append_resolution(
 }
 
 fn find_manual_append_resolution(
-    op: &Operation,
+    setup: &Setup,
     env: &Environment,
     path: &str,
     mode: &str,
     evidence: &AppendEvidence,
-) -> Result<Option<String>, SetupError> {
-    let Some(current) = current_head(op, env, path)? else {
+) -> Result<Option<String>, Error> {
+    let Some(current) = current_head(setup, env, path)? else {
         return Ok(None);
     };
-    let Some(starting) = evidence.head_commit.as_ref().or(op.starting_head.as_ref()) else {
+    let Some(starting) = evidence
+        .head_commit
+        .as_ref()
+        .or(setup.starting_head.as_ref())
+    else {
         return Ok(None);
     };
-    if &current == starting || !commit_descends_from(op, env, starting, &current)? {
+    if &current == starting || !commit_descends_from(setup, env, starting, &current)? {
         return Ok(None);
     }
-    if commit_has_resolved_append(op, env, &current, path, mode)? {
+    if commit_has_resolved_append(setup, env, &current, path, mode)? {
         Ok(Some(current))
     } else {
         Ok(None)
@@ -1431,31 +1426,32 @@ fn find_manual_append_resolution(
 // Task 2 validates the candidate/ref/index transaction and action-aware worktree
 // readback. Once that evidence exists, scaffold recovery must not reapply the
 // obsolete pre-commit HEAD/index baseline.
-fn setup_candidate_controls_append_recovery(op: &Operation, record: &ScaffoldPath) -> bool {
-    record.transition == Transition::Complete && op.commit_transaction.is_some()
+fn setup_candidate_controls_append_recovery(setup: &Setup, record: &ScaffoldPath) -> bool {
+    record.transition == Transition::Complete && setup.commit_transaction.is_some()
 }
 
-fn ensure_append(op: &mut Operation, env: &mut Environment, path: &str) -> Result<(), SetupError> {
-    let record = op.scaffold[path].clone();
+fn ensure_append(setup: &mut Setup, env: &mut Environment, path: &str) -> Result<(), Error> {
+    let record = setup.scaffold[path].clone();
     let evidence = record
         .append
         .as_ref()
         .ok_or_else(|| append_conflict(path, "recorded append evidence is missing"))?;
     if let Some(resolution) = &record.manual_resolution {
-        return verify_recorded_append_resolution(op, env, path, &record.mode, resolution);
+        return verify_recorded_append_resolution(setup, env, path, &record.mode, resolution);
     }
-    if setup_candidate_controls_append_recovery(op, &record) {
+    if setup_candidate_controls_append_recovery(setup, &record) {
         return Ok(());
     }
-    if let Some(resolution) = find_manual_append_resolution(op, env, path, &record.mode, evidence)?
+    if let Some(resolution) =
+        find_manual_append_resolution(setup, env, path, &record.mode, evidence)?
     {
-        let record = op.scaffold.get_mut(path).unwrap();
+        let record = setup.scaffold.get_mut(path).unwrap();
         record.manual_resolution = Some(resolution);
         record.transition = Transition::Complete;
-        op.save()?;
+        setup.save()?;
         return Ok(());
     }
-    let observed = Parent::open(op, path, false)
+    let observed = Parent::open(setup, path, false)
         .map_err(|_| append_conflict(path, "working file ancestor or project identity changed"))?
         .ok_or_else(|| append_conflict(path, "working file disappeared"))?
         .regular(path)?
@@ -1474,9 +1470,9 @@ fn ensure_append(op: &mut Operation, env: &mut Environment, path: &str) -> Resul
     }
     if record.transition == Transition::Uncertain {
         if identity_matches && observed.bytes == evidence.working_after.as_bytes() {
-            revalidate_append_baseline(op, env, path, evidence)?;
-            op.scaffold.get_mut(path).unwrap().transition = Transition::Complete;
-            op.save()?;
+            revalidate_append_baseline(setup, env, path, evidence)?;
+            setup.scaffold.get_mut(path).unwrap().transition = Transition::Complete;
+            setup.save()?;
             return Ok(());
         }
         return Err(append_conflict(
@@ -1484,24 +1480,24 @@ fn ensure_append(op: &mut Operation, env: &mut Environment, path: &str) -> Resul
             "the write is uncertain and the exact recorded result is not present",
         ));
     }
-    revalidate_append_baseline(op, env, path, evidence)?;
+    revalidate_append_baseline(setup, env, path, evidence)?;
     if !identity_matches || observed.bytes != evidence.working_before.as_bytes() {
         return Err(append_conflict(
             path,
             "working content, identity, or mode changed",
         ));
     }
-    env.checkpoint(Boundary::ScaffoldIntent, op)?;
-    revalidate_append_baseline(op, env, path, evidence)?;
-    op.scaffold.get_mut(path).unwrap().transition = Transition::Uncertain;
-    op.save()?;
-    env.checkpoint(Boundary::BeforeScaffoldAppend, op)?;
-    Parent::open(op, path, false)
+    env.checkpoint(Boundary::ScaffoldIntent, setup)?;
+    revalidate_append_baseline(setup, env, path, evidence)?;
+    setup.scaffold.get_mut(path).unwrap().transition = Transition::Uncertain;
+    setup.save()?;
+    env.checkpoint(Boundary::BeforeScaffoldAppend, setup)?;
+    Parent::open(setup, path, false)
         .map_err(|_| append_conflict(path, "working file ancestor or project identity changed"))?
         .ok_or_else(|| append_conflict(path, "working file disappeared"))?
         .append(path, &record.mode, evidence)?;
-    env.checkpoint(Boundary::ScaffoldWritten, op)?;
-    let observed = Parent::open(op, path, false)
+    env.checkpoint(Boundary::ScaffoldWritten, setup)?;
+    let observed = Parent::open(setup, path, false)
         .map_err(|_| append_conflict(path, "working file ancestor or project identity changed"))?
         .ok_or_else(|| append_conflict(path, "working file disappeared"))?
         .regular(path)?
@@ -1516,21 +1512,17 @@ fn ensure_append(op: &mut Operation, env: &mut Environment, path: &str) -> Resul
             "append result changed before completion",
         ));
     }
-    op.scaffold.get_mut(path).unwrap().transition = Transition::Complete;
-    op.save()
+    setup.scaffold.get_mut(path).unwrap().transition = Transition::Complete;
+    setup.save()
 }
 
-fn ensure_create_action(
-    op: &mut Operation,
-    env: &mut Environment,
-    path: &str,
-) -> Result<(), SetupError> {
-    let record = op.scaffold[path].clone();
+fn ensure_create_action(setup: &mut Setup, env: &mut Environment, path: &str) -> Result<(), Error> {
+    let record = setup.scaffold[path].clone();
     if record.transition == Transition::Complete {
         return Ok(());
     }
-    if !matches(op, path, &record)? {
-        let observed = Parent::open(op, path, false)?
+    if !matches(setup, path, &record)? {
+        let observed = Parent::open(setup, path, false)?
             .map(|parent| parent.read(path, &record.mode))
             .transpose()?
             .flatten();
@@ -1541,35 +1533,35 @@ fn ensure_create_action(
                         "Generated path {path} is absent after an uncertain write and may have been deleted by you. Restore the intended file or link and commit any resolved edits manually, then resume init; WeForge will not recreate it automatically."
                     )));
                 }
-                env.checkpoint(Boundary::ScaffoldIntent, op)?;
-                check_unowned(op, env, path)?;
-                if record.mode == "120000" && !link_target_ready(op) {
+                env.checkpoint(Boundary::ScaffoldIntent, setup)?;
+                check_unowned(setup, env, path)?;
+                if record.mode == "120000" && !link_target_ready(setup) {
                     return Err(collision(path));
                 }
-                op.scaffold.get_mut(path).unwrap().transition = Transition::Uncertain;
-                op.save()?;
-                Parent::open(op, path, true)?
+                setup.scaffold.get_mut(path).unwrap().transition = Transition::Uncertain;
+                setup.save()?;
+                Parent::open(setup, path, true)?
                     .ok_or_else(|| collision(path))?
-                    .create(path, &op.scaffold[path])?;
-                env.checkpoint(Boundary::ScaffoldWritten, op)?;
-                if !matches(op, path, &op.scaffold[path])? {
+                    .create(path, &setup.scaffold[path])?;
+                env.checkpoint(Boundary::ScaffoldWritten, setup)?;
+                if !matches(setup, path, &setup.scaffold[path])? {
                     return Err(collision(path));
                 }
             }
             Some(bytes) => {
-                let commit = crate::git::scaffold_resolution(op, env, path, &record, &bytes)?
+                let commit = crate::git::scaffold_resolution(setup, env, path, &record, &bytes)?
                     .ok_or_else(|| collision(path))?;
-                let record = op.scaffold.get_mut(path).unwrap();
+                let record = setup.scaffold.get_mut(path).unwrap();
                 record.manual_resolution = Some(commit);
             }
         }
     }
-    reconcile_owned_write(op, env, path)?;
-    op.scaffold.get_mut(path).unwrap().transition = Transition::Complete;
-    op.save()
+    reconcile_owned_write(setup, env, path)?;
+    setup.scaffold.get_mut(path).unwrap().transition = Transition::Complete;
+    setup.save()
 }
 
-fn shadow_warnings(op: &mut Operation) {
+fn shadow_warnings(setup: &mut Setup) {
     for path in [
         "AGENTS.override.md",
         ".agents/AGENTS.md",
@@ -1582,22 +1574,22 @@ fn shadow_warnings(op: &mut Operation) {
         ".claude/skills/CLAUDE.md",
     ] {
         if !matches!(
-            Parent::open(op, path, false)
+            Parent::open(setup, path, false)
                 .and_then(|parent| parent.map(|p| p.read(path, "100644")).unwrap_or(Ok(None))),
             Ok(None)
         ) {
             let warning = format!(
                 "{path} may shadow generated guidance; inspect agent instruction discovery manually."
             );
-            if !op.warnings.contains(&warning) {
-                op.warnings.push(warning);
+            if !setup.warnings.contains(&warning) {
+                setup.warnings.push(warning);
             }
         }
     }
 }
 
-fn ensure_actions(op: &mut Operation, env: &mut Environment) -> Result<(), SetupError> {
-    if op
+fn ensure_actions(setup: &mut Setup, env: &mut Environment) -> Result<(), Error> {
+    if setup
         .template_version
         .as_deref()
         .is_some_and(|version| version != "1")
@@ -1606,109 +1598,110 @@ fn ensure_actions(op: &mut Operation, env: &mut Environment) -> Result<(), Setup
             "Unknown scaffold version; resume with the matching build.",
         ));
     }
-    op.template_version = Some("1".into());
-    for (path, content, mode) in templates(&op.name) {
-        if !op.scaffold.contains_key(path) {
-            let selected = plan_path(op, env, path, content, mode)?;
-            op.scaffold.insert(path.into(), selected);
+    setup.template_version = Some("1".into());
+    for (path, content, mode) in templates(&setup.name) {
+        if !setup.scaffold.contains_key(path) {
+            let selected = plan_path(setup, env, path, content, mode)?;
+            setup.scaffold.insert(path.into(), selected);
         }
     }
-    op.save()?;
-    for (path, _, _) in templates(&op.name) {
-        match op.scaffold[path]
+    setup.save()?;
+    for (path, _, _) in templates(&setup.name) {
+        match setup.scaffold[path]
             .action
             .ok_or_else(|| state::conflict("Recorded scaffold action is missing."))?
         {
-            ScaffoldAction::Create => ensure_create_action(op, env, path)?,
-            ScaffoldAction::Append => ensure_append(op, env, path)?,
+            ScaffoldAction::Create => ensure_create_action(setup, env, path)?,
+            ScaffoldAction::Append => ensure_append(setup, env, path)?,
             ScaffoldAction::Satisfied | ScaffoldAction::Skip => {}
         }
     }
-    shadow_warnings(op);
-    op.transition("scaffold", Transition::Complete)?;
-    env.checkpoint(Boundary::ScaffoldComplete, op)
+    shadow_warnings(setup);
+    setup.transition("scaffold", Transition::Complete)?;
+    env.checkpoint(Boundary::ScaffoldComplete, setup)
 }
 
-pub fn ensure(op: &mut Operation, env: &mut Environment) -> Result<(), SetupError> {
-    if op.schema_version == 2 || (op.schema_version == 4 && !op.policy.no_update_existing) {
-        ensure_actions(op, env)
+pub fn ensure(setup: &mut Setup, env: &mut Environment) -> Result<(), Error> {
+    if setup.schema_version == 2 || (setup.schema_version == 6 && !setup.choices.no_update_existing)
+    {
+        ensure_actions(setup, env)
     } else {
-        ensure_legacy(op, env)
+        ensure_legacy(setup, env)
     }
 }
 
-fn ensure_legacy(op: &mut Operation, env: &mut Environment) -> Result<(), SetupError> {
-    if op.template_version.as_deref().is_some_and(|v| v != "1") {
+fn ensure_legacy(setup: &mut Setup, env: &mut Environment) -> Result<(), Error> {
+    if setup.template_version.as_deref().is_some_and(|v| v != "1") {
         return Err(state::conflict(
             "Unknown scaffold version; resume with the matching build.",
         ));
     }
-    op.template_version = Some("1".into());
-    for (path, content, mode) in templates(&op.name) {
-        if let Some(record) = op.scaffold.get(path) {
+    setup.template_version = Some("1".into());
+    for (path, content, mode) in templates(&setup.name) {
+        if let Some(record) = setup.scaffold.get(path) {
             if record.skipped || record.transition == Transition::Complete {
                 continue;
             }
-            if !matches(op, path, record)? {
-                let observed = Parent::open(op, path, false)?
+            if !matches(setup, path, record)? {
+                let observed = Parent::open(setup, path, false)?
                     .map(|p| p.read(path, &record.mode))
                     .transpose()?
                     .flatten();
                 match observed {
                     None => {
-                        if op.origin == state::Origin::Adopted
+                        if setup.origin == state::Origin::Adopted
                             && record.transition == Transition::Uncertain
                         {
                             return Err(state::conflict(&format!(
                                 "Generated path {path} is absent after an uncertain write and may have been deleted by you. Restore the intended file or link and commit any resolved edits manually, then resume init; WeForge will not recreate it automatically."
                             )));
                         }
-                        check_unowned(op, env, path)?;
-                        if record.mode == "120000" && !link_target_ready(op) {
+                        check_unowned(setup, env, path)?;
+                        if record.mode == "120000" && !link_target_ready(setup) {
                             return Err(collision(path));
                         }
-                        op.scaffold.get_mut(path).unwrap().transition = Transition::Uncertain;
-                        op.save()?;
-                        Parent::open(op, path, true)?
+                        setup.scaffold.get_mut(path).unwrap().transition = Transition::Uncertain;
+                        setup.save()?;
+                        Parent::open(setup, path, true)?
                             .ok_or_else(|| collision(path))?
-                            .create(path, &op.scaffold[path])?;
-                        if !matches(op, path, &op.scaffold[path])? {
+                            .create(path, &setup.scaffold[path])?;
+                        if !matches(setup, path, &setup.scaffold[path])? {
                             return Err(collision(path));
                         }
                     }
                     Some(bytes) => {
                         let commit =
-                            crate::git::scaffold_resolution(op, env, path, record, &bytes)?
+                            crate::git::scaffold_resolution(setup, env, path, record, &bytes)?
                                 .ok_or_else(|| collision(path))?;
-                        let record = op.scaffold.get_mut(path).unwrap();
+                        let record = setup.scaffold.get_mut(path).unwrap();
                         record.content = String::from_utf8(bytes).map_err(|_| collision(path))?;
                         record.digest = digest(record.content.as_bytes());
                         record.manual_resolution = Some(commit);
                     }
                 }
             }
-            reconcile_owned_write(op, env, path)?;
-            op.scaffold.get_mut(path).unwrap().transition = Transition::Complete;
-            op.save()?;
+            reconcile_owned_write(setup, env, path)?;
+            setup.scaffold.get_mut(path).unwrap().transition = Transition::Complete;
+            setup.save()?;
             continue;
         }
-        let unsafe_target = mode == "120000" && !link_target_ready(op);
+        let unsafe_target = mode == "120000" && !link_target_ready(setup);
         let occupied = unsafe_target
-            || match Parent::open(op, path, false) {
+            || match Parent::open(setup, path, false) {
                 Ok(Some(parent)) => !matches!(parent.read(path, mode), Ok(None)),
                 Ok(None) => false,
                 Err(_) => true,
             };
-        let skip_reason = if op.origin == state::Origin::Adopted {
+        let skip_reason = if setup.origin == state::Origin::Adopted {
             // Git failures are errors, even if the worktree also has an obstacle.
-            let owned = crate::git::scaffold_path_owned(op, env, path)?;
+            let owned = crate::git::scaffold_path_owned(setup, env, path)?;
             if unsafe_target {
                 Some("the shared skill target was not safely generated")
             } else if occupied {
                 Some("the path is occupied or has an unsafe ancestor")
             } else if owned {
                 Some("the path collides with a HEAD or index entry, including a deletion")
-            } else if ignored(op, env, path)? {
+            } else if ignored(setup, env, path)? {
                 Some("the missing path is ignored by Git")
             } else {
                 None
@@ -1717,13 +1710,13 @@ fn ensure_legacy(op: &mut Operation, env: &mut Environment) -> Result<(), SetupE
             None
         };
         let skipped = occupied || skip_reason.is_some();
-        if skipped && !op.policy.no_update_existing {
+        if skipped && !setup.choices.no_update_existing {
             return Err(collision(path));
         }
         if !skipped {
-            check_ignored(op, env, path)?;
+            check_ignored(setup, env, path)?;
         }
-        op.scaffold.insert(
+        setup.scaffold.insert(
             path.into(),
             ScaffoldPath {
                 action: None,
@@ -1737,37 +1730,37 @@ fn ensure_legacy(op: &mut Operation, env: &mut Environment) -> Result<(), SetupE
             },
         );
         if skipped {
-            op.warnings.push(if let Some(reason) = skip_reason {
+            setup.warnings.push(if let Some(reason) = skip_reason {
                 format!("Skipped {path}: {reason}; generated collaboration guidance may be unavailable. Inspect agent instruction discovery manually.")
             } else if unsafe_target {
                 format!("Skipped {path}: the shared skill target is skipped, changed, or has unsafe ancestors; no link to external or uncommitted guidance was created.")
             } else {
                 format!("Skipped occupied {path}; generated collaboration guidance may be unavailable. Inspect agent instruction discovery manually.")
             });
-            op.scaffold.get_mut(path).unwrap().transition = Transition::Complete;
-            op.save()?;
+            setup.scaffold.get_mut(path).unwrap().transition = Transition::Complete;
+            setup.save()?;
             continue;
         }
-        op.save()?;
-        env.checkpoint(Boundary::ScaffoldIntent, op)?;
-        if op.origin == state::Origin::Adopted {
-            check_unowned(op, env, path)?;
+        setup.save()?;
+        env.checkpoint(Boundary::ScaffoldIntent, setup)?;
+        if setup.origin == state::Origin::Adopted {
+            check_unowned(setup, env, path)?;
         }
-        if mode == "120000" && !link_target_ready(op) {
+        if mode == "120000" && !link_target_ready(setup) {
             return Err(collision(path));
         }
-        op.scaffold.get_mut(path).unwrap().transition = Transition::Uncertain;
-        op.save()?;
-        Parent::open(op, path, true)?
+        setup.scaffold.get_mut(path).unwrap().transition = Transition::Uncertain;
+        setup.save()?;
+        Parent::open(setup, path, true)?
             .ok_or_else(|| collision(path))?
-            .create(path, &op.scaffold[path])?;
-        env.checkpoint(Boundary::ScaffoldWritten, op)?;
-        if !matches(op, path, &op.scaffold[path])? {
+            .create(path, &setup.scaffold[path])?;
+        env.checkpoint(Boundary::ScaffoldWritten, setup)?;
+        if !matches(setup, path, &setup.scaffold[path])? {
             return Err(collision(path));
         }
-        reconcile_owned_write(op, env, path)?;
-        op.scaffold.get_mut(path).unwrap().transition = Transition::Complete;
-        op.save()?;
+        reconcile_owned_write(setup, env, path)?;
+        setup.scaffold.get_mut(path).unwrap().transition = Transition::Complete;
+        setup.save()?;
     }
     for path in [
         "AGENTS.override.md",
@@ -1782,18 +1775,18 @@ fn ensure_legacy(op: &mut Operation, env: &mut Environment) -> Result<(), SetupE
     ] {
         // Read-only traversal; a symlink is also a reason to warn, never follow it.
         if !matches!(
-            Parent::open(op, path, false)
+            Parent::open(setup, path, false)
                 .and_then(|p| p.map(|p| p.read(path, "100644")).unwrap_or(Ok(None))),
             Ok(None)
         ) {
             let warning = format!(
                 "{path} may shadow generated guidance; inspect agent instruction discovery manually."
             );
-            if !op.warnings.contains(&warning) {
-                op.warnings.push(warning);
+            if !setup.warnings.contains(&warning) {
+                setup.warnings.push(warning);
             }
         }
     }
-    op.transition("scaffold", Transition::Complete)?;
-    env.checkpoint(Boundary::ScaffoldComplete, op)
+    setup.transition("scaffold", Transition::Complete)?;
+    env.checkpoint(Boundary::ScaffoldComplete, setup)
 }

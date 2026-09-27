@@ -1,4 +1,6 @@
 #![allow(dead_code)]
+pub mod pty;
+pub mod registry;
 use std::{
     ffi::OsString,
     fs,
@@ -7,7 +9,20 @@ use std::{
     process::{Command, Output},
 };
 use tempfile::TempDir;
-use weforge::{cli::Request, setup::Environment};
+use weforge::{cli::SetupRequest, registry::config::RegistryConfig, setup::Environment};
+
+/// A closed loopback registry: no test reaches the production seed by omission.
+pub const FIXTURE_REGISTRY_URL: &str = "http://127.0.0.1:9/registry/v1";
+pub const FIXTURE_SEED_ADDRESS: &str = "127.0.0.1:8776";
+
+pub fn fixture_registry() -> RegistryConfig {
+    RegistryConfig::new(
+        FIXTURE_REGISTRY_URL,
+        registry::RECEIVER_NID,
+        FIXTURE_SEED_ADDRESS,
+    )
+    .unwrap()
+}
 pub struct Fixture {
     pub temp: TempDir,
     pub home: PathBuf,
@@ -40,6 +55,17 @@ esac"#,
             std::iter::once(bin).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
         )
         .unwrap();
+        fs::write(
+            temp.path().join("registry.json"),
+            serde_json::json!({
+                "version": 1,
+                "url": FIXTURE_REGISTRY_URL,
+                "seed_nid": registry::RECEIVER_NID,
+                "seed_address": FIXTURE_SEED_ADDRESS,
+            })
+            .to_string(),
+        )
+        .unwrap();
         Self {
             temp,
             home,
@@ -52,7 +78,15 @@ esac"#,
         env.processes
             .variables
             .insert("PATH".into(), self.tool_path.clone());
+        env.registry = Some(fixture_registry());
         env
+    }
+    pub fn registry_config(&self) -> PathBuf {
+        self.temp.path().join("registry.json")
+    }
+    /// Public setup then stops with `missing_prerequisite` before any effect.
+    pub fn without_registry(&self) {
+        fs::remove_file(self.registry_config()).unwrap();
     }
     pub fn command(&self) -> Command {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_weforge"));
@@ -63,6 +97,7 @@ esac"#,
             .env("XDG_STATE_HOME", self.home.join(".local/state"))
             .env("RAD_HOME", self.home.join(".radicle"))
             .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("WEFORGE_REGISTRY_CONFIG", self.registry_config())
             .current_dir(&self.parent)
             .stdin(std::process::Stdio::null());
         cmd
@@ -105,8 +140,8 @@ fn script(path: &std::path::Path, body: &str) {
     fs::write(path, format!("#!/bin/sh\n{body}\n")).unwrap();
     fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
 }
-pub fn request() -> Request {
-    Request {
+pub fn request() -> SetupRequest {
+    SetupRequest {
         name: Some("my-project".into()),
         private: Some(true),
         alias: Some("alice".into()),
@@ -124,133 +159,13 @@ pub fn json(out: &Output, exit: i32, code: &str) -> serde_json::Value {
 
 /// Real terminal transport; all filesystem and environment effects stay in Fixture.
 pub fn terminal(f: &Fixture, args: &[&str], input: &[u8]) -> (i32, String) {
-    use std::{
-        io::{Read, Write},
-        os::fd::FromRawFd,
-        time::{Duration, Instant},
-    };
-    let (mut master, mut slave) = (0, 0);
-    assert_eq!(
-        unsafe {
-            libc::openpty(
-                &mut master,
-                &mut slave,
-                std::ptr::null_mut(),
-                std::ptr::null(),
-                std::ptr::null(),
-            )
-        },
-        0
-    );
-    let mut reader = unsafe { std::fs::File::from_raw_fd(master) };
-    let slave = unsafe { std::fs::File::from_raw_fd(slave) };
-    let flags = unsafe { libc::fcntl(master, libc::F_GETFL) };
-    assert_eq!(
-        unsafe { libc::fcntl(master, libc::F_SETFL, flags | libc::O_NONBLOCK) },
-        0
-    );
-    let mut child = f
-        .command()
-        .args(args)
-        .stdin(slave.try_clone().unwrap())
-        .stdout(slave.try_clone().unwrap())
-        .stderr(slave)
-        .spawn()
-        .unwrap();
-    reader.write_all(input).unwrap();
-    let deadline = Instant::now() + Duration::from_secs(30);
-    let mut result = Vec::new();
-    loop {
-        let mut bytes = [0; 4096];
-        if let Ok(n) = reader.read(&mut bytes) {
-            result.extend_from_slice(&bytes[..n]);
-        }
-        if let Some(status) = child.try_wait().unwrap() {
-            while let Ok(n) = reader.read(&mut bytes) {
-                if n == 0 {
-                    break;
-                }
-                result.extend_from_slice(&bytes[..n]);
-            }
-            return (status.code().unwrap(), String::from_utf8(result).unwrap());
-        }
-        if Instant::now() > deadline {
-            let _ = child.kill();
-            let _ = child.wait();
-            panic!(
-                "terminal command did not finish: {}",
-                String::from_utf8_lossy(&result)
-            );
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    terminal_steps(f, args, &[("", input)])
 }
 
 pub fn terminal_steps(f: &Fixture, args: &[&str], steps: &[(&str, &[u8])]) -> (i32, String) {
-    use std::{
-        io::{Read, Write},
-        os::fd::FromRawFd,
-        time::{Duration, Instant},
-    };
-    let (mut master, mut slave) = (0, 0);
-    assert_eq!(
-        unsafe {
-            libc::openpty(
-                &mut master,
-                &mut slave,
-                std::ptr::null_mut(),
-                std::ptr::null(),
-                std::ptr::null(),
-            )
-        },
-        0
-    );
-    let mut stream = unsafe { std::fs::File::from_raw_fd(master) };
-    let slave = unsafe { std::fs::File::from_raw_fd(slave) };
-    let flags = unsafe { libc::fcntl(master, libc::F_GETFL) };
-    assert_eq!(
-        unsafe { libc::fcntl(master, libc::F_SETFL, flags | libc::O_NONBLOCK) },
-        0
-    );
-    let mut child = f
-        .command()
-        .args(args)
-        .stdin(slave.try_clone().unwrap())
-        .stdout(slave.try_clone().unwrap())
-        .stderr(slave)
-        .spawn()
-        .unwrap();
-    let deadline = Instant::now() + Duration::from_secs(30);
-    let mut result = Vec::new();
-    let mut next = 0;
-    loop {
-        let mut bytes = [0; 4096];
-        if let Ok(n) = stream.read(&mut bytes) {
-            result.extend_from_slice(&bytes[..n]);
-        }
-        if next < steps.len() && String::from_utf8_lossy(&result).contains(steps[next].0) {
-            stream.write_all(steps[next].1).unwrap();
-            next += 1;
-        }
-        if let Some(status) = child.try_wait().unwrap() {
-            while let Ok(n) = stream.read(&mut bytes) {
-                if n == 0 {
-                    break;
-                }
-                result.extend_from_slice(&bytes[..n]);
-            }
-            return (status.code().unwrap(), String::from_utf8(result).unwrap());
-        }
-        if Instant::now() > deadline {
-            let _ = child.kill();
-            let _ = child.wait();
-            panic!(
-                "terminal command did not finish: {}",
-                String::from_utf8_lossy(&result)
-            );
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    let mut command = f.command();
+    command.args(args);
+    pty::run(command, steps, std::time::Duration::from_secs(30))
 }
 
 pub fn git_wrapper(f: &Fixture, body: &str) -> Environment {
@@ -418,8 +333,8 @@ pub fn independent(f: &Fixture, committed: bool) -> PathBuf {
     fs::create_dir(path.join("sub")).unwrap();
     path
 }
-pub fn adoption_request() -> Request {
-    Request {
+pub fn adoption_request() -> SetupRequest {
+    SetupRequest {
         name: None,
         no_update_existing: Some(true),
         ..request()

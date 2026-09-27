@@ -1,0 +1,732 @@
+//! Observation-driven confirmation of hosting and removal on the seed.
+
+use std::time::{Duration, Instant};
+
+use crate::{
+    process::Processes,
+    registry::{
+        sign::{self, RequestSigner},
+        transport::{Client, Failure, Response, StatusTarget},
+        wire::{self, Action, PredicateCode, Reply, Status, TargetResult, Verification},
+    },
+    report::{Error, ErrorCode},
+    state::SeedTarget,
+};
+
+pub const POLL_START: Duration = Duration::from_secs(1);
+pub const POLL_MAX: Duration = Duration::from_secs(5);
+pub const ERROR_START: Duration = Duration::from_secs(1);
+pub const ERROR_MAX: Duration = Duration::from_secs(8);
+pub const JITTER: f64 = 0.2;
+pub const ANNOUNCE_INTERVAL: Duration = Duration::from_secs(10);
+pub const TARGET_RETRY_MIN: Duration = Duration::from_secs(5);
+pub const RECHALLENGE_LIMIT: u32 = 2;
+
+#[derive(Debug)]
+pub struct Confirmed {
+    pub url: String,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SeedRemoval {
+    Removed,
+    NotHosted,
+}
+
+pub enum AnnounceError {
+    Retryable(Error),
+    Fatal(Error),
+}
+pub trait Announce {
+    fn announce(&mut self, processes: &Processes, deadline: Instant) -> Result<(), AnnounceError>;
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AddStep {
+    Wait,
+    TargetStatus,
+    Rejected,
+    Add,
+}
+pub fn add_step(status: &Status, accepted_add: bool) -> AddStep {
+    if status.pending.is_some() {
+        AddStep::Wait
+    } else if status.listed {
+        AddStep::TargetStatus
+    } else if accepted_add {
+        AddStep::Rejected
+    } else {
+        AddStep::Add
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FinalCause {
+    HistoryRewritten,
+    NotThisRepository,
+    SeedCopyUnusable,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TargetStep {
+    Complete,
+    Retry,
+    Final(FinalCause),
+}
+pub fn target_step(result: &TargetResult) -> TargetStep {
+    if result.verification == Verification::Verified {
+        return TargetStep::Complete;
+    }
+    match result
+        .error_code
+        .as_ref()
+        .expect("wire guarantees a failed target has a code")
+    {
+        PredicateCode::ContentUnavailable
+        | PredicateCode::Timeout
+        | PredicateCode::IdentityInspectionFailed
+        | PredicateCode::GitCommandFailed
+        | PredicateCode::OperationFailed => TargetStep::Retry,
+        PredicateCode::TargetNotInBranch => TargetStep::Final(FinalCause::HistoryRewritten),
+        PredicateCode::NotPublic | PredicateCode::IdentityMismatch => {
+            TargetStep::Final(FinalCause::NotThisRepository)
+        }
+        PredicateCode::ContentInvalid
+        | PredicateCode::UnsupportedExternalObjects
+        | PredicateCode::UnsafeStorage => TargetStep::Final(FinalCause::SeedCopyUnusable),
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RemoveStep {
+    Remove,
+    Wait,
+    Done(SeedRemoval),
+}
+pub fn remove_step(status: &Status, accepted_remove: bool, listed_at_start: bool) -> RemoveStep {
+    if status.pending.is_some() {
+        RemoveStep::Wait
+    } else if status.listed {
+        RemoveStep::Remove
+    } else if accepted_remove || listed_at_start {
+        RemoveStep::Done(SeedRemoval::Removed)
+    } else {
+        RemoveStep::Done(SeedRemoval::NotHosted)
+    }
+}
+
+pub fn next_poll(previous: Duration, changed: bool) -> Duration {
+    if changed {
+        POLL_START
+    } else {
+        previous.saturating_mul(2).min(POLL_MAX)
+    }
+}
+pub fn error_backoff(attempt: u32, jitter: f64) -> Duration {
+    let multiplier = 2u32.saturating_pow(attempt);
+    ERROR_START
+        .saturating_mul(multiplier)
+        .min(ERROR_MAX)
+        .mul_f64(1.0 + jitter.clamp(-JITTER, JITTER))
+}
+pub fn wait_until(now: Instant, deadline: Instant, delay: Duration) -> Instant {
+    now.checked_add(delay).unwrap_or(deadline).min(deadline)
+}
+pub fn announce_due(now: Instant, last: Option<Instant>) -> bool {
+    last.is_none_or(|last| now.saturating_duration_since(last) >= ANNOUNCE_INTERVAL)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Observed {
+    Unreached,
+    Busy,
+    NotFetched,
+    Processing,
+    MissingContent,
+    Deleting,
+}
+impl Observed {
+    pub fn describe(self) -> &'static str {
+        match self {
+            Self::Unreached => "the seed could not be reached",
+            Self::Busy => "the seed was busy",
+            Self::NotFetched => "the seed has not fetched the repository yet",
+            Self::Processing => "the seed is still processing earlier requests",
+            Self::MissingContent => "the seed holds the repository but not yet the initial commit",
+            Self::Deleting => "the seed has not finished deleting its copy",
+        }
+    }
+}
+
+fn jitter() -> f64 {
+    (uuid::Uuid::new_v4().as_bytes()[0] as f64 / 255.0) * 2.0 * JITTER - JITTER
+}
+fn sleep_until(processes: &Processes, until: Instant) -> Result<(), Error> {
+    loop {
+        processes.check_cancelled()?;
+        let Some(remaining) = until.checked_duration_since(Instant::now()) else {
+            return Ok(());
+        };
+        if remaining.is_zero() {
+            return Ok(());
+        }
+        std::thread::sleep(remaining.min(Duration::from_millis(25)));
+    }
+}
+fn request<T>(
+    result: Result<Response, Failure>,
+    classify: impl FnOnce(u16, &[u8]) -> Reply<T>,
+) -> Result<Option<Reply<T>>, Error> {
+    match result {
+        Ok(response) => Ok(Some(classify(response.status, &response.body))),
+        Err(Failure::Unreachable(detail)) => Ok(Some(Reply::Transport { detail })),
+        Err(Failure::Deadline) => Ok(None),
+        Err(Failure::Cancelled(error)) => Err(error),
+    }
+}
+fn broken(detail: String) -> Error {
+    Error::new(
+        ErrorCode::ToolVerificationFailed,
+        format!(
+            "The WeForge registry's response did not follow the registry contract: {detail}. Nothing further was sent."
+        ),
+    )
+}
+fn refused(code: String, message: String) -> Error {
+    Error::new(
+        ErrorCode::PublicUnavailable,
+        format!(
+            "The WeForge seed refused the request ({code}: {message}); the seed needs its operator."
+        ),
+    )
+}
+fn timeout_setup(last: Observed, detail: Option<&str>) -> Error {
+    let suffix = if last == Observed::Unreached {
+        detail
+            .map(|value| format!(" ({value})"))
+            .unwrap_or_default()
+    } else {
+        String::new()
+    };
+    Error::new(
+        ErrorCode::ToolFailed,
+        format!(
+            "Seed confirmation timed out: {}{suffix}; local public setup remains usable.",
+            last.describe()
+        ),
+    )
+}
+fn timeout_lookup(rid: &str, last: Observed) -> Error {
+    Error::new(
+        ErrorCode::ToolFailed,
+        format!(
+            "The WeForge seed could not report on {rid} before the timeout: {}.",
+            last.describe()
+        ),
+    )
+}
+fn timeout_remove(rid: &str, last: Observed) -> Error {
+    Error::new(
+        ErrorCode::ToolFailed,
+        format!(
+            "SeedRemoval of {rid} was not confirmed before the timeout: {}.",
+            last.describe()
+        ),
+    )
+}
+fn pending_add(status: &Status) -> Observed {
+    if status.pending.as_ref().is_some_and(|p| p.unverified) {
+        Observed::NotFetched
+    } else {
+        Observed::Processing
+    }
+}
+fn pending_remove(status: &Status) -> Observed {
+    if status.listed {
+        Observed::Processing
+    } else {
+        Observed::Deleting
+    }
+}
+fn observation(status: &Status) -> (bool, Option<wire::Pending>) {
+    (status.listed, status.pending.clone())
+}
+fn delay(processes: &Processes, deadline: Instant, duration: Duration) -> Result<(), Error> {
+    sleep_until(processes, wait_until(Instant::now(), deadline, duration))
+}
+fn backoff(processes: &Processes, deadline: Instant, failures: &mut u32) -> Result<(), Error> {
+    let duration = error_backoff(*failures, jitter());
+    *failures = failures.saturating_add(1);
+    delay(processes, deadline, duration)
+}
+fn announce_if_due(
+    announcer: &mut dyn Announce,
+    processes: &Processes,
+    deadline: Instant,
+    announced_at: &mut Option<Instant>,
+) -> Result<(), Error> {
+    if announce_due(Instant::now(), *announced_at) {
+        *announced_at = Some(Instant::now());
+        match announcer.announce(processes, deadline) {
+            Ok(()) | Err(AnnounceError::Retryable(_)) => {}
+            Err(AnnounceError::Fatal(error)) => return Err(error),
+        }
+    }
+    Ok(())
+}
+fn check(
+    processes: &Processes,
+    deadline: Instant,
+    timeout: impl FnOnce() -> Error,
+) -> Result<(), Error> {
+    processes.check_cancelled()?;
+    if Instant::now() >= deadline {
+        Err(timeout())
+    } else {
+        Ok(())
+    }
+}
+fn terminal<T>(reply: Reply<T>, signer: Option<(&str, &str)>) -> Error {
+    match reply {
+        Reply::Broken { detail } => broken(detail),
+        Reply::Refused { code, message: _ } if code == "not-delegate" && signer.is_some() => {
+            let (rid, nid) = signer.unwrap();
+            Error::new(
+                ErrorCode::PublicUnavailable,
+                format!(
+                    "Only a delegate of {rid} can remove it from the seed. This profile's key ({nid}) is not a delegate in the seed's copy."
+                ),
+            )
+        }
+        Reply::Refused { code, message } => refused(code, message),
+        _ => unreachable!("only terminal replies reach this helper"),
+    }
+}
+
+enum MutationAttempt {
+    Acknowledged(bool),
+    Retry(RetryReason),
+}
+enum RetryReason {
+    Transport(String),
+    Busy,
+    RechallengeLimit,
+}
+
+struct MutationRequest<'a, S: RequestSigner + ?Sized> {
+    client: &'a Client,
+    signer: &'a S,
+    action: Action,
+    rid: &'a str,
+    processes: &'a Processes,
+    deadline: Instant,
+    rechallenges: &'a mut u32,
+}
+
+fn map_reply<T, U>(reply: Reply<T>, on_ok: impl FnOnce(T) -> U) -> Reply<U> {
+    match reply {
+        Reply::Ok(value) => Reply::Ok(on_ok(value)),
+        Reply::Rechallenge => Reply::Rechallenge,
+        Reply::Wait { code } => Reply::Wait { code },
+        Reply::Refused { code, message } => Reply::Refused { code, message },
+        Reply::Broken { detail } => Reply::Broken { detail },
+        Reply::Transport { detail } => Reply::Transport { detail },
+    }
+}
+
+/// One signed mutation, including bounded immediate rechallenges. Callers
+/// restart from plain status after every retryable outcome.
+fn signed_mutation<S: RequestSigner + ?Sized>(
+    mutation: MutationRequest<'_, S>,
+    timeout: impl Fn() -> Error,
+) -> Result<MutationAttempt, Error> {
+    let MutationRequest {
+        client,
+        signer,
+        action,
+        rid,
+        processes,
+        deadline,
+        rechallenges,
+    } = mutation;
+    let nid = sign::signer_nid(signer);
+    loop {
+        check(processes, deadline, &timeout)?;
+        let Some(reply) = request(
+            client.challenge(processes, deadline),
+            wire::classify_challenge,
+        )?
+        else {
+            return Err(timeout());
+        };
+        let challenge = match reply {
+            Reply::Ok(challenge) => challenge,
+            Reply::Transport { detail } => {
+                return Ok(MutationAttempt::Retry(RetryReason::Transport(detail)));
+            }
+            Reply::Wait { .. } => return Ok(MutationAttempt::Retry(RetryReason::Busy)),
+            Reply::Rechallenge => {
+                *rechallenges = rechallenges.saturating_add(1);
+                if *rechallenges < RECHALLENGE_LIMIT {
+                    continue;
+                }
+                *rechallenges = 0;
+                return Ok(MutationAttempt::Retry(RetryReason::RechallengeLimit));
+            }
+            other => return Err(terminal(other, None)),
+        };
+        let auth = sign::authorization(
+            signer,
+            client.config().host(),
+            action,
+            rid,
+            &challenge,
+            deadline,
+        )?;
+        let result = match action {
+            Action::Add => client.add(rid, &auth, processes, deadline),
+            Action::Remove => client.remove(rid, &auth, processes, deadline),
+        };
+        let Some(reply) = request(result, |status, body| match action {
+            Action::Add => map_reply(wire::classify_add(status, body, rid, &nid), |r| r.added),
+            Action::Remove => map_reply(wire::classify_remove(status, body, rid, &nid), |_| true),
+        })?
+        else {
+            return Err(timeout());
+        };
+        match reply {
+            Reply::Ok(added) => {
+                *rechallenges = 0;
+                return Ok(MutationAttempt::Acknowledged(added));
+            }
+            Reply::Rechallenge => {
+                *rechallenges = rechallenges.saturating_add(1);
+                if *rechallenges < RECHALLENGE_LIMIT {
+                    continue;
+                }
+                *rechallenges = 0;
+                return Ok(MutationAttempt::Retry(RetryReason::RechallengeLimit));
+            }
+            Reply::Transport { detail } => {
+                return Ok(MutationAttempt::Retry(RetryReason::Transport(detail)));
+            }
+            Reply::Wait { .. } => return Ok(MutationAttempt::Retry(RetryReason::Busy)),
+            other => {
+                let delegate = (action == Action::Remove).then_some((rid, nid.as_str()));
+                return Err(terminal(other, delegate));
+            }
+        }
+    }
+}
+
+pub fn confirm_add<S: RequestSigner + ?Sized>(
+    client: &Client,
+    signer: &S,
+    target: &SeedTarget,
+    announcer: &mut dyn Announce,
+    processes: &Processes,
+    deadline: Instant,
+) -> Result<Confirmed, Error> {
+    let mut accepted_add = false;
+    let mut announced_at = None;
+    let mut last = Observed::Unreached;
+    let mut transport_detail = None;
+    let mut poll = POLL_START;
+    let mut previous = None;
+    let mut errors = 0;
+    let mut failed_plain_status = false;
+    let mut rechallenges = 0;
+    'turn: loop {
+        check(processes, deadline, || {
+            timeout_setup(last, transport_detail.as_deref())
+        })?;
+        let Some(reply) = request(
+            client.status(&target.rid, None, processes, deadline),
+            |s, b| wire::classify_status(s, b, false),
+        )?
+        else {
+            return Err(timeout_setup(last, transport_detail.as_deref()));
+        };
+        let status = match reply {
+            Reply::Ok(status) => {
+                if failed_plain_status {
+                    errors = 0;
+                    failed_plain_status = false;
+                }
+                status
+            }
+            Reply::Transport { detail } => {
+                failed_plain_status = true;
+                last = Observed::Unreached;
+                transport_detail = Some(detail);
+                backoff(processes, deadline, &mut errors)?;
+                continue;
+            }
+            Reply::Wait { .. } => {
+                failed_plain_status = true;
+                last = Observed::Busy;
+                backoff(processes, deadline, &mut errors)?;
+                continue;
+            }
+            other => return Err(terminal(other, None)),
+        };
+        let mut status = status;
+        loop {
+            let changed = previous.replace(observation(&status)) != Some(observation(&status));
+            if changed {
+                errors = 0;
+            }
+            match add_step(&status, accepted_add) {
+                AddStep::Wait => {
+                    last = pending_add(&status);
+                    announce_if_due(announcer, processes, deadline, &mut announced_at)?;
+                    poll = next_poll(poll, changed);
+                    delay(processes, deadline, poll)?;
+                    break;
+                }
+                AddStep::Rejected => {
+                    return Err(Error::new(
+                        ErrorCode::PublicUnavailable,
+                        format!(
+                            "The WeForge seed fetched {} and did not keep it. Only a delegate of the repository can add it, and the repository must be public.",
+                            target.rid
+                        ),
+                    ));
+                }
+                AddStep::TargetStatus => {
+                    last = Observed::MissingContent;
+                    let requested = StatusTarget {
+                        creator_nid: &target.creator_nid,
+                        branch: &target.branch,
+                        initial_commit: &target.initial_commit,
+                    };
+                    let Some(reply) = request(
+                        client.status(&target.rid, Some(&requested), processes, deadline),
+                        |s, b| wire::classify_status(s, b, true),
+                    )?
+                    else {
+                        return Err(timeout_setup(last, transport_detail.as_deref()));
+                    };
+                    let target_status = match reply {
+                        Reply::Ok(status) => {
+                            errors = 0;
+                            status
+                        }
+                        Reply::Transport { detail } => {
+                            failed_plain_status = false;
+                            last = Observed::Unreached;
+                            transport_detail = Some(detail);
+                            backoff(processes, deadline, &mut errors)?;
+                            continue 'turn;
+                        }
+                        Reply::Wait { .. } => {
+                            failed_plain_status = false;
+                            last = Observed::Busy;
+                            backoff(processes, deadline, &mut errors)?;
+                            continue 'turn;
+                        }
+                        other => return Err(terminal(other, None)),
+                    };
+                    if !target_status.listed || target_status.pending.is_some() {
+                        status = target_status;
+                        continue;
+                    }
+                    let result = target_status
+                        .target
+                        .as_ref()
+                        .expect("wire requires target result");
+                    match target_step(result) {
+                        TargetStep::Complete => {
+                            return Ok(Confirmed {
+                                url: target_status.url,
+                            });
+                        }
+                        TargetStep::Retry => {
+                            last = Observed::MissingContent;
+                            announce_if_due(announcer, processes, deadline, &mut announced_at)?;
+                            poll = next_poll(poll, changed);
+                            delay(processes, deadline, poll.max(TARGET_RETRY_MIN))?;
+                            break;
+                        }
+                        TargetStep::Final(cause) => {
+                            let code = result
+                                .error_code
+                                .as_ref()
+                                .expect("failed target code")
+                                .as_str();
+                            let message = match cause {
+                                FinalCause::HistoryRewritten => format!(
+                                    "The creator's branch {} on the WeForge seed no longer contains the initial commit {}; its history was rewritten after setup.",
+                                    target.branch, target.initial_commit
+                                ),
+                                FinalCause::NotThisRepository => format!(
+                                    "The WeForge seed's copy of {} is not the public repository this setup created ({code}).",
+                                    target.rid
+                                ),
+                                FinalCause::SeedCopyUnusable => format!(
+                                    "The WeForge seed's copy of {} is unusable ({code}) and needs its operator.",
+                                    target.rid
+                                ),
+                            };
+                            return Err(Error::new(ErrorCode::PublicUnavailable, message));
+                        }
+                    }
+                }
+                AddStep::Add => {
+                    match announcer.announce(processes, deadline) {
+                        Ok(()) => announced_at = Some(Instant::now()),
+                        Err(AnnounceError::Retryable(_)) => {
+                            failed_plain_status = false;
+                            announced_at = Some(Instant::now());
+                            backoff(processes, deadline, &mut errors)?;
+                            continue 'turn;
+                        }
+                        Err(AnnounceError::Fatal(error)) => return Err(error),
+                    }
+                    match signed_mutation(
+                        MutationRequest {
+                            client,
+                            signer,
+                            action: Action::Add,
+                            rid: &target.rid,
+                            processes,
+                            deadline,
+                            rechallenges: &mut rechallenges,
+                        },
+                        || timeout_setup(last, transport_detail.as_deref()),
+                    )? {
+                        MutationAttempt::Acknowledged(added) => {
+                            accepted_add |= added;
+                            errors = 0;
+                        }
+                        MutationAttempt::Retry(reason) => {
+                            failed_plain_status = false;
+                            match reason {
+                                RetryReason::Transport(detail) => {
+                                    last = Observed::Unreached;
+                                    transport_detail = Some(detail);
+                                }
+                                RetryReason::Busy => last = Observed::Busy,
+                                RetryReason::RechallengeLimit => {}
+                            }
+                            backoff(processes, deadline, &mut errors)?;
+                        }
+                    }
+                    break;
+                }
+            }
+        }
+    }
+}
+
+pub fn lookup(
+    client: &Client,
+    rid: &str,
+    processes: &Processes,
+    deadline: Instant,
+) -> Result<Status, Error> {
+    let mut last = Observed::Unreached;
+    let mut errors = 0;
+    loop {
+        check(processes, deadline, || timeout_lookup(rid, last))?;
+        let Some(reply) = request(client.status(rid, None, processes, deadline), |s, b| {
+            wire::classify_status(s, b, false)
+        })?
+        else {
+            return Err(timeout_lookup(rid, last));
+        };
+        match reply {
+            Reply::Ok(status) => return Ok(status),
+            Reply::Transport { .. } => last = Observed::Unreached,
+            Reply::Wait { .. } => last = Observed::Busy,
+            other => return Err(terminal(other, None)),
+        }
+        backoff(processes, deadline, &mut errors)?;
+    }
+}
+
+pub fn remove<S: RequestSigner + ?Sized>(
+    client: &Client,
+    signer: &S,
+    rid: &str,
+    listed_at_start: bool,
+    processes: &Processes,
+    deadline: Instant,
+) -> Result<SeedRemoval, Error> {
+    let mut accepted_remove = false;
+    let mut last = Observed::Unreached;
+    let mut poll = POLL_START;
+    let mut previous = None;
+    let mut errors = 0;
+    let mut failed_plain_status = false;
+    let mut rechallenges = 0;
+    loop {
+        check(processes, deadline, || timeout_remove(rid, last))?;
+        let Some(reply) = request(client.status(rid, None, processes, deadline), |s, b| {
+            wire::classify_status(s, b, false)
+        })?
+        else {
+            return Err(timeout_remove(rid, last));
+        };
+        let status = match reply {
+            Reply::Ok(status) => {
+                if failed_plain_status {
+                    errors = 0;
+                    failed_plain_status = false;
+                }
+                status
+            }
+            Reply::Transport { .. } => {
+                failed_plain_status = true;
+                last = Observed::Unreached;
+                backoff(processes, deadline, &mut errors)?;
+                continue;
+            }
+            Reply::Wait { .. } => {
+                failed_plain_status = true;
+                last = Observed::Busy;
+                backoff(processes, deadline, &mut errors)?;
+                continue;
+            }
+            other => return Err(terminal(other, None)),
+        };
+        let changed = previous.replace(observation(&status)) != Some(observation(&status));
+        if changed {
+            errors = 0;
+        }
+        match remove_step(&status, accepted_remove, listed_at_start) {
+            RemoveStep::Done(removal) => return Ok(removal),
+            RemoveStep::Wait => {
+                last = pending_remove(&status);
+                poll = next_poll(poll, changed);
+                delay(processes, deadline, poll)?;
+            }
+            RemoveStep::Remove => {
+                match signed_mutation(
+                    MutationRequest {
+                        client,
+                        signer,
+                        action: Action::Remove,
+                        rid,
+                        processes,
+                        deadline,
+                        rechallenges: &mut rechallenges,
+                    },
+                    || timeout_remove(rid, last),
+                )? {
+                    MutationAttempt::Acknowledged(_) => {
+                        accepted_remove = true;
+                        errors = 0;
+                    }
+                    MutationAttempt::Retry(reason) => {
+                        failed_plain_status = false;
+                        match reason {
+                            RetryReason::Transport(_) => last = Observed::Unreached,
+                            RetryReason::Busy => last = Observed::Busy,
+                            RetryReason::RechallengeLimit => {}
+                        }
+                        backoff(processes, deadline, &mut errors)?;
+                    }
+                }
+            }
+        }
+    }
+}

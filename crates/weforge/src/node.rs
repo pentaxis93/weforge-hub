@@ -1,6 +1,4 @@
-use crate::{
-    platform::Platform, process::Processes, radicle::SignerState, report::SetupError, state,
-};
+use crate::{platform::Platform, process::Processes, radicle::SignerState, report::Error, state};
 use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -19,6 +17,7 @@ use std::{
 pub struct PreparedSeedConnection {
     socket: PathBuf,
     rid: ::radicle::identity::RepoId,
+    creator: ::radicle::node::NodeId,
     nid: ::radicle::node::NodeId,
     address: ::radicle::node::config::ConnectAddress,
 }
@@ -30,10 +29,11 @@ pub struct PreparedSeedConnection {
 pub fn prepare_seed(
     profile: &Path,
     rid: &str,
+    creator_nid: &str,
     nid: &str,
     address: &str,
     processes: &Processes,
-) -> Result<PreparedSeedConnection, SetupError> {
+) -> Result<PreparedSeedConnection, Error> {
     use ::radicle::{
         identity::RepoId,
         node::{
@@ -49,6 +49,8 @@ pub fn prepare_seed(
     let home = Home::load(profile).map_err(|_| node_unavailable())?;
     let rid =
         RepoId::from_str(rid).map_err(|_| state::conflict("Recorded public RID is invalid."))?;
+    let creator = NodeId::from_str(creator_nid)
+        .map_err(|_| state::conflict("Recorded creator NID is invalid."))?;
     let nid =
         NodeId::from_str(nid).map_err(|_| state::conflict("Recorded seed NID is invalid."))?;
     let configured = serde_json::from_value::<ConnectAddress>(serde_json::Value::String(format!(
@@ -75,7 +77,7 @@ pub fn prepare_seed(
         Some(Policy::Block)
     ) {
         return Err(state::conflict(
-            "A recorded native seed or receiver policy explicitly blocks this public operation; preserve that policy and correct it before resuming.",
+            "A recorded native seed or receiver policy explicitly blocks this public setup; preserve that policy and correct it before resuming.",
         ));
     }
 
@@ -136,12 +138,13 @@ pub fn prepare_seed(
     Ok(PreparedSeedConnection {
         socket: home.socket_default(),
         rid,
+        creator,
         nid,
         address: configured,
     })
 }
 
-fn ensure_config_snapshot(path: &Path, before: &[u8]) -> Result<(), SetupError> {
+fn ensure_config_snapshot(path: &Path, before: &[u8]) -> Result<(), Error> {
     if fs::read(path).map_err(state::io_error)? != before {
         return Err(state::conflict(
             "Native node configuration changed while preparing the selected seed; preserve the newer configuration and resume.",
@@ -174,13 +177,13 @@ mod tests {
 }
 
 /// Establish a live authenticated session and announce the already-prepared
-/// selected repository. This is deadline-bound service work; persistent policy
+/// selected repository and the creator's refs. This is deadline-bound service work; persistent policy
 /// and configuration preparation must have completed through `prepare_seed`.
 pub fn connect_seed(
     prepared: &PreparedSeedConnection,
     processes: &Processes,
     deadline: std::time::Instant,
-) -> Result<(), SetupError> {
+) -> Result<(), Error> {
     use ::radicle::node::{
         Command,
         command::{CommandResult, ConnectOptions, Success},
@@ -202,7 +205,7 @@ pub fn connect_seed(
         command: &::radicle::node::Command,
         processes: &Processes,
         deadline: std::time::Instant,
-    ) -> Result<Vec<u8>, SetupError> {
+    ) -> Result<Vec<u8>, Error> {
         let path = socket.as_os_str().as_bytes();
         let mut address: libc::sockaddr_un = unsafe { std::mem::zeroed() };
         if path.is_empty() || path.len() >= address.sun_path.len() || path.contains(&0) {
@@ -292,7 +295,7 @@ pub fn connect_seed(
         command: &::radicle::node::Command,
         processes: &Processes,
         deadline: std::time::Instant,
-    ) -> Result<T, SetupError> {
+    ) -> Result<T, Error> {
         match serde_json::from_slice::<CommandResult<T>>(&exchange(
             socket, command, processes, deadline,
         )?)
@@ -350,13 +353,44 @@ pub fn connect_seed(
         deadline,
     )?;
     call::<Success>(socket, &Command::AnnounceInventory, processes, deadline)?;
+    call::<::radicle::storage::refs::RefsAt>(
+        socket,
+        &Command::AnnounceRefsFor {
+            rid: prepared.rid,
+            namespaces: std::collections::HashSet::from([prepared.creator]),
+        },
+        processes,
+        deadline,
+    )?;
     Ok(())
+}
+
+impl crate::registry::flow::Announce for PreparedSeedConnection {
+    fn announce(
+        &mut self,
+        processes: &Processes,
+        deadline: std::time::Instant,
+    ) -> Result<(), crate::registry::flow::AnnounceError> {
+        use crate::registry::flow::AnnounceError;
+        match connect_seed(self, processes, deadline) {
+            Ok(()) => Ok(()),
+            Err(error) if error.code == crate::report::ErrorCode::Interrupted => {
+                Err(AnnounceError::Fatal(error))
+            }
+            Err(error)
+                if retryable_seed_connection(&error) || std::time::Instant::now() >= deadline =>
+            {
+                Err(AnnounceError::Retryable(error))
+            }
+            Err(error) => Err(AnnounceError::Fatal(error)),
+        }
+    }
 }
 
 /// A failed native control exchange is retryable while the confirmation
 /// deadline remains live. Deadline and cancellation errors must escape so the
 /// caller does not turn them into another attempt.
-pub fn retryable_seed_connection(error: &SetupError) -> bool {
+pub fn retryable_seed_connection(error: &Error) -> bool {
     error.code == crate::report::ErrorCode::NodeUnavailable
         && error.message
             == "The selected native seed connection is unavailable; local work remains usable, then resume."
@@ -367,7 +401,7 @@ fn poll_fd(
     events: i16,
     processes: &Processes,
     deadline: std::time::Instant,
-) -> Result<(), SetupError> {
+) -> Result<(), Error> {
     processes.check_cancelled()?;
     let remaining = deadline.saturating_duration_since(std::time::Instant::now());
     if remaining.is_zero() {
@@ -387,21 +421,22 @@ fn poll_fd(
     Ok(())
 }
 
-fn node_deadline() -> SetupError {
-    SetupError::new(
+fn node_deadline() -> Error {
+    Error::new(
         crate::report::ErrorCode::NodeUnavailable,
         "Seed connection exceeded the public confirmation deadline; local work remains usable, then resume.",
     )
 }
-fn node_unavailable() -> SetupError {
-    SetupError::new(
+fn node_unavailable() -> Error {
+    Error::new(
         crate::report::ErrorCode::NodeUnavailable,
         "The selected native seed connection is unavailable; local work remains usable, then resume.",
     )
 }
 
+/// The systemd user unit or launchd agent that starts the node at login.
 #[derive(Clone, Debug)]
-pub struct Registration {
+pub struct StartupService {
     pub name: String,
     pub path: PathBuf,
     pub bytes: Vec<u8>,
@@ -409,10 +444,10 @@ pub struct Registration {
     pub executable: PathBuf,
 }
 
-impl Registration {
-    pub fn systemd(home: &Path, exe: &Path, profile: &Path) -> Result<Self, SetupError> {
+impl StartupService {
+    pub fn systemd(home: &Path, exe: &Path, profile: &Path) -> Result<Self, Error> {
         if !exe.is_absolute() || !profile.is_absolute() {
-            return Err(SetupError::new(
+            return Err(Error::new(
                 crate::report::ErrorCode::StateConflict,
                 "Service paths must be absolute.",
             ));
@@ -438,9 +473,9 @@ impl Registration {
         })
     }
 
-    pub fn launchd(home: &Path, exe: &Path, profile: &Path) -> Result<Self, SetupError> {
+    pub fn launchd(home: &Path, exe: &Path, profile: &Path) -> Result<Self, Error> {
         if !exe.is_absolute() || !profile.is_absolute() {
-            return Err(SetupError::new(
+            return Err(Error::new(
                 crate::report::ErrorCode::StateConflict,
                 "Service paths must be absolute.",
             ));
@@ -491,21 +526,21 @@ fn escape_systemd(path: &Path) -> String {
 }
 
 pub trait ServiceAdapter {
-    fn available(&mut self, platform: Platform) -> Result<bool, SetupError>;
-    fn read(&mut self, path: &Path) -> Result<Option<Vec<u8>>, SetupError>;
+    fn available(&mut self, platform: Platform) -> Result<bool, Error>;
+    fn read(&mut self, path: &Path) -> Result<Option<Vec<u8>>, Error>;
     fn find_compatible(
         &mut self,
         _platform: Platform,
-        _registration: &Registration,
-    ) -> Result<Option<Registration>, SetupError> {
+        _registration: &StartupService,
+    ) -> Result<Option<StartupService>, Error> {
         Ok(None)
     }
-    fn install(&mut self, path: &Path, bytes: &[u8]) -> Result<(), SetupError>;
-    fn activate(&mut self, platform: Platform, name: &str, path: &Path) -> Result<(), SetupError>;
-    fn registered(&mut self, platform: Platform, name: &str) -> Result<bool, SetupError> {
+    fn install(&mut self, path: &Path, bytes: &[u8]) -> Result<(), Error>;
+    fn activate(&mut self, platform: Platform, name: &str, path: &Path) -> Result<(), Error>;
+    fn registered(&mut self, platform: Platform, name: &str) -> Result<bool, Error> {
         self.active(platform, name)
     }
-    fn active(&mut self, _platform: Platform, _name: &str) -> Result<bool, SetupError> {
+    fn active(&mut self, _platform: Platform, _name: &str) -> Result<bool, Error> {
         Ok(false)
     }
 }
@@ -534,14 +569,14 @@ pub fn decide_node(
     state: NodeState,
     signer: SignerState,
     external: bool,
-) -> Result<NodeAction, SetupError> {
+) -> Result<NodeAction, Error> {
     match state {
         NodeState::Healthy => Ok(NodeAction::Reuse),
-        NodeState::Foreign => Err(SetupError::new(
+        NodeState::Foreign => Err(Error::new(
             crate::report::ErrorCode::StateConflict,
             "The node socket belongs to another native identity; stop and inspect it before resuming.",
         )),
-        NodeState::Stopped if external => Err(SetupError::new(
+        NodeState::Stopped if external => Err(Error::new(
             crate::report::ErrorCode::MissingPrerequisite,
             "The externally managed node is stopped; start it and resume.",
         )),
@@ -553,19 +588,19 @@ pub fn decide_node(
 pub fn ensure_startup(
     adapter: &mut dyn ServiceAdapter,
     platform: Platform,
-    registration: &Registration,
-) -> Result<StartupState, SetupError> {
+    registration: &StartupService,
+) -> Result<StartupState, Error> {
     ensure_startup_with(adapter, platform, registration, true)
 }
 
 pub fn ensure_startup_with(
     adapter: &mut dyn ServiceAdapter,
     platform: Platform,
-    registration: &Registration,
+    registration: &StartupService,
     require_running: bool,
-) -> Result<StartupState, SetupError> {
+) -> Result<StartupState, Error> {
     if !adapter.available(platform)? {
-        return Err(SetupError::new(
+        return Err(Error::new(
             crate::report::ErrorCode::StartupUnavailable,
             "The user service manager is unavailable; enable it or resume with --no-startup/--external-node.",
         ));
@@ -573,7 +608,7 @@ pub fn ensure_startup_with(
     let (selected, state) = match adapter.read(&registration.path)? {
         Some(bytes) if bytes == registration.bytes => (registration.clone(), StartupState::Reused),
         Some(_) => {
-            return Err(SetupError::new(
+            return Err(Error::new(
                 crate::report::ErrorCode::StateConflict,
                 "A foreign service registration occupies the profile unit; preserve it and use --no-startup or external management.",
             ));
@@ -593,7 +628,7 @@ pub fn ensure_startup_with(
     } else {
         adapter.registered(platform, &selected.name)?
     }) {
-        return Err(SetupError::new(
+        return Err(Error::new(
             crate::report::ErrorCode::StartupUnavailable,
             "The user service manager did not report the node supervisor active after activation.",
         ));
@@ -604,21 +639,21 @@ pub fn ensure_startup_with(
 pub fn startup_ready(
     adapter: &mut dyn ServiceAdapter,
     platform: Platform,
-    registration: &Registration,
-) -> Result<bool, SetupError> {
+    registration: &StartupService,
+) -> Result<bool, Error> {
     startup_ready_with(adapter, platform, registration, true)
 }
 
 pub fn startup_ready_with(
     adapter: &mut dyn ServiceAdapter,
     platform: Platform,
-    registration: &Registration,
+    registration: &StartupService,
     require_running: bool,
-) -> Result<bool, SetupError> {
+) -> Result<bool, Error> {
     let selected = match adapter.read(&registration.path)? {
         Some(bytes) if bytes == registration.bytes => Some(registration.clone()),
         Some(_) => {
-            return Err(SetupError::new(
+            return Err(Error::new(
                 crate::report::ErrorCode::StateConflict,
                 "A foreign service registration occupies the profile unit; preserve it and use --no-startup or external management.",
             ));
@@ -637,7 +672,7 @@ pub struct NativeServices<'a> {
 }
 
 impl ServiceAdapter for NativeServices<'_> {
-    fn available(&mut self, platform: Platform) -> Result<bool, SetupError> {
+    fn available(&mut self, platform: Platform) -> Result<bool, Error> {
         let output = match platform {
             Platform::MacOs => self.processes.execute(
                 Path::new("/"),
@@ -655,7 +690,7 @@ impl ServiceAdapter for NativeServices<'_> {
         Ok(output.is_ok_and(|output| output.status.success()))
     }
 
-    fn read(&mut self, path: &Path) -> Result<Option<Vec<u8>>, SetupError> {
+    fn read(&mut self, path: &Path) -> Result<Option<Vec<u8>>, Error> {
         match fs::symlink_metadata(path) {
             Ok(metadata) if metadata.is_file() => {
                 if systemd_drop_in_exists(path)? {
@@ -674,8 +709,8 @@ impl ServiceAdapter for NativeServices<'_> {
     fn find_compatible(
         &mut self,
         platform: Platform,
-        registration: &Registration,
-    ) -> Result<Option<Registration>, SetupError> {
+        registration: &StartupService,
+    ) -> Result<Option<StartupService>, Error> {
         let Some(parent) = registration.path.parent() else {
             return Ok(None);
         };
@@ -705,7 +740,7 @@ impl ServiceAdapter for NativeServices<'_> {
                     if systemd_drop_in_exists(&path)? {
                         return Err(foreign_registration());
                     }
-                    return Ok(Some(Registration {
+                    return Ok(Some(StartupService {
                         name,
                         path,
                         bytes,
@@ -720,7 +755,7 @@ impl ServiceAdapter for NativeServices<'_> {
         Ok(None)
     }
 
-    fn install(&mut self, path: &Path, bytes: &[u8]) -> Result<(), SetupError> {
+    fn install(&mut self, path: &Path, bytes: &[u8]) -> Result<(), Error> {
         let parent = path
             .parent()
             .ok_or_else(|| state::conflict("Service path has no parent."))?;
@@ -741,10 +776,10 @@ impl ServiceAdapter for NativeServices<'_> {
         state::sync_dir(parent)
     }
 
-    fn activate(&mut self, platform: Platform, name: &str, path: &Path) -> Result<(), SetupError> {
+    fn activate(&mut self, platform: Platform, name: &str, path: &Path) -> Result<(), Error> {
         let success = |output: crate::process::ProcessOutput| {
             output.status.success().then_some(()).ok_or_else(|| {
-                SetupError::new(
+                Error::new(
                     crate::report::ErrorCode::StartupUnavailable,
                     "The user service manager rejected node activation.",
                 )
@@ -788,7 +823,7 @@ impl ServiceAdapter for NativeServices<'_> {
         }
     }
 
-    fn registered(&mut self, platform: Platform, name: &str) -> Result<bool, SetupError> {
+    fn registered(&mut self, platform: Platform, name: &str) -> Result<bool, Error> {
         if platform == Platform::MacOs {
             return self.active(platform, name);
         }
@@ -809,7 +844,7 @@ impl ServiceAdapter for NativeServices<'_> {
             .success())
     }
 
-    fn active(&mut self, platform: Platform, name: &str) -> Result<bool, SetupError> {
+    fn active(&mut self, platform: Platform, name: &str) -> Result<bool, Error> {
         match platform {
             Platform::MacOs => Ok(self
                 .processes
@@ -852,14 +887,14 @@ enum Compatibility {
     Unrelated,
 }
 
-fn foreign_registration() -> SetupError {
-    SetupError::new(
+fn foreign_registration() -> Error {
+    Error::new(
         crate::report::ErrorCode::StateConflict,
         "A foreign startup registration claims the WeForge node command; preserve it and use --no-startup or external management.",
     )
 }
 
-fn systemd_drop_in_exists(path: &Path) -> Result<bool, SetupError> {
+fn systemd_drop_in_exists(path: &Path) -> Result<bool, Error> {
     if path.extension().and_then(|extension| extension.to_str()) != Some("service") {
         return Ok(false);
     }
@@ -912,7 +947,7 @@ fn systemd_drop_in_exists(path: &Path) -> Result<bool, SetupError> {
     Ok(false)
 }
 
-fn systemd_type_drop_in_changes_execution(path: &Path) -> Result<bool, SetupError> {
+fn systemd_type_drop_in_changes_execution(path: &Path) -> Result<bool, Error> {
     let entries = match fs::read_dir(path) {
         Ok(entries) => entries,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
@@ -1238,7 +1273,7 @@ pub fn probe(
     rad: &Path,
     profile: &Path,
     did: &str,
-) -> Result<NodeState, SetupError> {
+) -> Result<NodeState, Error> {
     let rad = rad
         .to_str()
         .ok_or_else(|| state::conflict("Radicle path is not UTF-8."))?;
@@ -1267,7 +1302,7 @@ pub fn start(
     rad: &Path,
     profile: &Path,
     passphrase: Option<&str>,
-) -> Result<(), SetupError> {
+) -> Result<(), Error> {
     let rad = rad
         .to_str()
         .ok_or_else(|| state::conflict("Radicle path is not UTF-8."))?;
@@ -1284,7 +1319,7 @@ pub fn start(
         processes.execute(profile, rad, &["node", "start"], Duration::from_secs(30))?
     };
     output.status.success().then_some(()).ok_or_else(|| {
-        SetupError::new(
+        Error::new(
             crate::report::ErrorCode::NodeUnavailable,
             "The native Radicle node did not start.",
         )
@@ -1298,7 +1333,7 @@ pub fn start_protected(
     profile: &Path,
     did: &str,
     passphrase: &str,
-) -> Result<(), SetupError> {
+) -> Result<(), Error> {
     use std::process::{Command, Stdio};
     let mut child = Command::new(node)
         .env_clear()
@@ -1330,7 +1365,7 @@ pub fn start_protected(
             if probe(processes, rad, profile, did)? == NodeState::Healthy {
                 break Ok(());
             }
-            break Err(SetupError::new(
+            break Err(Error::new(
                 crate::report::ErrorCode::NodeUnavailable,
                 "The passphrase-started node did not become healthy; check the credential and resume.",
             ));
@@ -1343,7 +1378,7 @@ pub fn start_protected(
     result
 }
 
-pub fn run_runner(profile: &Path) -> Result<(), SetupError> {
+pub fn run_runner(profile: &Path) -> Result<(), Error> {
     let profile = fs::canonicalize(profile).map_err(state::io_error)?;
     let home = std::env::var_os("HOME")
         .filter(|value| !value.is_empty())
@@ -1384,7 +1419,7 @@ pub fn run_runner(profile: &Path) -> Result<(), SetupError> {
         .map_err(state::io_error)?;
     use std::os::fd::AsRawFd;
     if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
-        return Err(SetupError::new(
+        return Err(Error::new(
             crate::report::ErrorCode::Busy,
             "A runner already supervises this profile.",
         ));
@@ -1413,7 +1448,7 @@ pub fn run_runner(profile: &Path) -> Result<(), SetupError> {
             .ok()
             .filter(|p| !p.is_empty());
         if info.encrypted && passphrase.is_none() {
-            return Err(SetupError::new(
+            return Err(Error::new(
                 crate::report::ErrorCode::UnlockRequired,
                 "Protected node startup requires a passphrase at each login. Start weforge node-runner --profile with RAD_PASSPHRASE supplied for that invocation.",
             ));
@@ -1424,7 +1459,7 @@ pub fn run_runner(profile: &Path) -> Result<(), SetupError> {
             std::thread::sleep(Duration::from_millis(50));
         }
         if state::exists(&socket)? {
-            return Err(SetupError::new(
+            return Err(Error::new(
                 crate::report::ErrorCode::NodeUnavailable,
                 format!(
                     "{} remains after node health disappeared. Inspect native node processes and run rad node status; stop the owning process with rad node stop. Remove the socket only after verifying it is stale, then restart this runner. It was not replaced automatically.",
@@ -1443,7 +1478,7 @@ pub fn run_runner(profile: &Path) -> Result<(), SetupError> {
             .envs(&processes.variables)
             .current_dir(&home)
             .exec();
-        return Err(SetupError::new(
+        return Err(Error::new(
             crate::report::ErrorCode::NodeUnavailable,
             format!("Could not execute {}: {error}", node.display()),
         ));
@@ -1466,7 +1501,7 @@ pub fn save_runner_tools(
     home: &Path,
     profile: &Path,
     paths: &BTreeMap<String, PathBuf>,
-) -> Result<(), SetupError> {
+) -> Result<(), Error> {
     let path = runner_tools_path(home, profile);
     state::plain_path(&path)?;
     fs::create_dir_all(path.parent().unwrap()).map_err(state::io_error)?;

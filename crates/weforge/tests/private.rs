@@ -2,8 +2,8 @@ mod support;
 use std::fs;
 use support::*;
 use weforge::{
-    cli::Request,
-    report::SetupError,
+    cli::SetupRequest,
+    report::Error,
     setup::{Boundary, run},
 };
 
@@ -30,9 +30,14 @@ fn local_config(
     config
 }
 
-fn expected_adopted_remote(op: &weforge::state::Operation) -> Vec<(String, Vec<String>)> {
-    let rid = op.rid.as_deref().unwrap().strip_prefix("rad:").unwrap();
-    let nid = op.did.as_deref().unwrap().strip_prefix("did:key:").unwrap();
+fn expected_adopted_remote(setup: &weforge::state::Setup) -> Vec<(String, Vec<String>)> {
+    let rid = setup.rid.as_deref().unwrap().strip_prefix("rad:").unwrap();
+    let nid = setup
+        .did
+        .as_deref()
+        .unwrap()
+        .strip_prefix("did:key:")
+        .unwrap();
     vec![
         ("remote.rad.url".into(), vec![format!("rad://{rid}")]),
         (
@@ -56,7 +61,7 @@ fn private_creation_is_ready_and_owned_init_returns_the_same_repository() {
     let ready = run(request(), &mut f.env()).expect("private setup must reach readiness");
     assert_eq!(ready.status, "ready");
     assert_eq!(ready.visibility.as_deref(), Some("private"));
-    let op = f.state();
+    let setup = f.state();
     let rid = ready.rid.as_ref().unwrap();
     let stored = f
         .home
@@ -67,7 +72,7 @@ fn private_creation_is_ready_and_owned_init_returns_the_same_repository() {
     assert!(output.status.success(), "{output:?}");
     let doc: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(doc["visibility"]["type"], "private");
-    assert_eq!(doc["delegates"], serde_json::json!([op["did"]]));
+    assert_eq!(doc["delegates"], serde_json::json!([setup["did"]]));
     assert_eq!(doc["threshold"], 1);
     assert!(
         doc["visibility"]["allow"].is_null() || doc["visibility"]["allow"] == serde_json::json!([])
@@ -76,7 +81,7 @@ fn private_creation_is_ready_and_owned_init_returns_the_same_repository() {
     let mut env = f.env();
     env.cwd = f.parent.join("my-project");
     let resumed = run(
-        Request {
+        SetupRequest {
             json: true,
             ..Default::default()
         },
@@ -104,7 +109,7 @@ fn private_boundaries_resume_one_rid() {
         let mut env = f.env();
         env.fault_hook = Some(Box::new(move |b, _| {
             if format!("{b:?}") == boundary {
-                Err(SetupError::interrupted())
+                Err(Error::interrupted())
             } else {
                 Ok(())
             }
@@ -160,7 +165,7 @@ fn init_rejects_unowned_radicle_setup_precisely() {
     );
     let mut env = f.env();
     env.cwd = p;
-    let e = run(Request::default(), &mut env).unwrap_err();
+    let e = run(SetupRequest::default(), &mut env).unwrap_err();
     assert_eq!(e.code, "unowned_radicle_repository");
 }
 
@@ -169,7 +174,7 @@ fn paused(boundary: &'static str) -> Fixture {
     let mut env = f.env();
     env.fault_hook = Some(Box::new(move |b, _| {
         if format!("{b:?}") == boundary {
-            Err(SetupError::interrupted())
+            Err(Error::interrupted())
         } else {
             Ok(())
         }
@@ -230,14 +235,14 @@ fn collision_never_adopts_or_replaces_existing_native_rid() {
 fn storage_publication_race_never_replaces_the_foreign_winner() {
     let f = Fixture::new();
     let mut env = f.env();
-    env.fault_hook = Some(Box::new(|b, op| {
+    env.fault_hook = Some(Box::new(|b, setup| {
         if format!("{b:?}") == "ScratchInitialized" {
-            let live = op
+            let live = setup
                 .profile
                 .as_ref()
                 .unwrap()
                 .join("storage")
-                .join(op.rid.as_ref().unwrap().strip_prefix("rad:").unwrap());
+                .join(setup.rid.as_ref().unwrap().strip_prefix("rad:").unwrap());
             fs::create_dir(&live).unwrap();
             fs::write(live.join("precious"), "winner").unwrap();
         }
@@ -259,8 +264,9 @@ fn uncertain_native_steps_without_readback_are_not_replayed() {
         ("RemoteLinked", "native_seed"),
     ] {
         let f = paused(boundary);
-        let mut op = weforge::state::load(&f.journal()).unwrap();
-        op.transition(step, weforge::state::Transition::Uncertain)
+        let mut setup = weforge::state::load(&f.journal()).unwrap();
+        setup
+            .transition(step, weforge::state::Transition::Uncertain)
             .unwrap();
         let e = run(request(), &mut f.env()).unwrap_err();
         assert_eq!(e.code, "state_conflict", "{step}");
@@ -353,9 +359,9 @@ fn adopted_native_link_adds_only_owned_remote_configuration() {
         env
     })
     .unwrap();
-    let op = weforge::state::load(&f.journal()).unwrap();
+    let setup = weforge::state::load(&f.journal()).unwrap();
     let mut after = local_config(&f, &path);
-    for (key, expected) in expected_adopted_remote(&op) {
+    for (key, expected) in expected_adopted_remote(&setup) {
         assert_eq!(after.remove(&key), Some(expected), "{key}");
     }
     assert_eq!(
@@ -363,17 +369,17 @@ fn adopted_native_link_adds_only_owned_remote_configuration() {
         Some(vec![f.journal().to_string_lossy().into_owned()])
     );
     assert_eq!(after, before);
-    assert_eq!(ready.initial_commit, op.initial_commit);
+    assert_eq!(ready.initial_commit, setup.initial_commit);
 
     let config = local_config(&f, &path);
     let mut env = f.env();
     env.cwd = path.join("sub");
-    let rerun = run(Request::default(), &mut env).unwrap();
+    let rerun = run(SetupRequest::default(), &mut env).unwrap();
     assert_eq!(rerun.rid, ready.rid);
     assert_eq!(rerun.initial_commit, ready.initial_commit);
     assert_eq!(local_config(&f, &path), config);
 
-    let conflict = Request {
+    let conflict = SetupRequest {
         private: Some(false),
         ..Default::default()
     };
@@ -401,7 +407,7 @@ fn adopted_native_link_recovers_complete_readback_and_diagnoses_partial_configur
                     Boundary::StorageRenamed
                 }
             {
-                Err(SetupError::interrupted())
+                Err(Error::interrupted())
             } else {
                 Ok(())
             }
@@ -410,8 +416,8 @@ fn adopted_native_link_recovers_complete_readback_and_diagnoses_partial_configur
             run(adoption_request(), &mut env).unwrap_err().code,
             "interrupted"
         );
-        let op = weforge::state::load(&f.journal()).unwrap();
-        let expected = expected_adopted_remote(&op);
+        let setup = weforge::state::load(&f.journal()).unwrap();
+        let expected = expected_adopted_remote(&setup);
         if complete {
             let ready = run(adoption_request(), &mut {
                 let mut env = f.env();
@@ -419,7 +425,7 @@ fn adopted_native_link_recovers_complete_readback_and_diagnoses_partial_configur
                 env
             })
             .unwrap();
-            assert_eq!(ready.rid, op.rid);
+            assert_eq!(ready.rid, setup.rid);
             assert_eq!(
                 f.git(&path, &["config", "--get", "push.default"]).stdout,
                 b"simple\n"
@@ -467,7 +473,7 @@ fn adopted_partial_native_link_with_recorded_transition_reports_exact_recovery()
         env.cwd = path.clone();
         env.fault_hook = Some(Box::new(|boundary, _| {
             if boundary == Boundary::StorageRenamed {
-                Err(SetupError::interrupted())
+                Err(Error::interrupted())
             } else {
                 Ok(())
             }
@@ -476,9 +482,9 @@ fn adopted_partial_native_link_with_recorded_transition_reports_exact_recovery()
             run(adoption_request(), &mut env).unwrap_err().code,
             "interrupted"
         );
-        let mut op = weforge::state::load(&f.journal()).unwrap();
-        let expected = expected_adopted_remote(&op);
-        op.transition("native_link", transition).unwrap();
+        let mut setup = weforge::state::load(&f.journal()).unwrap();
+        let expected = expected_adopted_remote(&setup);
+        setup.transition("native_link", transition).unwrap();
         assert!(
             f.git(&path, &["config", &expected[0].0, &expected[0].1[0]])
                 .status
@@ -538,7 +544,7 @@ fn adopted_native_link_accepts_semantically_equivalent_fetch_order() {
     let config = local_config(&f, &path);
     let mut env = f.env();
     env.cwd = path;
-    let rerun = run(Request::default(), &mut env).unwrap();
+    let rerun = run(SetupRequest::default(), &mut env).unwrap();
     assert_eq!(rerun.rid, ready.rid);
     assert_eq!(local_config(&f, &env.cwd), config);
 }
@@ -609,7 +615,7 @@ fn ready_json_and_human_report_have_complete_v1_contract() {
     let f = Fixture::new();
     let ready = run(request(), &mut f.env()).unwrap();
     let path = f.parent.join("my-project");
-    let op = f.state();
+    let setup = f.state();
     let steps = serde_json::json!([
         format!("cd '{}'", path.display()),
         "rad .",
@@ -619,7 +625,7 @@ fn ready_json_and_human_report_have_complete_v1_contract() {
     ]);
     let expected = serde_json::json!({
         "schema_version": 1, "status": "ready", "path": path,
-        "rid": op["rid"], "visibility": "private", "initial_commit": op["initial_commit"],
+        "rid": setup["rid"], "visibility": "private", "initial_commit": setup["initial_commit"],
         "warnings": [], "error": null, "resume": null, "next_steps": steps
     });
     let json: serde_json::Value =
@@ -631,7 +637,7 @@ fn ready_json_and_human_report_have_complete_v1_contract() {
         format!(
             "Status: ready\nPath: {}\nVisibility: Private\nRID: {}\nNext: cd '{}'\nNext: rad .\nNext: Read CONTRIBUTING.md for the contribution workflow.\nNext: Run rad inspect --identity to inspect private access.\nNext: Commit your changes and run git push rad to update local Radicle storage.\n",
             path.display(),
-            op["rid"].as_str().unwrap(),
+            setup["rid"].as_str().unwrap(),
             path.display()
         )
     );
@@ -663,14 +669,14 @@ fn completed_link_with_a_new_push_override_is_not_ready() {
 fn replaced_staging_parent_is_not_published() {
     let f = Fixture::new();
     let mut env = f.env();
-    env.fault_hook = Some(Box::new(|b, op| {
+    env.fault_hook = Some(Box::new(|b, setup| {
         if format!("{b:?}") == "ScratchInitialized" {
-            let parent = op.profile.as_ref().unwrap().join("storage");
-            let staging = parent.join(format!(".weforge-{}", op.id));
+            let parent = setup.profile.as_ref().unwrap().join("storage");
+            let staging = parent.join(format!(".weforge-{}", setup.id));
             let saved = parent.join("saved-staging");
             fs::rename(&staging, &saved).unwrap();
             fs::create_dir(&staging).unwrap();
-            let rid = op.rid.as_ref().unwrap().strip_prefix("rad:").unwrap();
+            let rid = setup.rid.as_ref().unwrap().strip_prefix("rad:").unwrap();
             fs::rename(saved.join(rid), staging.join(rid)).unwrap();
         }
         Ok(())
@@ -687,32 +693,33 @@ fn replaced_staging_parent_is_not_published() {
 fn native_stage_never_exposes_a_public_identity() {
     let f = Fixture::new();
     let mut env = f.env();
-    env.fault_hook = Some(Box::new(|b, op| {
+    env.fault_hook = Some(Box::new(|b, setup| {
         match format!("{b:?}").as_str() {
             "DocumentRecorded" => {
-                let doc: serde_json::Value =
-                    serde_json::from_str(op.prepared_identity.as_ref().unwrap().as_str().unwrap())
-                        .unwrap();
+                let doc: serde_json::Value = serde_json::from_str(
+                    setup.prepared_identity.as_ref().unwrap().as_str().unwrap(),
+                )
+                .unwrap();
                 assert_eq!(doc["visibility"]["type"], "private");
-                assert_eq!(doc["delegates"], serde_json::json!([op.did]));
+                assert_eq!(doc["delegates"], serde_json::json!([setup.did]));
                 assert_eq!(doc["threshold"], 1);
             }
             "ScratchInitialized" | "StorageRenamed" => {
-                let storage = op.profile.as_ref().unwrap().join("storage");
-                let leaf = op.rid.as_ref().unwrap().strip_prefix("rad:").unwrap();
+                let storage = setup.profile.as_ref().unwrap().join("storage");
+                let leaf = setup.rid.as_ref().unwrap().strip_prefix("rad:").unwrap();
                 let root = if format!("{b:?}") == "ScratchInitialized" {
-                    storage.join(format!(".weforge-{}", op.id)).join(leaf)
+                    storage.join(format!(".weforge-{}", setup.id)).join(leaf)
                 } else {
                     storage.join(leaf)
                 };
-                let process = weforge::process::Processes::new(&op.home);
+                let process = weforge::process::Processes::new(&setup.home);
                 let output = process
                     .git(&root, &["show", "refs/rad/id:embeds/radicle.json"])
                     .unwrap();
                 assert!(output.status.success());
                 let doc: serde_json::Value = serde_json::from_str(&output.stdout).unwrap();
                 assert_eq!(doc["visibility"]["type"], "private");
-                assert_eq!(doc["delegates"], serde_json::json!([op.did]));
+                assert_eq!(doc["delegates"], serde_json::json!([setup.did]));
                 assert_eq!(doc["threshold"], 1);
             }
             _ => {}
@@ -742,16 +749,16 @@ fn matching_native_link_to_owned_published_storage_reconciles_without_rewriting(
     let f = paused("StorageRenamed");
     let p = f.parent.join("my-project");
     let env = f.env();
-    let op = weforge::state::load(&f.journal()).unwrap();
+    let setup = weforge::state::load(&f.journal()).unwrap();
     let result = env
         .processes
         .execute(
             &p,
-            op.tools["rad"].to_str().unwrap(),
+            setup.tools["rad"].to_str().unwrap(),
             &[
                 "init",
                 "--existing",
-                op.rid.as_deref().unwrap(),
+                setup.rid.as_deref().unwrap(),
                 "--no-confirm",
                 "--set-upstream",
             ],
@@ -762,16 +769,21 @@ fn matching_native_link_to_owned_published_storage_reconciles_without_rewriting(
     let before = fs::read(p.join(".git/config")).unwrap();
     let ready = run(request(), &mut f.env())
         .expect("matching link to owned published storage should reconcile");
-    assert_eq!(ready.rid, op.rid);
+    assert_eq!(ready.rid, setup.rid);
     assert_eq!(fs::read(p.join(".git/config")).unwrap(), before);
 }
 
 #[test]
 fn owned_incomplete_native_staging_rebuilds_from_saved_document() {
     let f = paused("ScratchInitialized");
-    let op = weforge::state::load(&f.journal()).unwrap();
-    let prepared = staged_repository(&op);
-    let key = op.did.as_ref().unwrap().strip_prefix("did:key:").unwrap();
+    let setup = weforge::state::load(&f.journal()).unwrap();
+    let prepared = staged_repository(&setup);
+    let key = setup
+        .did
+        .as_ref()
+        .unwrap()
+        .strip_prefix("did:key:")
+        .unwrap();
     for name in [
         format!("refs/namespaces/{key}/refs/heads/main"),
         format!("refs/namespaces/{key}/refs/rad/sigrefs"),
@@ -790,31 +802,32 @@ fn owned_incomplete_native_staging_rebuilds_from_saved_document() {
         resumed.unwrap_err().message
     );
     let after = weforge::state::load(&f.journal()).unwrap();
-    let old = op.native_directory.as_ref().unwrap();
+    let old = setup.native_directory.as_ref().unwrap();
     let backup = prepared
         .parent()
         .unwrap()
         .join(format!(".incomplete-{}-{}", old.device, old.inode));
     assert_eq!(&weforge::state::FileIdentity::read(&backup).unwrap(), old);
-    assert_ne!(after.native_directory, op.native_directory);
-    assert_eq!(after.rid, op.rid);
-    assert_eq!(after.prepared_identity, op.prepared_identity);
-    assert_eq!(after.initial_commit, op.initial_commit);
+    assert_ne!(after.native_directory, setup.native_directory);
+    assert_eq!(after.rid, setup.rid);
+    assert_eq!(after.prepared_identity, setup.prepared_identity);
+    assert_eq!(after.initial_commit, setup.initial_commit);
     let branch = format!("refs/namespaces/{key}/refs/heads/main");
     let readback = f.git(&stored(&f), &["rev-parse", &branch]);
     assert_eq!(
         String::from_utf8(readback.stdout).unwrap().trim(),
-        op.initial_commit.unwrap()
+        setup.initial_commit.unwrap()
     );
 }
 
-fn staged_repository(op: &weforge::state::Operation) -> std::path::PathBuf {
-    op.profile
+fn staged_repository(setup: &weforge::state::Setup) -> std::path::PathBuf {
+    setup
+        .profile
         .as_ref()
         .unwrap()
         .join("storage")
-        .join(format!(".weforge-{}", op.id))
-        .join(op.rid.as_ref().unwrap().strip_prefix("rad:").unwrap())
+        .join(format!(".weforge-{}", setup.id))
+        .join(setup.rid.as_ref().unwrap().strip_prefix("rad:").unwrap())
 }
 
 #[test]
@@ -824,7 +837,7 @@ fn trustworthy_native_effects_retain_intent_until_readback() {
     let evidence = observed.clone();
     let f = Fixture::new();
     let mut env = f.env();
-    env.fault_hook = Some(Box::new(move |b, op| {
+    env.fault_hook = Some(Box::new(move |b, setup| {
         let step = match format!("{b:?}").as_str() {
             "ScratchInitialized" => "native_init",
             "StorageRenamed" => "native_publish",
@@ -832,7 +845,7 @@ fn trustworthy_native_effects_retain_intent_until_readback() {
             "PolicySet" => "native_seed",
             _ => return Ok(()),
         };
-        let durable = weforge::state::load(&op.journal()).unwrap();
+        let durable = weforge::state::load(&setup.journal()).unwrap();
         evidence
             .lock()
             .unwrap()
@@ -850,14 +863,14 @@ fn trustworthy_native_effects_retain_intent_until_readback() {
             ("native_seed".into(), intent),
         ]
     );
-    let op = weforge::state::load(&f.journal()).unwrap();
+    let setup = weforge::state::load(&f.journal()).unwrap();
     for step in [
         "native_init",
         "native_publish",
         "native_link",
         "native_seed",
     ] {
-        assert!(op.complete(step));
+        assert!(setup.complete(step));
     }
 }
 
@@ -923,10 +936,10 @@ fn unsuccessful_native_link_is_uncertain_and_requires_complete_readback() {
         .unwrap();
         fs::set_permissions(&tool, fs::Permissions::from_mode(0o700)).unwrap();
         let mut env = f.env();
-        env.fault_hook = Some(Box::new(|b, op| {
+        env.fault_hook = Some(Box::new(|b, setup| {
             if format!("{b:?}") == "RemoteLinked" {
                 assert_eq!(
-                    weforge::state::load(&op.journal()).unwrap().transitions["native_link"],
+                    weforge::state::load(&setup.journal()).unwrap().transitions["native_link"],
                     weforge::state::Transition::Uncertain
                 );
             }
@@ -957,8 +970,8 @@ fn staging_rebuild_preserves_and_rejects_unknown_replaced_or_changed_state() {
         "unrecorded-owner",
     ] {
         let f = paused("NativeIdentityInitialized");
-        let mut op = weforge::state::load(&f.journal()).unwrap();
-        let prepared = staged_repository(&op);
+        let mut setup = weforge::state::load(&f.journal()).unwrap();
+        let prepared = staged_repository(&setup);
         match kind {
             "foreign-file" => fs::write(prepared.join("precious"), "user content").unwrap(),
             "replaced-inode" => {
@@ -973,7 +986,12 @@ fn staging_rebuild_preserves_and_rejects_unknown_replaced_or_changed_state() {
                         .status
                         .success()
                 );
-                let key = op.did.as_ref().unwrap().strip_prefix("did:key:").unwrap();
+                let key = setup
+                    .did
+                    .as_ref()
+                    .unwrap()
+                    .strip_prefix("did:key:")
+                    .unwrap();
                 let spec = format!("HEAD:refs/namespaces/{key}/refs/heads/main");
                 assert!(
                     f.git(&prepared, &["fetch", p.to_str().unwrap(), &spec])
@@ -982,8 +1000,8 @@ fn staging_rebuild_preserves_and_rejects_unknown_replaced_or_changed_state() {
                 );
             }
             _ => {
-                op.native_directory = None;
-                op.save().unwrap();
+                setup.native_directory = None;
+                setup.save().unwrap();
             }
         }
         let before = weforge::state::FileIdentity::read(&prepared).unwrap();

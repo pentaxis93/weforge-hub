@@ -23,12 +23,13 @@ and collaboration through the supported agents.
 | --- | --- |
 | `weforge new <name>` | Create a project directory, initialize Git, generate collaboration files and an initial commit, and complete Radicle and WeForge setup. An unrelated existing directory is an error. |
 | `weforge init` | Set up an existing Git working tree while preserving its history and work. A directory without a Git repository is an error. |
+| `weforge remove [RID]` | Target the current Radicle checkout or an explicit `rad:z…` repository ID. Ask `[y/N]` before deleting only the seed's copy; automation supplies `--yes`. The local repository and other nodes' copies stay unchanged. |
 
 A repository initialized with Radicle before WeForge setup is an error for
 `init`. Recognize interrupted WeForge setup as a separate case: rerunning `new`
 from the same parent, or `init` inside the created repository, resumes that work.
 
-Both commands automatically commit their setup changes. Provide an override for
+Both setup commands automatically commit their setup changes. Provide an override for
 users managing commits themselves. If a repository has no commits and automatic
 commits are disabled, explain the missing initial-commit prerequisite and stop
 before Radicle initialization.
@@ -137,25 +138,27 @@ versions, and installation mechanisms remain to be selected and verified.
 ## Completion and recovery
 
 Private setup completes when the local repository is usable and its private
-visibility is verified. Public setup additionally verifies that the WeForge seed
-has obtained the intended initial repository state, including the initial commit.
-A subscription acknowledgement or repository identity alone is insufficient.
+visibility is verified. Public setup additionally waits for the WeForge seed to
+verify its copy against the recorded initial commit on the creator's branch. An
+accepted registry add or repository identity alone is insufficient.
 
 Report readiness, path, repository ID, visibility, and useful next steps. When
 setup remains incomplete, report that accurately, preserve completed work, and
 provide a concrete resume command. Local work remains usable after a seed timeout.
 
-Resume the same repository and subscription, retaining the setup's visibility,
+Resume the same repository and registry target, retaining the setup's visibility,
 identity, scaffolding choices, initial commit, and repository ID. Preserve edits
 and commits made after interruption. Seed completion concerns the initial state
-selected for that setup operation. Check existing subscription progress before
-requesting remaining work, including after an accepted request's response is lost.
+selected for that setup operation. Check the registry's status before requesting
+remaining work, including after an accepted request's response is lost.
 
 Recognize interrupted work even before Git or Radicle initialization has finished.
 An existing directory is resumable by `new` only when it belongs to that interrupted
 setup. Conflicting explicit options explain the recorded choice and produce an
 error. Unexpected conflicting state must not be overwritten. A completed rerun
-reports the existing ready repository without duplicate setup work.
+reports the existing ready repository without duplicate setup work. For a
+completed public operation, it also reports the recorded confirmation and its
+date without contacting the seed.
 
 Allow three minutes per invocation for seed confirmation, retrying transient
 connections during that period. `--timeout <duration>` changes the seed waiting
@@ -173,7 +176,7 @@ Exact progress wording and prompt details are illustrative.
 | Newcomer without prerequisites | Run `weforge new my-project`; setup installs missing tools, creates an identity, supplies missing Git attribution, starts the node and configures login startup. Accept Public. Receive starter files, an initial commit, repository ID, and confirmation that the seed obtained the intended initial state. Next step: `cd my-project`. |
 | Existing project with documentation and dirty work | Run `weforge init`. Keep README, append collaboration guidance, and add missing integration paths. The setup commit includes only setup additions; existing history and application/instruction edits retain their staging state. The existing-files override preserves occupied paths and reports skipped integration. |
 | Private project | Run `weforge new my-project --private`. Reuse suitable tools and identity; create the same scaffold and a private repository. Report `Ready: my-project`, `Visibility: Private`, and its ID once local readiness is verified. The creator controls later sharing. |
-| Lost public connection | After local setup, report that seed receipt could not be confirmed within `3m`, that local work can continue, and that `weforge new my-project` resumes setup. A rerun or `weforge init` inside `my-project` reuses the same ID and subscription and reports readiness after confirming the recorded initial state. |
+| Lost public connection | After local setup, report that seed confirmation could not be obtained within `3m`, that local work can continue, and that `weforge new my-project` resumes setup. A rerun or `weforge init` inside `my-project` reuses the same ID and registry target and reports readiness after confirming the recorded initial state. |
 
 ### Observable acceptance conditions
 
@@ -190,9 +193,9 @@ Exact progress wording and prompt details are illustrative.
    files. Check existing-file overrides, collisions, and duplicate-free reruns.
 5. Interrupt local setup and public setup, lose a seed acknowledgement, and resume
    after subsequent user work. Verify the same intended repository and initial
-   state, preserved user work, and one subscription. Conflicts identify recovery
+   state, preserved user work, and one registry listing. Conflicts identify recovery
    actions without overwriting unexpected changes.
-6. Verify local private readiness and public initial-state receipt separately.
+6. Verify local private readiness and public initial-state confirmation separately.
    Exercise timeout, transient retries, and a changed timeout on resumption.
 7. Verify setup and node lifecycle on each supported platform. Verify instruction
    and skill discovery and relevant invocation in fresh Codex and Claude Code
@@ -201,22 +204,25 @@ Exact progress wording and prompt details are illustrative.
 
 ## Seed integration dependency and growth
 
-Public setup depends on a service for the WeForge seed that accepts individual
-repository subscriptions and supplies progress and evidence of initial-state
-receipt. Radicle handles repository transfer and native authorization. The CLI
-and service need a defined interface, connectivity from the creator's node, and
-completion evidence; these require coordinated design with `weforge-seed-tools`.
+Public setup uses the WeForge seed's registry, the defined interface for adding
+and removing individual repositories and reading their status. Its contract is
+`weforge-seed-tools` `contracts/registry.md` (revision `55257d2`).
+The seed verifies its copy against the recorded initial commit before the CLI
+reports public readiness. Radicle handles repository transfer and native
+authorization; the creator's node must be able to connect to the seed.
+Configurable alternative endpoints have not been established as an MVP
+requirement; `WEFORGE_REGISTRY_CONFIG` is a development and testing aid only.
 
-Operate on individual subscriptions identified by repository ID with bounded
+Operate on individual repository records identified by repository ID with bounded
 processing and durable recovery. Adding one repository must not load or rewrite
-the entire subscription collection. Another contributor identity does not require
-another subscription for the same repository. Any broad audits should be separate
-and incremental, and any operator reconciliation must respect service-accepted
-subscriptions. Indexed access should support individual operations where applicable.
+the entire collection. Another contributor identity does not require another
+record for the same repository. Any broad audits should be separate and
+incremental, and any operator reconciliation must respect registry-accepted
+requests. Indexed access should support individual operations where applicable.
 
 Keep the CLI/service interface stable as the ecosystem grows, preserving repository
 identity and user workflows when seeding infrastructure changes. Measure capacity
-for subscription records and repository storage/transfer separately. Ecosystem
+for registry records and repository storage/transfer separately. Ecosystem
 growth expectations do not establish a numeric capacity promise for the MVP seed.
 
 ## Proposals and open decisions
@@ -241,9 +247,3 @@ The following are inputs to later design, not an approved implementation contrac
 - **Platforms:** select bundling versus installation, artifact verification and
   distribution, tool versions, platform minimums, service/startup mechanisms, and
   protected-key startup behavior using native protection options.
-- **Seed service:** a small HTTPS interface, Radicle-key authentication, asynchronous
-  progress, retries, and database-backed indexed records are proposals.
-  `PUT /v1/subscriptions/{rid}` and `GET /v1/subscriptions/{rid}` are illustrative.
-  Define API, authentication, acceptance policy, persistence, language/database,
-  connectivity, endpoint delivery, and receipt evidence. Configurable alternative
-  service endpoints have not been established as an MVP requirement.

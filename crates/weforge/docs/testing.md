@@ -24,23 +24,50 @@ Other cases in [tests/native.rs](../tests/native.rs) cover identity protection,
 private creation, adoption, recovery and node management. The legacy 1.10.2 case
 needs its own archive; inspect the case's prerequisites before running it.
 
-## Public creation and recovery
+## Public setup against the registry
 
-[tests/public_native.py](../tests/public_native.py) drives the built CLI against
-a disposable authenticated seed service and native Radicle nodes. Supply the
-seed-tools checkout and verified native executable explicitly:
+[tests/registry_native.rs](../tests/registry_native.rs) drives the built
+`weforge` against a loopback `seed-registry`, a `seed-list work` reconciler and
+disposable Radicle nodes. It covers public creation and adoption reaching a
+verified target status over the creator's own outbound connection, a lost add
+response, a timeout and its rerun, and removal by a delegate and a non-delegate.
+The registry links status to the Explorer at `https://weforge.build`, as
+production does, and the public cases check that the ready report shows that
+link; nothing requests it.
+Every profile lives under a short `/tmp/wf-…` directory with no preferred
+seeds, no configured connections and static peers, so no node contacts a public
+seed.
+
+Prerequisites:
+
+- `WEFORGE_SEED_TOOLS_BIN`: an absolute directory holding `seed-registry` and
+  `seed-list`, built from `weforge-seed-tools` at `55257d2`. Build them from a
+  clean clone, never from a working checkout:
+
+  ```sh
+  git clone /absolute/path/to/weforge-seed-tools /tmp/wst-5525
+  git -C /tmp/wst-5525 checkout --detach 55257d2
+  (cd /tmp/wst-5525 && CARGO_BUILD_JOBS=2 cargo build --release --locked)
+  ```
+
+- `WEFORGE_RADICLE_BIN`: an absolute directory holding `rad`, `radicle-node`
+  and `git-remote-rad` pinned to Radicle 1.10.3. The suite checks that
+  `rad --version` starts with `rad 1.10.3 (7e1cb406`; it accepts this
+  version-checked directory rather than verifying an archive.
+- `git` and `ssh-keygen` in `/usr/bin` or `/bin`.
+
+Every case is ignored by default and stops with a "missing prerequisite"
+message when a variable is unset. Run the cases one at a time:
 
 ```sh
 cargo build --locked
-WEFORGE_TEST_BIN="$PWD/target/debug/weforge" \
-WEFORGE_SEED_TOOLS=/absolute/path/to/weforge-seed-tools \
-RADICLE_TEST_BIN=/absolute/path/to/radicle-1.10.3/bin/rad \
-  python3 tests/public_native.py -v
+WEFORGE_SEED_TOOLS_BIN=/tmp/wst-5525/target/release \
+WEFORGE_RADICLE_BIN=/tmp/wst-bin/radicle-1.10.3/bin \
+  cargo test --locked --test registry_native -- --ignored --test-threads=1
 ```
 
-The fixture checks initial receipt, bounded timeout, lost responses, resumed
-work, protected keys and hostile service responses. It uses loopback TLS and
-a disposable CA; it does not qualify a production endpoint or deployment.
+A pass qualifies the client against a loopback registry and disposable nodes.
+It does not qualify the production deployment at `seed.weforge.build`.
 
 ## Manual collaboration checks
 

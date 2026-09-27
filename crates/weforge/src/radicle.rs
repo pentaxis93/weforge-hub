@@ -1,6 +1,6 @@
 //! Native Heartwood types are confined to this adapter.
 
-use crate::{process::Processes, report::SetupError};
+use crate::{process::Processes, report::Error};
 use ::radicle::{
     crypto::{SigningKey, signature::Signer as _, ssh::Keystore},
     node::Alias,
@@ -41,7 +41,7 @@ impl ProfileState {
     }
 }
 
-pub fn inspect_profile(path: &Path, passphrase: Option<&str>) -> Result<ProfileState, SetupError> {
+pub fn inspect_profile(path: &Path, passphrase: Option<&str>) -> Result<ProfileState, Error> {
     let mut processes = Processes::new(path.parent().unwrap_or(Path::new("/tmp")));
     if let Some(socket) = std::env::var_os("SSH_AUTH_SOCK") {
         processes.variables.insert("SSH_AUTH_SOCK".into(), socket);
@@ -53,7 +53,7 @@ pub fn inspect_profile_with(
     path: &Path,
     passphrase: Option<&str>,
     processes: &Processes,
-) -> Result<ProfileState, SetupError> {
+) -> Result<ProfileState, Error> {
     processes.check_cancelled()?;
     if !path.exists() {
         return Ok(ProfileState::Absent);
@@ -72,14 +72,14 @@ pub fn inspect_profile_with(
                 .is_valid_passphrase(&passphrase.to_owned().into())
                 .map_err(|_| partial())?
             {
-                return Err(SetupError::new(
+                return Err(Error::new(
                     crate::report::ErrorCode::CredentialRequired,
                     "The supplied Radicle credential does not unlock the existing identity.",
                 ));
             }
             exercise_signer(
                 SigningKey::load(&keystore, Some(passphrase.to_owned().into())).map_err(|_| {
-                    SetupError::new(
+                    Error::new(
                         crate::report::ErrorCode::CredentialRequired,
                         "The supplied Radicle credential could not load the existing signer.",
                     )
@@ -107,7 +107,7 @@ pub fn inspect_profile_with(
 fn agent_can_sign(
     public: &::radicle::crypto::PublicKey,
     processes: &Processes,
-) -> Result<bool, SetupError> {
+) -> Result<bool, Error> {
     let signer = NativeSigner::agent(public, processes)?;
     if signer.socket.is_none() {
         return Ok(false);
@@ -166,11 +166,11 @@ impl NativeSigner {
         &self,
         message: &[u8],
         deadline: std::time::Instant,
-    ) -> Result<[u8; 64], SetupError> {
+    ) -> Result<[u8; 64], Error> {
         self.check(deadline)?;
         let signature = if let Some(key) = &self.key {
             key.try_sign(message).map_err(|_| {
-                SetupError::new(
+                Error::new(
                     crate::report::ErrorCode::CredentialRequired,
                     "The native signer could not sign the seed request.",
                 )
@@ -181,10 +181,7 @@ impl NativeSigner {
         self.check(deadline)?;
         Ok(signature.to_bytes())
     }
-    fn agent(
-        public: &::radicle::crypto::PublicKey,
-        processes: &Processes,
-    ) -> Result<Self, SetupError> {
+    fn agent(public: &::radicle::crypto::PublicKey, processes: &Processes) -> Result<Self, Error> {
         Ok(Self {
             public: public.try_into().map_err(|_| partial())?,
             key: None,
@@ -197,27 +194,27 @@ impl NativeSigner {
             timeout: processes.probe_timeout,
         })
     }
-    fn check(&self, deadline: std::time::Instant) -> Result<(), SetupError> {
+    fn check(&self, deadline: std::time::Instant) -> Result<(), Error> {
         let signal = self.cancelled.load(std::sync::atomic::Ordering::Relaxed);
         if signal != 0 {
-            return Err(SetupError::signal(signal));
+            return Err(Error::signal(signal));
         }
         if std::time::Instant::now() >= deadline {
-            return Err(SetupError::new(
+            return Err(Error::new(
                 crate::report::ErrorCode::CredentialRequired,
                 "SSH-agent signing exceeded its execution deadline. Unlock a responsive signer or supply RAD_PASSPHRASE, then resume.",
             ));
         }
         Ok(())
     }
-    fn agent_sign(&self, message: &[u8]) -> Result<::radicle::crypto::Signature, SetupError> {
+    fn agent_sign(&self, message: &[u8]) -> Result<::radicle::crypto::Signature, Error> {
         self.agent_sign_before(message, std::time::Instant::now() + self.timeout)
     }
     fn agent_sign_before(
         &self,
         message: &[u8],
         deadline: std::time::Instant,
-    ) -> Result<::radicle::crypto::Signature, SetupError> {
+    ) -> Result<::radicle::crypto::Signature, Error> {
         use std::{
             io::{Read, Write},
             os::{
@@ -227,7 +224,7 @@ impl NativeSigner {
             time::{Duration, Instant},
         };
         let failed = || {
-            SetupError::new(
+            Error::new(
                 crate::report::ErrorCode::CredentialRequired,
                 "SSH-agent signing failed. Unlock the native key or supply RAD_PASSPHRASE, then resume.",
             )
@@ -270,7 +267,7 @@ impl NativeSigner {
         if result < 0 && std::io::Error::last_os_error().raw_os_error() != Some(libc::EINPROGRESS) {
             return Err(failed());
         }
-        let wait = |events| -> Result<(), SetupError> {
+        let wait = |events| -> Result<(), Error> {
             self.check(deadline)?;
             let mut descriptor = libc::pollfd {
                 fd: socket.as_raw_fd(),
@@ -317,7 +314,7 @@ impl NativeSigner {
                 Err(_) => return Err(failed()),
             }
         }
-        let read = |buffer: &mut [u8]| -> Result<(), SetupError> {
+        let read = |buffer: &mut [u8]| -> Result<(), Error> {
             let mut offset = 0;
             while offset < buffer.len() {
                 self.check(deadline)?;
@@ -378,24 +375,24 @@ pub fn authenticate_new(
     path: &Path,
     alias: &str,
     passphrase: Option<&str>,
-) -> Result<ProfileInfo, SetupError> {
+) -> Result<ProfileInfo, Error> {
     if path.exists() {
         return Err(partial());
     }
     if !rad.is_absolute() {
-        return Err(SetupError::new(
+        return Err(Error::new(
             crate::report::ErrorCode::StateConflict,
             "Native authentication requires the discovered absolute rad path.",
         ));
     }
     Alias::from_str(alias).map_err(|error| {
-        SetupError::new(
+        Error::new(
             crate::report::ErrorCode::InvalidInput,
             format!("Invalid native identity alias: {error}."),
         )
     })?;
     let program = rad.to_str().ok_or_else(|| {
-        SetupError::new(
+        Error::new(
             crate::report::ErrorCode::StateConflict,
             "Radicle path is not UTF-8.",
         )
@@ -416,7 +413,7 @@ pub fn authenticate_new(
         input.as_bytes(),
     )?;
     if !output.status.success() {
-        return Err(SetupError::new(
+        return Err(Error::new(
             crate::report::ErrorCode::CredentialRequired,
             "Native rad auth could not create and authenticate the Radicle identity.",
         ));
@@ -426,41 +423,41 @@ pub fn authenticate_new(
         .ok_or_else(partial)
 }
 
-fn exercise_signer(signer: SigningKey) -> Result<(), SetupError> {
+fn exercise_signer(signer: SigningKey) -> Result<(), Error> {
     signer
         .try_sign(b"weforge signer probe")
         .map(|_| ())
         .map_err(|_| {
-            SetupError::new(
+            Error::new(
                 crate::report::ErrorCode::CredentialRequired,
                 "The native signer could not sign.",
             )
         })
 }
 
-fn partial() -> SetupError {
-    SetupError::new(
+fn partial() -> Error {
+    Error::new(
         crate::report::ErrorCode::ProfilePartial,
         "The native Radicle profile is unreadable or partial; preserve it and repair it with native Radicle tools before resuming.",
     )
 }
 
 /// Validate the native DID, retaining its exact encoded public key for Git email.
-pub fn git_email_key(did: &str) -> Result<&str, SetupError> {
+pub fn git_email_key(did: &str) -> Result<&str, Error> {
     let parsed = ::radicle::identity::Did::from_str(did).map_err(|_| {
-        SetupError::new(
+        Error::new(
             crate::report::ErrorCode::StateConflict,
             "Invalid recorded native DID; restore the original profile and journal.",
         )
     })?;
     if parsed.to_string() != did {
-        return Err(SetupError::new(
+        return Err(Error::new(
             crate::report::ErrorCode::StateConflict,
             "Recorded native DID is not canonical.",
         ));
     }
     did.strip_prefix("did:key:").ok_or_else(|| {
-        SetupError::new(
+        Error::new(
             crate::report::ErrorCode::StateConflict,
             "Native DID has no did:key: prefix.",
         )
@@ -469,7 +466,7 @@ pub fn git_email_key(did: &str) -> Result<&str, SetupError> {
 
 use crate::{
     setup::{Boundary, Environment},
-    state::{self, FileIdentity, Operation, Origin, Transition},
+    state::{self, FileIdentity, Origin, Setup, Transition},
 };
 use ::radicle::{
     crypto::Signer as _,
@@ -483,49 +480,67 @@ use ::radicle::{
 };
 use std::{fs, os::unix::fs::DirBuilderExt};
 
-fn native_error(error: impl std::fmt::Display) -> SetupError {
+fn native_error(error: impl std::fmt::Display) -> Error {
     // Native errors can include paths, but never include secret key material.
     state::conflict(&format!(
         "Native repository readback or mutation failed: {error}. Preserve the recorded storage and inspect it with native Radicle tools before resuming."
     ))
 }
-fn required<'a>(value: &'a Option<String>, name: &str) -> Result<&'a str, SetupError> {
+fn required<'a>(value: &'a Option<String>, name: &str) -> Result<&'a str, Error> {
     value
         .as_deref()
         .ok_or_else(|| state::conflict(&format!("Missing recorded {name}.")))
 }
-fn profile(op: &Operation) -> Result<Home, SetupError> {
-    let path = op
+fn profile(setup: &Setup) -> Result<Home, Error> {
+    let path = setup
         .profile
         .as_ref()
         .ok_or_else(|| state::conflict("Missing recorded native profile."))?;
     state::plain_path(path)?;
     Home::load(path).map_err(native_error)
 }
-fn signer(op: &Operation, env: &Environment) -> Result<NativeSigner, SetupError> {
-    let home = profile(op)?;
+fn signer(setup: &Setup, env: &Environment) -> Result<NativeSigner, Error> {
+    let home = profile(setup)?;
     let info = inspect_profile_with(home.path(), env.passphrase.as_deref(), &env.processes)?
         .ready()
         .ok_or_else(partial)?;
-    if Some(&info.did) != op.did.as_ref() || info.path != *op.profile.as_ref().unwrap() {
+    if Some(&info.did) != setup.did.as_ref() || info.path != *setup.profile.as_ref().unwrap() {
         return Err(state::conflict(
             "Native profile differs from the recorded creator.",
         ));
     }
+    prepared_signer(&home, info.encrypted, env)
+}
+
+pub fn profile_signer(path: &Path, env: &Environment) -> Result<NativeSigner, Error> {
+    if !path.exists() {
+        return Err(Error::new(
+            crate::report::ErrorCode::MissingPrerequisite,
+            format!(
+                "No Radicle identity exists at {}; removal is signed by a delegate's key.",
+                path.display()
+            ),
+        ));
+    }
+    let home = Home::load(path).map_err(|_| partial())?;
+    let info = inspect_profile_with(path, env.passphrase.as_deref(), &env.processes)?
+        .ready()
+        .ok_or_else(partial)?;
+    prepared_signer(&home, info.encrypted, env)
+}
+
+fn prepared_signer(home: &Home, encrypted: bool, env: &Environment) -> Result<NativeSigner, Error> {
     let keys = Keystore::new(&home.keys());
     let public = keys
         .public_key()
         .map_err(native_error)?
         .ok_or_else(partial)?;
     let mut signer = NativeSigner::agent(&public, &env.processes)?;
-    if !info.encrypted || env.passphrase.is_some() {
+    if !encrypted || env.passphrase.is_some() {
         signer.key = Some(
             SigningKey::load(
                 &keys,
-                env.passphrase
-                    .clone()
-                    .filter(|_| info.encrypted)
-                    .map(Into::into),
+                env.passphrase.clone().filter(|_| encrypted).map(Into::into),
             )
             .map_err(native_error)?,
         );
@@ -534,7 +549,7 @@ fn signer(op: &Operation, env: &Environment) -> Result<NativeSigner, SetupError>
         .try_sign(b"weforge repository readiness")
         .map_err(|_| {
             env.processes.check_cancelled().err().unwrap_or_else(|| {
-                SetupError::new(
+                Error::new(
                     crate::report::ErrorCode::CredentialRequired,
                     "Unlock the recorded native signer before resuming.",
                 )
@@ -546,11 +561,11 @@ fn signer(op: &Operation, env: &Environment) -> Result<NativeSigner, SetupError>
 /// Prepare the recorded creator key for one foreground seed request.  This
 /// preserves profile/key selection and any protected-key handling already used
 /// by local readiness; callers receive no serializable key material.
-pub fn prepare_seed_signer(op: &Operation, env: &Environment) -> Result<NativeSigner, SetupError> {
-    signer(op, env)
+pub fn prepare_seed_signer(setup: &Setup, env: &Environment) -> Result<NativeSigner, Error> {
+    signer(setup, env)
 }
-fn saved_doc(op: &Operation) -> Result<Doc, SetupError> {
-    let bytes = op
+fn saved_doc(setup: &Setup) -> Result<Doc, Error> {
+    let bytes = setup
         .prepared_identity
         .as_ref()
         .and_then(serde_json::Value::as_str)
@@ -559,57 +574,57 @@ fn saved_doc(op: &Operation) -> Result<Doc, SetupError> {
         .and_then(RawDoc::verified)
         .map_err(native_error)?;
     let (oid, encoded) = doc.encode().map_err(native_error)?;
-    if encoded != bytes.as_bytes() || Some(RepoId::from(oid).to_string()) != op.rid {
+    if encoded != bytes.as_bytes() || Some(RepoId::from(oid).to_string()) != setup.rid {
         return Err(state::conflict(
             "Recorded identity bytes and RID differ; restore the original journal.",
         ));
     }
-    verify_access(&doc, op)?;
+    verify_access(&doc, setup)?;
     Ok(doc)
 }
-fn private_access(doc: &Doc, op: &Operation) -> Result<(), SetupError> {
-    let creator = Did::from_str(required(&op.did, "creator")?).map_err(native_error)?;
+fn private_access(doc: &Doc, setup: &Setup) -> Result<(), Error> {
+    let creator = Did::from_str(required(&setup.did, "creator")?).map_err(native_error)?;
     if !doc.delegates().is_only(&creator)
         || doc.threshold() != 1
         || !matches!(doc.visibility(), Visibility::Private { allow } if allow.iter().all(|did| did == &creator))
     {
         return Err(state::conflict(
-            "Native visibility or delegation changed. Preserve the owner's access choices; this operation cannot claim its original creator-only private readiness.",
+            "Native visibility or delegation changed. Preserve the owner's access choices; this setup cannot claim its original creator-only private readiness.",
         ));
     }
     Ok(())
 }
-fn public_access(doc: &Doc, op: &Operation) -> Result<(), SetupError> {
-    let creator = Did::from_str(required(&op.did, "creator")?).map_err(native_error)?;
+fn public_access(doc: &Doc, setup: &Setup) -> Result<(), Error> {
+    let creator = Did::from_str(required(&setup.did, "creator")?).map_err(native_error)?;
     if !doc.delegates().is_only(&creator)
         || doc.threshold() != 1
         || !matches!(doc.visibility(), Visibility::Public)
     {
         return Err(state::conflict(
-            "Native public visibility or delegation changed; this operation cannot claim public local readiness.",
+            "Native public visibility or delegation changed; this setup cannot claim public local readiness.",
         ));
     }
     Ok(())
 }
-fn verify_access(doc: &Doc, op: &Operation) -> Result<(), SetupError> {
-    if op.policy.private {
-        private_access(doc, op)
+fn verify_access(doc: &Doc, setup: &Setup) -> Result<(), Error> {
+    if setup.choices.private {
+        private_access(doc, setup)
     } else {
-        public_access(doc, op)
+        public_access(doc, setup)
     }
 }
-fn repository_paths(op: &Operation) -> Result<(PathBuf, PathBuf, PathBuf), SetupError> {
-    let rid = RepoId::from_str(required(&op.rid, "RID")?).map_err(native_error)?;
-    let storage = profile(op)?.storage();
+fn repository_paths(setup: &Setup) -> Result<(PathBuf, PathBuf, PathBuf), Error> {
+    let rid = RepoId::from_str(required(&setup.rid, "RID")?).map_err(native_error)?;
+    let storage = profile(setup)?.storage();
     state::plain_path(&storage)?;
-    let staging = storage.join(format!(".weforge-{}", op.id));
+    let staging = storage.join(format!(".weforge-{}", setup.id));
     let leaf = rid.to_string().trim_start_matches("rad:").to_owned();
     Ok((storage.join(&leaf), staging.join(&leaf), staging))
 }
-fn check_worktree(op: &Operation) -> Result<(), SetupError> {
+fn check_worktree(setup: &Setup) -> Result<(), Error> {
     for (path, expected) in [
-        (&op.path, &op.directory),
-        (&op.path.join(".git"), &op.git_directory),
+        (&setup.path, &setup.directory),
+        (&setup.path.join(".git"), &setup.git_directory),
     ] {
         state::plain_path(path)?;
         if Some(FileIdentity::read(path)?) != *expected {
@@ -618,14 +633,14 @@ fn check_worktree(op: &Operation) -> Result<(), SetupError> {
             ));
         }
     }
-    state::plain_path(&op.path.join(".git/config"))
+    state::plain_path(&setup.path.join(".git/config"))
 }
-fn verify_storage(op: &Operation, path: &Path) -> Result<(), SetupError> {
+fn verify_storage(setup: &Setup, path: &Path) -> Result<(), Error> {
     state::plain_path(path)?;
-    let rid = RepoId::from_str(required(&op.rid, "RID")?).map_err(native_error)?;
+    let rid = RepoId::from_str(required(&setup.rid, "RID")?).map_err(native_error)?;
     let repo = Repository::open(path, rid).map_err(native_error)?;
     let identity = repo.identity().map_err(native_error)?;
-    let expected = saved_doc(op)?;
+    let expected = saved_doc(setup)?;
     if identity.root().doc.encode().map_err(native_error)?.1
         != expected.encode().map_err(native_error)?.1
     {
@@ -633,16 +648,16 @@ fn verify_storage(op: &Operation, path: &Path) -> Result<(), SetupError> {
             "Native identity root does not match the recorded private document.",
         ));
     }
-    verify_access(identity.doc(), op)?;
-    verify_access(&repo.identity_doc().map_err(native_error)?.doc, op)?;
+    verify_access(identity.doc(), setup)?;
+    verify_access(&repo.identity_doc().map_err(native_error)?.doc, setup)?;
     if !repo.validate().map_err(native_error)?.0.is_empty() {
         return Err(state::conflict(
             "Native signed references or identity validation failed.",
         ));
     }
-    let key = git_email_key(required(&op.did, "creator")?)?;
-    let branch = required(&op.branch, "branch")?;
-    let initial = git::raw::Oid::from_str(required(&op.initial_commit, "initial commit")?)
+    let key = git_email_key(required(&setup.did, "creator")?)?;
+    let branch = required(&setup.branch, "branch")?;
+    let initial = git::raw::Oid::from_str(required(&setup.initial_commit, "initial commit")?)
         .map_err(native_error)?;
     let head = repo
         .raw()
@@ -662,29 +677,29 @@ fn verify_storage(op: &Operation, path: &Path) -> Result<(), SetupError> {
     Ok(())
 }
 fn initialize_storage(
-    op: &mut Operation,
+    setup: &mut Setup,
     env: &mut Environment,
     staging: &Path,
-) -> Result<(), SetupError> {
-    let signer = signer(op, env)?;
+) -> Result<(), Error> {
+    let signer = signer(setup, env)?;
     let info = UserInfo {
-        alias: Alias::from_str(&op.policy.alias).map_err(native_error)?,
+        alias: Alias::from_str(&setup.choices.alias).map_err(native_error)?,
         key: *signer.public_key(),
     };
-    let (_, prepared, _) = repository_paths(op)?;
+    let (_, prepared, _) = repository_paths(setup)?;
     if !state::exists(&prepared)? {
         fs::DirBuilder::new()
             .mode(0o700)
             .create(&prepared)
             .map_err(state::io_error)?;
         state::sync_dir(staging)?;
-        op.native_directory = Some(FileIdentity::read(&prepared)?);
-        op.save()?;
+        setup.native_directory = Some(FileIdentity::read(&prepared)?);
+        setup.save()?;
     }
-    check_staging(op, staging, &prepared)?;
-    env.checkpoint(Boundary::NativeDirectoryPrepared, op)?;
+    check_staging(setup, staging, &prepared)?;
+    env.checkpoint(Boundary::NativeDirectoryPrepared, setup)?;
     let storage = Storage::open(staging, info).map_err(native_error)?;
-    let doc = saved_doc(op)?;
+    let doc = saved_doc(setup)?;
     // Lower-level native init consumes the exact saved document. Unlike rad::init,
     // this does not invoke an unbounded Git child inheriting the operator's HOME.
     let (repo, identity) = Repository::init(&doc, &storage, &signer).map_err(|e| {
@@ -693,13 +708,13 @@ fn initialize_storage(
             .err()
             .unwrap_or_else(|| native_error(e))
     })?;
-    env.checkpoint(Boundary::NativeIdentityInitialized, op)?;
-    check_worktree(op)?;
+    env.checkpoint(Boundary::NativeIdentityInitialized, setup)?;
+    check_worktree(setup)?;
     let namespace = format!(
         "{}:refs/namespaces/{}/refs/heads/{}",
-        required(&op.initial_commit, "initial commit")?,
+        required(&setup.initial_commit, "initial commit")?,
         signer.public_key(),
-        required(&op.branch, "branch")?
+        required(&setup.branch, "branch")?
     );
     let output = env.processes.git(
         repo.path(),
@@ -710,7 +725,8 @@ fn initialize_storage(
             "--no-tags",
             "--no-write-fetch-head",
             "--",
-            op.path
+            setup
+                .path
                 .to_str()
                 .ok_or_else(|| state::conflict("Project path is not UTF-8."))?,
             &namespace,
@@ -736,7 +752,7 @@ fn initialize_storage(
     })?;
     sync_tree(staging)
 }
-fn sync_tree(path: &Path) -> Result<(), SetupError> {
+fn sync_tree(path: &Path) -> Result<(), Error> {
     for entry in fs::read_dir(path).map_err(state::io_error)? {
         let entry = entry.map_err(state::io_error)?;
         let kind = entry.file_type().map_err(state::io_error)?;
@@ -753,150 +769,152 @@ fn sync_tree(path: &Path) -> Result<(), SetupError> {
     state::sync_dir(path)
 }
 
-pub fn ensure_repository(op: &mut Operation, env: &mut Environment) -> Result<(), SetupError> {
-    check_worktree(op)?;
-    signer(op, env)?;
-    if op.prepared_identity.is_none() && op.rid.is_none() {
-        let creator = Did::from_str(required(&op.did, "creator")?).map_err(native_error)?;
+pub fn ensure_repository(setup: &mut Setup, env: &mut Environment) -> Result<(), Error> {
+    check_worktree(setup)?;
+    signer(setup, env)?;
+    if setup.prepared_identity.is_none() && setup.rid.is_none() {
+        let creator = Did::from_str(required(&setup.did, "creator")?).map_err(native_error)?;
         let project = Project::new(
-            op.name.parse().map_err(native_error)?,
+            setup.name.parse().map_err(native_error)?,
             String::new(),
-            git::fmt::RefString::try_from(required(&op.branch, "branch")?).map_err(native_error)?,
+            git::fmt::RefString::try_from(required(&setup.branch, "branch")?)
+                .map_err(native_error)?,
         )
         .map_err(|_| state::conflict("Invalid native project name or default branch."))?;
-        let visibility = if op.policy.private {
+        let visibility = if setup.choices.private {
             Visibility::private([])
         } else {
             Visibility::Public
         };
         let doc = Doc::initial(project, creator, visibility);
         let (oid, bytes) = doc.encode().map_err(native_error)?;
-        op.prepared_identity = Some(serde_json::Value::String(
+        setup.prepared_identity = Some(serde_json::Value::String(
             String::from_utf8(bytes).map_err(native_error)?,
         ));
-        op.rid = Some(RepoId::from(oid).to_string());
-        op.transition("native_document", Transition::Complete)?;
-        env.checkpoint(Boundary::DocumentRecorded, op)?;
+        setup.rid = Some(RepoId::from(oid).to_string());
+        setup.transition("native_document", Transition::Complete)?;
+        env.checkpoint(Boundary::DocumentRecorded, setup)?;
     }
-    saved_doc(op)?;
-    let (live, prepared, staging) = repository_paths(op)?;
+    saved_doc(setup)?;
+    let (live, prepared, staging) = repository_paths(setup)?;
     if state::exists(&live)? {
-        if op.native_directory.as_ref() != Some(&FileIdentity::read(&live)?)
-            || !op.transitions.contains_key("native_publish")
+        if setup.native_directory.as_ref() != Some(&FileIdentity::read(&live)?)
+            || !setup.transitions.contains_key("native_publish")
         {
             return Err(state::conflict(
-                "The native RID already exists outside this operation. The same project name and creator produce the same RID; choose another name for a new project.",
+                "The native RID already exists outside this setup. The same project name and creator produce the same RID; choose another name for a new project.",
             ));
         }
-        verify_storage(op, &live)?;
-        if !op.complete("native_publish") {
+        verify_storage(setup, &live)?;
+        if !setup.complete("native_publish") {
             state::sync_dir(&staging)?;
             state::sync_dir(live.parent().unwrap())?;
         }
-        op.transition("native_publish", Transition::Complete)?;
+        setup.transition("native_publish", Transition::Complete)?;
     } else {
-        if op.complete("native_publish")
-            || op.transitions.contains_key("native_publish") && !state::exists(&prepared)?
+        if setup.complete("native_publish")
+            || setup.transitions.contains_key("native_publish") && !state::exists(&prepared)?
         {
             return Err(state::conflict(
                 "Published native repository is missing; restore the recorded storage. Initialization will not be repeated.",
             ));
         }
         if state::exists(&staging)? {
-            if op.native_staging.as_ref() != Some(&FileIdentity::read(&staging)?) {
+            if setup.native_staging.as_ref() != Some(&FileIdentity::read(&staging)?) {
                 return Err(state::conflict(
                     "Native staging storage has unknown ownership; preserve and inspect it.",
                 ));
             }
         } else {
-            if op.transitions.contains_key("native_staging") {
+            if setup.transitions.contains_key("native_staging") {
                 return Err(state::conflict(
                     "Recorded native staging disappeared; inspect it before resuming.",
                 ));
             }
-            op.transition("native_staging", Transition::Intent)?;
+            setup.transition("native_staging", Transition::Intent)?;
             state::private_dir(live.parent().unwrap())?;
             fs::DirBuilder::new()
                 .mode(0o700)
                 .create(&staging)
                 .map_err(state::io_error)?;
             state::sync_dir(live.parent().unwrap())?;
-            op.native_staging = Some(FileIdentity::read(&staging)?);
-            op.transition("native_staging", Transition::Complete)?;
+            setup.native_staging = Some(FileIdentity::read(&staging)?);
+            setup.transition("native_staging", Transition::Complete)?;
         }
-        if op.transitions.contains_key("native_init") {
-            if let Err(readback) = verify_storage(op, &prepared) {
-                if op.complete("native_init") || op.transitions.contains_key("native_publish") {
+        if setup.transitions.contains_key("native_init") {
+            if let Err(readback) = verify_storage(setup, &prepared) {
+                if setup.complete("native_init") || setup.transitions.contains_key("native_publish")
+                {
                     return Err(readback);
                 }
-                rebuild_staging(op, &staging, &prepared, &live)?;
-                op.transition("native_init", Transition::Intent)?;
-                let effect = initialize_storage(op, env, &staging);
+                rebuild_staging(setup, &staging, &prepared, &live)?;
+                setup.transition("native_init", Transition::Intent)?;
+                let effect = initialize_storage(setup, env, &staging);
                 finish_native_effect(
-                    op,
+                    setup,
                     env,
                     "native_init",
                     Boundary::ScratchInitialized,
                     effect,
-                    |op, _| verify_prepared(op, &staging, &prepared),
+                    |setup, _| verify_prepared(setup, &staging, &prepared),
                 )?;
             }
         } else {
-            op.transition("native_init", Transition::Intent)?;
-            let effect = initialize_storage(op, env, &staging);
+            setup.transition("native_init", Transition::Intent)?;
+            let effect = initialize_storage(setup, env, &staging);
             finish_native_effect(
-                op,
+                setup,
                 env,
                 "native_init",
                 Boundary::ScratchInitialized,
                 effect,
-                |op, _| verify_prepared(op, &staging, &prepared),
+                |setup, _| verify_prepared(setup, &staging, &prepared),
             )?;
         }
-        verify_prepared(op, &staging, &prepared)?;
-        if op.native_staging.as_ref() != Some(&FileIdentity::read(&staging)?) {
+        verify_prepared(setup, &staging, &prepared)?;
+        if setup.native_staging.as_ref() != Some(&FileIdentity::read(&staging)?) {
             return Err(state::conflict(
                 "Native staging parent was replaced; preserve the directories and restore recorded ownership before resuming.",
             ));
         }
         let observed = FileIdentity::read(&prepared)?;
-        if op
+        if setup
             .native_directory
             .as_ref()
             .is_some_and(|id| id != &observed)
         {
             return Err(state::conflict("Prepared native repository was replaced."));
         }
-        op.native_directory = Some(observed);
-        op.transition("native_init", Transition::Complete)?;
-        op.transition("native_publish", Transition::Intent)?;
+        setup.native_directory = Some(observed);
+        setup.transition("native_init", Transition::Complete)?;
+        setup.transition("native_publish", Transition::Intent)?;
         let effect = state::publish(&prepared, &live);
         finish_native_effect(
-            op,
+            setup,
             env,
             "native_publish",
             Boundary::StorageRenamed,
             effect,
-            |op, _| {
-                if op.native_directory.as_ref() != Some(&FileIdentity::read(&live)?) {
+            |setup, _| {
+                if setup.native_directory.as_ref() != Some(&FileIdentity::read(&live)?) {
                     return Err(state::conflict("Published native storage was replaced."));
                 }
-                verify_storage(op, &live)?;
+                verify_storage(setup, &live)?;
                 state::sync_dir(&staging)?;
                 state::sync_dir(live.parent().unwrap())
             },
         )?;
     }
-    ensure_link(op, env)?;
-    ensure_policy(op, env)?;
-    verify_repository(op, env)
+    ensure_link(setup, env)?;
+    ensure_policy(setup, env)?;
+    verify_repository(setup, env)
 }
 
-fn link_config(op: &Operation) -> Result<Vec<(String, Vec<String>)>, SetupError> {
-    let rid = RepoId::from_str(required(&op.rid, "RID")?).map_err(native_error)?;
-    let creator = Did::from_str(required(&op.did, "creator")?).map_err(native_error)?;
+fn link_config(setup: &Setup) -> Result<Vec<(String, Vec<String>)>, Error> {
+    let rid = RepoId::from_str(required(&setup.rid, "RID")?).map_err(native_error)?;
+    let creator = Did::from_str(required(&setup.did, "creator")?).map_err(native_error)?;
     let url = git::Url::from(rid);
-    let branch = required(&op.branch, "branch")?;
+    let branch = required(&setup.branch, "branch")?;
     let mut config = vec![
         ("remote.rad.url".into(), vec![url.to_string()]),
         (
@@ -911,7 +929,7 @@ fn link_config(op: &Operation) -> Result<Vec<(String, Vec<String>)>, SetupError>
             ],
         ),
     ];
-    if op.origin == Origin::Created {
+    if setup.origin == Origin::Created {
         config.extend([
             ("push.default".into(), vec!["upstream".into()]),
             (format!("branch.{branch}.remote"), vec!["rad".into()]),
@@ -923,8 +941,8 @@ fn link_config(op: &Operation) -> Result<Vec<(String, Vec<String>)>, SetupError>
     }
     Ok(config)
 }
-fn expected_link_message(op: &Operation) -> Result<String, SetupError> {
-    let entries = link_config(op)?
+fn expected_link_message(setup: &Setup) -> Result<String, Error> {
+    let entries = link_config(setup)?
         .into_iter()
         .filter(|(key, _)| key.starts_with("remote.rad."))
         .flat_map(|(key, values)| {
@@ -935,25 +953,25 @@ fn expected_link_message(op: &Operation) -> Result<String, SetupError> {
         .collect::<Vec<_>>()
         .join(", ");
     Ok(format!(
-        "Native working-copy configuration is partial or conflicts with this operation. Expected exactly these owned entries: {entries}. Before resuming, inspect local remote.rad configuration and restore these entries; unrelated Git configuration must remain unchanged."
+        "Native working-copy configuration is partial or conflicts with this setup. Expected exactly these owned entries: {entries}. Before resuming, inspect local remote.rad configuration and restore these entries; unrelated Git configuration must remain unchanged."
     ))
 }
-fn link_matches(op: &Operation, env: &Environment) -> Result<bool, SetupError> {
-    check_worktree(op)?;
+fn link_matches(setup: &Setup, env: &Environment) -> Result<bool, Error> {
+    check_worktree(setup)?;
     let mut forbidden = vec!["remote.rad.push".to_owned(), "remote.rad.mirror".into()];
-    if op.origin == Origin::Created {
+    if setup.origin == Origin::Created {
         forbidden.extend([
             "remote.pushDefault".into(),
-            format!("branch.{}.pushRemote", required(&op.branch, "branch")?),
+            format!("branch.{}.pushRemote", required(&setup.branch, "branch")?),
         ]);
     }
     for key in forbidden {
         let out = env
             .processes
-            .git(&op.path, &["config", "--get-all", &key])?;
+            .git(&setup.path, &["config", "--get-all", &key])?;
         if out.status.code() != Some(1) {
-            return Err(if op.origin == Origin::Adopted {
-                state::conflict(&expected_link_message(op)?)
+            return Err(if setup.origin == Origin::Adopted {
+                state::conflict(&expected_link_message(setup)?)
             } else {
                 state::conflict(&format!(
                     "Conflicting native push override {key}; preserve it and resolve the working-copy link before resuming."
@@ -962,46 +980,46 @@ fn link_matches(op: &Operation, env: &Environment) -> Result<bool, SetupError> {
         }
     }
     let mut complete = true;
-    for (key, mut expected) in link_config(op)? {
+    for (key, mut expected) in link_config(setup)? {
         let out = env
             .processes
-            .git(&op.path, &["config", "--get-all", &key])?;
+            .git(&setup.path, &["config", "--get-all", &key])?;
         if out.status.code() == Some(1) {
             complete = false;
             continue;
         }
         let mut values: Vec<_> = out.stdout.lines().map(str::to_owned).collect();
-        if op.origin == Origin::Adopted {
+        if setup.origin == Origin::Adopted {
             values.sort_unstable();
             expected.sort_unstable();
         }
         if !out.status.success() || values != expected {
-            return Err(if op.origin == Origin::Adopted {
-                state::conflict(&expected_link_message(op)?)
+            return Err(if setup.origin == Origin::Adopted {
+                state::conflict(&expected_link_message(setup)?)
             } else {
                 state::conflict(&format!(
-                    "Native working-copy configuration {key} conflicts with this operation; preserve it and restore the intended recorded link before resuming."
+                    "Native working-copy configuration {key} conflicts with this setup; preserve it and restore the intended recorded link before resuming."
                 ))
             });
         }
     }
     Ok(complete)
 }
-fn configure_adopted_link(op: &Operation) -> Result<(), SetupError> {
-    let rid = RepoId::from_str(required(&op.rid, "RID")?).map_err(native_error)?;
-    let creator = Did::from_str(required(&op.did, "creator")?).map_err(native_error)?;
+fn configure_adopted_link(setup: &Setup) -> Result<(), Error> {
+    let rid = RepoId::from_str(required(&setup.rid, "RID")?).map_err(native_error)?;
+    let creator = Did::from_str(required(&setup.did, "creator")?).map_err(native_error)?;
     let url = git::Url::from(rid);
     let push = url.clone().with_namespace(*creator.as_key());
-    let repo = git::raw::Repository::open(&op.path).map_err(native_error)?;
+    let repo = git::raw::Repository::open(&setup.path).map_err(native_error)?;
     git::configure_remote(&repo, "rad", &url, &push)
         .map(|_| ())
         .map_err(native_error)
 }
-fn ensure_link(op: &mut Operation, env: &mut Environment) -> Result<(), SetupError> {
-    if !link_matches(op, env)? {
-        if op.transitions.contains_key("native_link") {
-            return Err(if op.origin == Origin::Adopted {
-                state::conflict(&expected_link_message(op)?)
+fn ensure_link(setup: &mut Setup, env: &mut Environment) -> Result<(), Error> {
+    if !link_matches(setup, env)? {
+        if setup.transitions.contains_key("native_link") {
+            return Err(if setup.origin == Origin::Adopted {
+                state::conflict(&expected_link_message(setup)?)
             } else {
                 state::conflict(
                     "Native link has unresolved or changed configuration; inspect it before resuming. It will not be replayed automatically.",
@@ -1011,34 +1029,34 @@ fn ensure_link(op: &mut Operation, env: &mut Environment) -> Result<(), SetupErr
         // The native CLI refuses an existing remote, including a partial one.
         let remote = env
             .processes
-            .git(&op.path, &["config", "--get-regexp", "^remote\\.rad\\."])?;
+            .git(&setup.path, &["config", "--get-regexp", "^remote\\.rad\\."])?;
         if remote.status.success() {
-            return Err(if op.origin == Origin::Adopted {
-                state::conflict(&expected_link_message(op)?)
+            return Err(if setup.origin == Origin::Adopted {
+                state::conflict(&expected_link_message(setup)?)
             } else {
                 state::conflict(
                     "Working copy already has unrelated or partial Radicle setup; preserve it before resuming.",
                 )
             });
         }
-        op.transition("native_link", Transition::Intent)?;
-        check_worktree(op)?;
-        let effect = if op.origin == Origin::Adopted {
-            configure_adopted_link(op)
+        setup.transition("native_link", Transition::Intent)?;
+        check_worktree(setup)?;
+        let effect = if setup.origin == Origin::Adopted {
+            configure_adopted_link(setup)
         } else {
-            let rad = op
+            let rad = setup
                 .tools
                 .get("rad")
                 .and_then(|p| p.to_str())
                 .ok_or_else(|| state::conflict("Missing native command."))?;
             env.processes
                 .execute(
-                    &op.path,
+                    &setup.path,
                     rad,
                     &[
                         "init",
                         "--existing",
-                        required(&op.rid, "RID")?,
+                        required(&setup.rid, "RID")?,
                         "--no-confirm",
                         "--set-upstream",
                     ],
@@ -1055,29 +1073,29 @@ fn ensure_link(op: &mut Operation, env: &mut Environment) -> Result<(), SetupErr
                 })
         };
         finish_native_effect(
-            op,
+            setup,
             env,
             "native_link",
             Boundary::RemoteLinked,
             effect,
-            |op, env| {
-                if !link_matches(op, env)? {
+            |setup, env| {
+                if !link_matches(setup, env)? {
                     return Err(state::conflict(
                         "Native working-copy link could not be read back.",
                     ));
                 }
-                state::sync_file(&op.path.join(".git/config"))?;
-                state::sync_dir(&op.path.join(".git"))
+                state::sync_file(&setup.path.join(".git/config"))?;
+                state::sync_dir(&setup.path.join(".git"))
             },
         )?;
     }
-    op.transition("native_link", Transition::Complete)
+    setup.transition("native_link", Transition::Complete)
 }
-fn seeded(op: &Operation) -> Result<bool, SetupError> {
-    let home = profile(op)?;
+fn seeded(setup: &Setup) -> Result<bool, Error> {
+    let home = profile(setup)?;
     let store = policy::store::Store::reader(home.node().join(::radicle::node::POLICIES_DB_FILE))
         .map_err(native_error)?;
-    let rid = RepoId::from_str(required(&op.rid, "RID")?).map_err(native_error)?;
+    let rid = RepoId::from_str(required(&setup.rid, "RID")?).map_err(native_error)?;
     Ok(matches!(
         store.seed_policy(&rid).map_err(native_error)?,
         Some(policy::SeedPolicy {
@@ -1086,16 +1104,16 @@ fn seeded(op: &Operation) -> Result<bool, SetupError> {
         })
     ))
 }
-fn ensure_policy(op: &mut Operation, env: &mut Environment) -> Result<(), SetupError> {
-    if !seeded(op)? {
-        if op.transitions.contains_key("native_seed") {
+fn ensure_policy(setup: &mut Setup, env: &mut Environment) -> Result<(), Error> {
+    if !seeded(setup)? {
+        if setup.transitions.contains_key("native_seed") {
             return Err(state::conflict(
                 "Local seeding policy is missing or changed; inspect it with rad seed before resuming.",
             ));
         }
-        op.transition("native_seed", Transition::Intent)?;
-        let rid = RepoId::from_str(required(&op.rid, "RID")?).map_err(native_error)?;
-        let effect = profile(op)
+        setup.transition("native_seed", Transition::Intent)?;
+        let rid = RepoId::from_str(required(&setup.rid, "RID")?).map_err(native_error)?;
+        let effect = profile(setup)
             .and_then(|home| home.policies_mut().map_err(native_error))
             .and_then(|mut store| {
                 store
@@ -1104,13 +1122,13 @@ fn ensure_policy(op: &mut Operation, env: &mut Environment) -> Result<(), SetupE
                     .map_err(native_error)
             });
         finish_native_effect(
-            op,
+            setup,
             env,
             "native_seed",
             Boundary::PolicySet,
             effect,
-            |op, _| {
-                if seeded(op)? {
+            |setup, _| {
+                if seeded(setup)? {
                     Ok(())
                 } else {
                     Err(state::conflict(
@@ -1120,16 +1138,16 @@ fn ensure_policy(op: &mut Operation, env: &mut Environment) -> Result<(), SetupE
             },
         )?;
     }
-    op.transition("native_seed", Transition::Complete)
+    setup.transition("native_seed", Transition::Complete)
 }
-pub fn verify_repository(op: &Operation, env: &Environment) -> Result<(), SetupError> {
-    signer(op, env)?;
-    let (live, _, _) = repository_paths(op)?;
-    if op.native_directory.as_ref() != Some(&FileIdentity::read(&live)?) {
+pub fn verify_repository(setup: &Setup, env: &Environment) -> Result<(), Error> {
+    signer(setup, env)?;
+    let (live, _, _) = repository_paths(setup)?;
+    if setup.native_directory.as_ref() != Some(&FileIdentity::read(&live)?) {
         return Err(state::conflict("Published native storage was replaced."));
     }
-    verify_storage(op, &live)?;
-    if !link_matches(op, env)? || !seeded(op)? {
+    verify_storage(setup, &live)?;
+    if !link_matches(setup, env)? || !seeded(setup)? {
         return Err(state::conflict(
             "Native link or local seeding is not ready.",
         ));
@@ -1137,71 +1155,25 @@ pub fn verify_repository(op: &Operation, env: &Environment) -> Result<(), SetupE
     Ok(())
 }
 
-/// Bind a service receipt to the native repository evidence we actually own.
-/// The RID is the identity-root blob, while `identity_root` is the root commit
-/// of the canonical native identity history; neither is safely approximated by
-/// a journal string alone.
-pub fn validate_seed_receipt(
-    op: &Operation,
-    receipt: &state::SeedReceipt,
-) -> Result<(), SetupError> {
-    let evidence = prepare_seed_receipt_evidence(op)?;
-    validate_seed_receipt_with(&evidence, receipt)
-}
-
-/// Native identity evidence required to decide whether a received service
-/// receipt belongs to this local repository. It is prepared before remote
-/// confirmation starts so a response cannot hide an unbounded repository read.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SeedReceiptEvidence {
-    identity_root_blob: String,
-    identity_root_commit: String,
-}
-
-pub fn prepare_seed_receipt_evidence(op: &Operation) -> Result<SeedReceiptEvidence, SetupError> {
-    let (live, _, _) = repository_paths(op)?;
-    let rid = RepoId::from_str(required(&op.rid, "RID")?).map_err(native_error)?;
-    let repo = Repository::open(&live, rid).map_err(native_error)?;
-    let root = repo.identity_root().map_err(native_error)?;
-    Ok(SeedReceiptEvidence {
-        identity_root_blob: format!("{}", *repo.id()),
-        identity_root_commit: root.to_string(),
-    })
-}
-
-pub fn validate_seed_receipt_with(
-    evidence: &SeedReceiptEvidence,
-    receipt: &state::SeedReceipt,
-) -> Result<(), SetupError> {
-    if receipt.identity_root_blob != evidence.identity_root_blob
-        || receipt.identity_root_commit != evidence.identity_root_commit
-    {
-        return Err(state::conflict(
-            "Public seed receipt identity evidence does not match the local native repository; preserve the receipt and repository before resuming.",
-        ));
-    }
-    Ok(())
-}
-
 /// Reject foreign native configuration before scaffold, commit, or storage work.
-pub fn reject_unrelated_setup(op: &Operation, env: &Environment) -> Result<(), SetupError> {
-    check_worktree(op)?;
-    if !op.transitions.contains_key("native_link") {
-        if op.transitions.contains_key("native_publish") {
-            if link_matches(op, env)? {
-                let (live, _, _) = repository_paths(op)?;
-                if op.native_directory.as_ref() == Some(&FileIdentity::read(&live)?) {
+pub fn reject_unrelated_setup(setup: &Setup, env: &Environment) -> Result<(), Error> {
+    check_worktree(setup)?;
+    if !setup.transitions.contains_key("native_link") {
+        if setup.transitions.contains_key("native_publish") {
+            if link_matches(setup, env)? {
+                let (live, _, _) = repository_paths(setup)?;
+                if setup.native_directory.as_ref() == Some(&FileIdentity::read(&live)?) {
                     // Complete native readback against this operation's published
                     // repository also permits a manually completed matching link.
-                    verify_storage(op, &live)?;
+                    verify_storage(setup, &live)?;
                     return Ok(());
                 }
-            } else if op.origin == Origin::Adopted {
+            } else if setup.origin == Origin::Adopted {
                 let remote = env
                     .processes
-                    .git(&op.path, &["config", "--get-regexp", "^remote\\.rad\\."])?;
+                    .git(&setup.path, &["config", "--get-regexp", "^remote\\.rad\\."])?;
                 if remote.status.success() {
-                    return Err(state::conflict(&expected_link_message(op)?));
+                    return Err(state::conflict(&expected_link_message(setup)?));
                 }
                 if remote.status.code() != Some(1) {
                     return Err(state::conflict(
@@ -1212,7 +1184,7 @@ pub fn reject_unrelated_setup(op: &Operation, env: &Environment) -> Result<(), S
         }
         let out = env
             .processes
-            .git(&op.path, &["config", "--get-regexp", "^remote\\."])?;
+            .git(&setup.path, &["config", "--get-regexp", "^remote\\."])?;
         if out.status.success()
             && out
                 .stdout
@@ -1220,7 +1192,7 @@ pub fn reject_unrelated_setup(op: &Operation, env: &Environment) -> Result<(), S
                 .any(|line| line.starts_with("remote.rad.") || line.contains(" rad:"))
         {
             return Err(state::conflict(
-                "Working copy already has unrelated Radicle setup; preserve it and restore the operation's original Git configuration before resuming.",
+                "Working copy already has unrelated Radicle setup; preserve it and restore the setup's original Git configuration before resuming.",
             ));
         }
         if !out.status.success() && out.status.code() != Some(1) {
@@ -1236,32 +1208,32 @@ pub fn reject_unrelated_setup(op: &Operation, env: &Environment) -> Result<(), S
 // result or interrupted/failed readback is uncertain; successful effects remain
 // Intent until their durable readback permits Complete.
 fn finish_native_effect(
-    op: &mut Operation,
+    setup: &mut Setup,
     env: &mut Environment,
     step: &str,
     boundary: Boundary,
-    effect: Result<(), SetupError>,
-    readback: impl FnOnce(&Operation, &Environment) -> Result<(), SetupError>,
-) -> Result<(), SetupError> {
+    effect: Result<(), Error>,
+    readback: impl FnOnce(&Setup, &Environment) -> Result<(), Error>,
+) -> Result<(), Error> {
     let failure = effect.err();
     if failure.is_some() {
-        op.transition(step, Transition::Uncertain)?;
+        setup.transition(step, Transition::Uncertain)?;
     }
-    if let Err(interrupted) = env.checkpoint(boundary, op) {
-        op.transition(step, Transition::Uncertain)?;
+    if let Err(interrupted) = env.checkpoint(boundary, setup) {
+        setup.transition(step, Transition::Uncertain)?;
         return Err(interrupted);
     }
-    if let Err(error) = readback(op, env) {
-        op.transition(step, Transition::Uncertain)?;
+    if let Err(error) = readback(setup, env) {
+        setup.transition(step, Transition::Uncertain)?;
         return Err(failure.unwrap_or(error));
     }
-    op.transition(step, Transition::Complete)
+    setup.transition(step, Transition::Complete)
 }
 
-fn check_staging(op: &Operation, staging: &Path, prepared: &Path) -> Result<(), SetupError> {
+fn check_staging(setup: &Setup, staging: &Path, prepared: &Path) -> Result<(), Error> {
     state::plain_path(prepared)?;
-    if op.native_staging.as_ref() != Some(&FileIdentity::read(staging)?)
-        || op.native_directory.as_ref() != Some(&FileIdentity::read(prepared)?)
+    if setup.native_staging.as_ref() != Some(&FileIdentity::read(staging)?)
+        || setup.native_directory.as_ref() != Some(&FileIdentity::read(prepared)?)
     {
         return Err(state::conflict(
             "Native staging or repository was replaced; preserve it and restore recorded ownership.",
@@ -1269,20 +1241,20 @@ fn check_staging(op: &Operation, staging: &Path, prepared: &Path) -> Result<(), 
     }
     Ok(())
 }
-fn verify_prepared(op: &Operation, staging: &Path, prepared: &Path) -> Result<(), SetupError> {
-    check_staging(op, staging, prepared)?;
-    verify_storage(op, prepared)?;
+fn verify_prepared(setup: &Setup, staging: &Path, prepared: &Path) -> Result<(), Error> {
+    check_staging(setup, staging, prepared)?;
+    verify_storage(setup, prepared)?;
     sync_tree(staging)
 }
 
 // Rebuild only a recorded, unpublished native attempt. Keep the entire partial
 // tree under its old inode-derived name so recovery never destroys evidence.
 fn rebuild_staging(
-    op: &mut Operation,
+    setup: &mut Setup,
     staging: &Path,
     prepared: &Path,
     live: &Path,
-) -> Result<(), SetupError> {
+) -> Result<(), Error> {
     let conflict = || {
         state::conflict(
             "Native staging is not proven owned and incomplete; preserve it and inspect it before resuming.",
@@ -1290,16 +1262,16 @@ fn rebuild_staging(
     };
     state::plain_path(prepared)?;
     if state::exists(live)?
-        || op.transitions.contains_key("native_publish")
-        || op.complete("native_init")
-        || op.native_staging.as_ref() != Some(&FileIdentity::read(staging)?)
+        || setup.transitions.contains_key("native_publish")
+        || setup.complete("native_init")
+        || setup.native_staging.as_ref() != Some(&FileIdentity::read(staging)?)
     {
         return Err(conflict());
     }
-    let old = op.native_directory.as_ref().ok_or_else(conflict)?;
+    let old = setup.native_directory.as_ref().ok_or_else(conflict)?;
     let backup = staging.join(format!(".incomplete-{}-{}", old.device, old.inode));
     if state::exists(prepared)? {
-        check_staging(op, staging, prepared)?;
+        check_staging(setup, staging, prepared)?;
         if fs::read_dir(prepared)
             .map_err(state::io_error)?
             .next()
@@ -1307,22 +1279,22 @@ fn rebuild_staging(
         {
             return Ok(()); // Interrupted after owned mkdir, before native init.
         }
-        prove_incomplete(op, prepared)?;
+        prove_incomplete(setup, prepared)?;
         if state::exists(&backup)? {
             return Err(conflict());
         }
-        op.transition("native_rebuild", Transition::Intent)?;
+        setup.transition("native_rebuild", Transition::Intent)?;
         if let Err(error) = state::publish(prepared, &backup) {
-            op.transition("native_rebuild", Transition::Uncertain)?;
+            setup.transition("native_rebuild", Transition::Uncertain)?;
             return Err(error);
         }
-    } else if !op.transitions.contains_key("native_rebuild") {
+    } else if !setup.transitions.contains_key("native_rebuild") {
         return Err(conflict());
     }
-    if op.native_directory.as_ref() != Some(&FileIdentity::read(&backup)?)
+    if setup.native_directory.as_ref() != Some(&FileIdentity::read(&backup)?)
         || state::exists(prepared)?
     {
-        op.transition("native_rebuild", Transition::Uncertain)?;
+        setup.transition("native_rebuild", Transition::Uncertain)?;
         return Err(conflict());
     }
     state::sync_dir(staging)?;
@@ -1331,11 +1303,11 @@ fn rebuild_staging(
         .create(prepared)
         .map_err(state::io_error)?;
     state::sync_dir(staging)?;
-    op.native_directory = Some(FileIdentity::read(prepared)?);
-    op.transition("native_rebuild", Transition::Complete)
+    setup.native_directory = Some(FileIdentity::read(prepared)?);
+    setup.transition("native_rebuild", Transition::Complete)
 }
 
-fn prove_incomplete(op: &Operation, path: &Path) -> Result<(), SetupError> {
+fn prove_incomplete(setup: &Setup, path: &Path) -> Result<(), Error> {
     let conflict = || {
         state::conflict(
             "Staged repository has conflicting or unrecognized native state; preserve it for inspection instead of rebuilding.",
@@ -1367,14 +1339,14 @@ fn prove_incomplete(op: &Operation, path: &Path) -> Result<(), SetupError> {
     if !tree_has_files(path)? {
         return Ok(());
     }
-    let rid = RepoId::from_str(required(&op.rid, "RID")?).map_err(native_error)?;
+    let rid = RepoId::from_str(required(&setup.rid, "RID")?).map_err(native_error)?;
     let repo = Repository::open(path, rid).map_err(native_error)?;
-    let key = git_email_key(required(&op.did, "creator")?)?;
-    let branch = required(&op.branch, "branch")?;
+    let key = git_email_key(required(&setup.did, "creator")?)?;
+    let branch = required(&setup.branch, "branch")?;
     let namespace = format!("refs/namespaces/{key}/refs/");
-    let initial = git::raw::Oid::from_str(required(&op.initial_commit, "initial commit")?)
+    let initial = git::raw::Oid::from_str(required(&setup.initial_commit, "initial commit")?)
         .map_err(native_error)?;
-    let expected = saved_doc(op)?.encode().map_err(native_error)?.1;
+    let expected = saved_doc(setup)?.encode().map_err(native_error)?.1;
     let mut has_branch = false;
     let mut has_signature = false;
     for reference in repo.raw().references().map_err(native_error)? {
@@ -1416,7 +1388,7 @@ fn prove_incomplete(op: &Operation, path: &Path) -> Result<(), SetupError> {
     }
     Ok(())
 }
-fn check_plain_tree(path: &Path) -> Result<(), SetupError> {
+fn check_plain_tree(path: &Path) -> Result<(), Error> {
     for entry in fs::read_dir(path).map_err(state::io_error)? {
         let entry = entry.map_err(state::io_error)?;
         let kind = entry.file_type().map_err(state::io_error)?;
@@ -1430,7 +1402,7 @@ fn check_plain_tree(path: &Path) -> Result<(), SetupError> {
     }
     Ok(())
 }
-fn tree_has_files(path: &Path) -> Result<bool, SetupError> {
+fn tree_has_files(path: &Path) -> Result<bool, Error> {
     for entry in fs::read_dir(path).map_err(state::io_error)? {
         let entry = entry.map_err(state::io_error)?;
         if entry.file_type().map_err(state::io_error)?.is_file() || tree_has_files(&entry.path())? {

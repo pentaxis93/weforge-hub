@@ -1,4 +1,4 @@
-use crate::{process::Processes, report::SetupError, state};
+use crate::{process::Processes, report::Error, state};
 use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
@@ -34,9 +34,9 @@ pub struct ManifestArtifact {
     pub sha256: String,
 }
 
-pub fn manifest() -> Result<ToolchainManifest, SetupError> {
+pub fn manifest() -> Result<ToolchainManifest, Error> {
     serde_json::from_str(include_str!("../assets/toolchains/radicle-1.10.3.json")).map_err(|_| {
-        SetupError::new(
+        Error::new(
             crate::report::ErrorCode::ToolVerificationFailed,
             "Invalid embedded toolchain manifest.",
         )
@@ -55,7 +55,7 @@ pub enum InstallOutcome {
     Reused,
 }
 
-pub fn discover(bin: &Path) -> Result<Toolset, SetupError> {
+pub fn discover(bin: &Path) -> Result<Toolset, Error> {
     let paths = ["git", "ssh-keygen", "rad", "radicle-node", "git-remote-rad"]
         .into_iter()
         .map(|name| (name.to_owned(), bin.join(name)))
@@ -64,7 +64,7 @@ pub fn discover(bin: &Path) -> Result<Toolset, SetupError> {
     validate_composed(paths, &processes)
 }
 
-pub fn discover_on_path(path: &OsStr, processes: &Processes) -> Result<Toolset, SetupError> {
+pub fn discover_on_path(path: &OsStr, processes: &Processes) -> Result<Toolset, Error> {
     let paths = discover_named_on_path(
         path,
         &["git", "ssh-keygen", "rad", "radicle-node", "git-remote-rad"],
@@ -73,7 +73,7 @@ pub fn discover_on_path(path: &OsStr, processes: &Processes) -> Result<Toolset, 
     validate_composed(paths, processes)
 }
 
-pub fn discover_git(path: &OsStr, processes: &Processes) -> Result<PathBuf, SetupError> {
+pub fn discover_git(path: &OsStr, processes: &Processes) -> Result<PathBuf, Error> {
     Ok(discover_named_on_path(path, &["git"], processes)?
         .remove("git")
         .unwrap())
@@ -82,7 +82,7 @@ pub fn discover_git(path: &OsStr, processes: &Processes) -> Result<PathBuf, Setu
 pub fn discover_system_on_path(
     path: &OsStr,
     processes: &Processes,
-) -> Result<BTreeMap<String, PathBuf>, SetupError> {
+) -> Result<BTreeMap<String, PathBuf>, Error> {
     discover_named_on_path(path, &["git", "ssh-keygen"], processes)
 }
 
@@ -90,7 +90,7 @@ fn discover_named_on_path(
     path: &OsStr,
     names: &[&str],
     processes: &Processes,
-) -> Result<BTreeMap<String, PathBuf>, SetupError> {
+) -> Result<BTreeMap<String, PathBuf>, Error> {
     let directories: Vec<_> = std::env::split_paths(path).collect();
     let mut paths = BTreeMap::new();
     let mut problems = Vec::new();
@@ -126,7 +126,7 @@ fn discover_named_on_path(
 pub fn validate_composed(
     candidates: BTreeMap<String, PathBuf>,
     processes: &Processes,
-) -> Result<Toolset, SetupError> {
+) -> Result<Toolset, Error> {
     let mut paths = BTreeMap::new();
     let mut versions = Vec::new();
     let mut problems = Vec::new();
@@ -166,9 +166,8 @@ fn probe_tool(
     name: &str,
     path: &Path,
     processes: &Processes,
-) -> Result<(PathBuf, Option<String>), SetupError> {
-    let invalid =
-        |detail: &str| SetupError::new(crate::report::ErrorCode::MissingPrerequisite, detail);
+) -> Result<(PathBuf, Option<String>), Error> {
+    let invalid = |detail: &str| Error::new(crate::report::ErrorCode::MissingPrerequisite, detail);
     let metadata = fs::metadata(path).map_err(|_| invalid("missing"))?;
     if !metadata.is_file() || metadata.permissions().mode() & 0o111 == 0 {
         return Err(invalid("not executable"));
@@ -221,8 +220,8 @@ fn probe_tool(
     }
 }
 
-fn missing_tools(problems: &[String]) -> SetupError {
-    SetupError::new(
+fn missing_tools(problems: &[String]) -> Error {
+    Error::new(
         crate::report::ErrorCode::MissingPrerequisite,
         format!(
             "Required toolset is incomplete or incompatible: {}.",
@@ -258,7 +257,7 @@ pub fn verify_signature_with(
     keys: &[String],
     verifier: &Path,
     processes: &Processes,
-) -> Result<(), SetupError> {
+) -> Result<(), Error> {
     if keys.is_empty() {
         return Err(verification_error());
     }
@@ -315,14 +314,14 @@ pub fn fetch_with_policy(
     limit: usize,
     policy: DownloadPolicy,
     processes: &Processes,
-) -> Result<(), SetupError> {
+) -> Result<(), Error> {
     processes.check_cancelled()?;
     let client = reqwest::blocking::Client::builder()
         .https_only(true)
         .timeout(policy.attempt_timeout)
         .build()
         .map_err(|_| {
-            SetupError::new(
+            Error::new(
                 crate::report::ErrorCode::ToolFailed,
                 "Could not initialize the HTTPS client.",
             )
@@ -332,7 +331,7 @@ pub fn fetch_with_policy(
         .send()
         .and_then(reqwest::blocking::Response::error_for_status)
         .map_err(|_| {
-            SetupError::new(
+            Error::new(
                 crate::report::ErrorCode::ToolFailed,
                 "Pinned Radicle download failed; check HTTPS connectivity and resume.",
             )
@@ -353,7 +352,7 @@ pub fn fetch_with_policy(
         loop {
             processes.check_cancelled()?;
             let count = response.read(&mut buffer).map_err(|_| {
-                SetupError::new(
+                Error::new(
                     crate::report::ErrorCode::ToolFailed,
                     "Pinned Radicle download was interrupted; resume to retry it.",
                 )
@@ -384,7 +383,7 @@ pub fn install_archive(
     archive: &Path,
     target: &Path,
     operation: &str,
-) -> Result<InstallOutcome, SetupError> {
+) -> Result<InstallOutcome, Error> {
     if state::exists(target)? {
         if !complete_install(target) {
             if target.join(".weforge-operation").is_file() {
@@ -410,7 +409,7 @@ pub fn install_archive(
         let marker = staging.join(".weforge-operation");
         if fs::read_to_string(&marker).ok().as_deref() != Some(operation) {
             return Err(state::conflict(
-                "Toolchain staging belongs to another operation.",
+                "Toolchain staging belongs to another setup.",
             ));
         }
         fs::remove_dir_all(&staging).map_err(state::io_error)?;
@@ -439,7 +438,7 @@ pub fn install_archive(
     Ok(InstallOutcome::Installed)
 }
 
-pub fn expose(toolchain: &Path, user_bin: &Path) -> Result<(), SetupError> {
+pub fn expose(toolchain: &Path, user_bin: &Path) -> Result<(), Error> {
     fs::create_dir_all(user_bin).map_err(state::io_error)?;
     for name in ["rad", "radicle-node", "git-remote-rad"] {
         let source = fs::canonicalize(toolchain.join("bin").join(name)).map_err(state::io_error)?;
@@ -473,14 +472,14 @@ pub fn install_managed_with(
     operation: &str,
     verifier: &Path,
     processes: &Processes,
-) -> Result<Toolset, SetupError> {
+) -> Result<Toolset, Error> {
     let manifest = manifest()?;
     let artifact = manifest
         .artifacts
         .iter()
         .find(|artifact| artifact.target == target_name)
         .ok_or_else(|| {
-            SetupError::new(
+            Error::new(
                 crate::report::ErrorCode::UnsupportedEnvironment,
                 format!("No pinned Radicle bundle exists for {target_name}."),
             )
@@ -533,7 +532,7 @@ pub fn install_managed_with(
     })
 }
 
-pub fn managed_target_state(home: &Path, target_name: &str) -> Result<Option<bool>, SetupError> {
+pub fn managed_target_state(home: &Path, target_name: &str) -> Result<Option<bool>, Error> {
     let target = home
         .join(".local/share/weforge/toolchains/radicle/1.10.3")
         .join(target_name);
@@ -544,7 +543,7 @@ pub fn managed_target_state(home: &Path, target_name: &str) -> Result<Option<boo
     }
 }
 
-pub fn verify_sha256(path: &Path, expected: &str) -> Result<(), SetupError> {
+pub fn verify_sha256(path: &Path, expected: &str) -> Result<(), Error> {
     let mut file = fs::File::open(path).map_err(state::io_error)?;
     let mut digest = Sha256::new();
     let mut buffer = [0u8; 64 * 1024];
@@ -572,7 +571,7 @@ fn complete_install(path: &Path) -> bool {
             })
 }
 
-fn validate_install(archive: &Path, target: &Path) -> Result<(), SetupError> {
+fn validate_install(archive: &Path, target: &Path) -> Result<(), Error> {
     let parent = target.parent().unwrap_or(Path::new("/tmp"));
     let expected = tempfile::Builder::new()
         .prefix(".weforge-layout-")
@@ -589,7 +588,7 @@ fn validate_install(archive: &Path, target: &Path) -> Result<(), SetupError> {
 fn tree_digest(
     root: &Path,
     ignore_operation_marker: bool,
-) -> Result<BTreeMap<PathBuf, (bool, u32, String)>, SetupError> {
+) -> Result<BTreeMap<PathBuf, (bool, u32, String)>, Error> {
     let mut result = BTreeMap::new();
     let mut pending = vec![root.to_path_buf()];
     while let Some(directory) = pending.pop() {
@@ -623,7 +622,7 @@ fn tree_digest(
     Ok(result)
 }
 
-fn extract_safe(archive: &Path, destination: &Path) -> Result<(), SetupError> {
+fn extract_safe(archive: &Path, destination: &Path) -> Result<(), Error> {
     let file = fs::File::open(archive).map_err(state::io_error)?;
     let decoder = xz2::read::XzDecoder::new(file);
     let mut tar = tar::Archive::new(decoder);
@@ -673,8 +672,8 @@ fn extract_safe(archive: &Path, destination: &Path) -> Result<(), SetupError> {
     Ok(())
 }
 
-fn verification_error() -> SetupError {
-    SetupError::new(
+fn verification_error() -> Error {
+    Error::new(
         crate::report::ErrorCode::ToolVerificationFailed,
         "The Radicle bundle failed pinned signature, checksum, or archive safety verification.",
     )
@@ -686,7 +685,7 @@ pub fn configure_execution(
     home: &Path,
     paths: &BTreeMap<String, PathBuf>,
     processes: &mut Processes,
-) -> Result<(), SetupError> {
+) -> Result<(), Error> {
     let bytes =
         serde_json::to_vec(paths).map_err(|_| state::conflict("Cannot encode selected tools."))?;
     let digest = format!("{:x}", Sha256::digest(&bytes));
