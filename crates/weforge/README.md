@@ -37,6 +37,24 @@ complete MVP:
   repository ID off the seed. It asks `[y/N]` before deleting the seed's copy;
   automation uses `--yes`. The local repository and copies on other Radicle
   nodes are unchanged.
+- `weforge tools` installs or repairs the Radicle tools WeForge uses: Radicle,
+  Radicle's artifact tools (`rad-artifact` and `rad-artifact-node`, which
+  `rad artifact` runs) and the Git and OpenSSH prerequisites. It reuses
+  compatible tools, installs the rest from pinned, checksum-verified downloads
+  under `~/.local/share/weforge/toolchains/`, links them into `~/.local/bin`
+  without overwriting existing commands, and reports each tool as reused,
+  installed or blocked. The artifact tools are installed even beside your own
+  Radicle; another `rad-artifact` is left alone, and the report says when it
+  shadows WeForge's copy. `new` and `init` run the same step, and
+  `--no-install` limits them to reuse. Rerunning it is always safe.
+- Setup starts Radicle's artifact daemon alongside the node; the login runner
+  checks it at each start. Setup reports `Artifact downloads: ready`, or
+  `not running` with the step that starts it. With `--external-node` it only
+  reports; a protected profile needs `RAD_PASSPHRASE` for the daemon as for the
+  node. Downloads never hold setup back.
+  `rad artifact -r <rid> download --cid <cid>` needs the repository in local
+  storage first: `rad clone <rid>`, or
+  `rad seed <rid>` then `rad sync --fetch`.
 
 Native development checks cover Linux x86_64; installer and login-startup checks
 are adapter-level, so real Ubuntu/Debian, macOS, Linux ARM64 and WSL2 lifecycle
@@ -58,6 +76,12 @@ The executable is written to `target/debug/weforge`. For a release-mode local
 build, use `cargo build --release` and `target/release/weforge`.
 
 ## Use
+
+Install or repair the tools WeForge uses:
+
+```sh
+cargo run -- tools --json
+```
 
 Create a private project interactively:
 

@@ -24,6 +24,7 @@ and collaboration through the supported agents.
 | `weforge new <name>` | Create a project directory, initialize Git, generate collaboration files and an initial commit, and complete Radicle and WeForge setup. An unrelated existing directory is an error. |
 | `weforge init` | Set up an existing Git working tree while preserving its history and work. A directory without a Git repository is an error. |
 | `weforge remove [RID]` | Target the current Radicle checkout or an explicit `rad:z…` repository ID. Ask `[y/N]` before deleting only the seed's copy; automation supplies `--yes`. The local repository and other nodes' copies stay unchanged. |
+| `weforge tools` | Install or repair the Radicle tools WeForge uses: Radicle (`rad`, `radicle-node`, `git-remote-rad`), Radicle's artifact tools (`rad-artifact`, `rad-artifact-node`) and the Git and OpenSSH prerequisites. Compatible installed tools are reused and existing commands are never overwritten. It is safe to rerun, and the WeForge installer runs it. |
 
 A repository initialized with Radicle before WeForge setup is an error for
 `init`. Recognize interrupted WeForge setup as a separate case: rerunning `new`
@@ -42,6 +43,10 @@ Inspect the environment and reuse suitable installed tools and configuration.
 Install missing prerequisites by default. Explain consequential actions in
 ordinary language and provide explicit overrides for people and agents managing
 setup themselves.
+
+Installing WeForge installs its tools, because they involve no choices. Choices
+that depend on the user's intent — identity, key protection, login startup and
+external management — are made during project setup, when that intent is known.
 
 Reuse an existing Radicle identity, or guide creation when one is missing. Use
 Radicle's native identity, keystore, and authentication behavior. New identities
@@ -244,6 +249,8 @@ The following are inputs to later design, not an approved implementation contrac
 - **Local setup:** determine file-collision behavior, recovery representation,
   concurrency handling, native initialization, and interaction with hooks, filters,
   and signing while satisfying preservation and recovery requirements.
-- **Platforms:** select bundling versus installation, artifact verification and
-  distribution, tool versions, platform minimums, service/startup mechanisms, and
-  protected-key startup behavior using native protection options.
+- **Platforms:** tools are installed with WeForge and repaired by every setup
+  through one operation (`weforge tools`), and Radicle's artifact tools are
+  verified by pinned digests checked against the upstream delegate's signed
+  release. Distribution, platform minimums, service/startup mechanisms, and
+  protected-key startup behavior using native protection options remain open.

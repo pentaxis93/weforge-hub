@@ -16,6 +16,24 @@ use weforge::{
 };
 
 #[test]
+fn service_files_are_byte_identical() {
+    let home = Path::new("/home/alice");
+    let exe = Path::new("/usr/bin/weforge");
+    let profile = Path::new("/home/alice/.radicle");
+    let systemd = StartupService::systemd(home, exe, profile).unwrap();
+    assert_eq!(systemd.name, "weforge-node-0476314e94b433d4");
+    assert_eq!(
+        String::from_utf8(systemd.bytes).unwrap(),
+        "[Unit]\nDescription=WeForge Radicle node (/home/alice/.radicle)\n\n[Service]\nType=simple\nExecStart=/usr/bin/weforge node-runner --profile /home/alice/.radicle\nRestart=on-failure\nRestartSec=5\n\n[Install]\nWantedBy=default.target\n"
+    );
+    let launchd = StartupService::launchd(home, exe, profile).unwrap();
+    assert_eq!(
+        String::from_utf8(launchd.bytes).unwrap(),
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict>\n<key>Label</key><string>dev.weforge.node.0476314e94b433d4</string>\n<key>ProgramArguments</key><array><string>/usr/bin/weforge</string><string>node-runner</string><string>--profile</string><string>/home/alice/.radicle</string></array>\n<key>RunAtLoad</key><true/>\n<key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>\n<key>ThrottleInterval</key><integer>5</integer>\n</dict></plist>\n"
+    );
+}
+
+#[test]
 fn pinned_manifest_drives_target_and_trust_verification() {
     let manifest = tools::manifest().unwrap();
     assert_eq!(manifest.version, "1.10.3");
@@ -437,7 +455,7 @@ fn installation_rejects_traversal_and_never_replaces_partial_target() {
     let unsafe_archive = temp.path().join("unsafe.tar.xz");
     make_bundle(&unsafe_archive, Some("../escape"));
     let target = temp.path().join("toolchain");
-    let error = tools::install_archive(&unsafe_archive, &target, "operation-1").unwrap_err();
+    let error = tools::install_archive(&unsafe_archive, &target).unwrap_err();
     assert_eq!(error.code, "tool_verification_failed");
     assert!(!temp.path().join("escape").exists());
 
@@ -445,7 +463,7 @@ fn installation_rejects_traversal_and_never_replaces_partial_target() {
     fs::write(target.join("partial"), b"preserve").unwrap();
     let safe_archive = temp.path().join("safe.tar.xz");
     make_bundle(&safe_archive, None);
-    let error = tools::install_archive(&safe_archive, &target, "operation-1").unwrap_err();
+    let error = tools::install_archive(&safe_archive, &target).unwrap_err();
     assert_eq!(error.code, "state_conflict");
     assert_eq!(fs::read(target.join("partial")).unwrap(), b"preserve");
 }
@@ -457,12 +475,12 @@ fn completed_install_is_reused_without_replacement() {
     make_bundle(&archive, None);
     let target = temp.path().join("toolchain");
     assert_eq!(
-        tools::install_archive(&archive, &target, "operation-1").unwrap(),
+        tools::install_archive(&archive, &target).unwrap(),
         InstallOutcome::Installed
     );
     let inode = fs::metadata(&target).unwrap().ino();
     assert_eq!(
-        tools::install_archive(&archive, &target, "operation-1").unwrap(),
+        tools::install_archive(&archive, &target).unwrap(),
         InstallOutcome::Reused
     );
     assert_eq!(fs::metadata(&target).unwrap().ino(), inode);
@@ -474,10 +492,10 @@ fn managed_reuse_rejects_modified_content_and_modes() {
     let archive = temp.path().join("safe.tar.xz");
     make_bundle(&archive, None);
     let target = temp.path().join("toolchain");
-    tools::install_archive(&archive, &target, "operation-1").unwrap();
+    tools::install_archive(&archive, &target).unwrap();
 
     fs::write(target.join("bin/rad"), b"modified executable").unwrap();
-    let error = tools::install_archive(&archive, &target, "operation-1").unwrap_err();
+    let error = tools::install_archive(&archive, &target).unwrap_err();
     assert_eq!(error.code, "tool_verification_failed");
     assert_eq!(
         fs::read(target.join("bin/rad")).unwrap(),
@@ -485,13 +503,13 @@ fn managed_reuse_rejects_modified_content_and_modes() {
     );
 
     fs::remove_dir_all(&target).unwrap();
-    tools::install_archive(&archive, &target, "operation-1").unwrap();
+    tools::install_archive(&archive, &target).unwrap();
     fs::set_permissions(
         target.join("bin/radicle-node"),
         fs::Permissions::from_mode(0o600),
     )
     .unwrap();
-    let error = tools::install_archive(&archive, &target, "operation-1").unwrap_err();
+    let error = tools::install_archive(&archive, &target).unwrap_err();
     assert_eq!(error.code, "tool_verification_failed");
 }
 
@@ -1034,6 +1052,7 @@ fn complete_tool_path(temp: &TempDir) -> std::ffi::OsString {
     executable(&bin.join("rad"), &support::rad_fixture_script());
     executable(&bin.join("radicle-node"), "echo 'radicle-node 1.10.3'");
     executable(&bin.join("git-remote-rad"), "echo 'git-remote-rad 1.10.3'");
+    support::artifact_tools(&bin);
     std::env::join_paths(
         std::iter::once(bin).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
     )
@@ -1167,6 +1186,73 @@ test "$RAD_PASSPHRASE" = disposable-passphrase || exit 7
 }
 
 #[test]
+fn protected_session_passes_the_passphrase_only_to_the_daemon() {
+    use weforge::report::ArtifactDownloads;
+    let fixture = support::Fixture::new();
+    let profile = fixture.home.join(".radicle");
+    let identity = create_native_profile(&profile, "alice", Some("disposable-passphrase"));
+    let nid = identity.did.strip_prefix("did:key:").unwrap();
+    let tools = fixture.temp.path().join("weforge-tools");
+    // rad and rad-artifact fail if they ever see the passphrase.
+    node_tool(
+        &tools.join("rad"),
+        &format!(
+            r#"if [ -n "$RAD_PASSPHRASE" ]; then exit 91; fi
+if [ "$1" = --version ]; then echo 'rad 1.10.3'; exit 0; fi
+if [ "$1" = node ] && [ "$2" = status ]; then test -f "$RAD_HOME/.running" || exit 1; echo '{nid}'; exit 0; fi
+exit 1"#
+        ),
+    );
+    let status = fs::read_to_string(tools.join("rad-artifact")).unwrap();
+    fs::write(
+        tools.join("rad-artifact"),
+        status.replacen(
+            "#!/bin/sh\n",
+            "#!/bin/sh\nif [ -n \"$RAD_PASSPHRASE\" ]; then exit 91; fi\n",
+            1,
+        ),
+    )
+    .unwrap();
+    executable(
+        &tools.join("radicle-node"),
+        r#"if [ "$1" = --version ]; then echo 'radicle-node 1.10.3'; exit 0; fi
+test "$RAD_PASSPHRASE" = disposable-passphrase || exit 7
+: > "$RAD_HOME/.running""#,
+    );
+    executable(
+        &tools.join("rad-artifact-node"),
+        &format!(
+            r#"if [ "$1" = --version ]; then echo 'rad-artifact-node 0.20.0'; exit 0; fi
+test "$RAD_PASSPHRASE" = disposable-passphrase || exit 7
+: > "$RAD_HOME/{}""#,
+            support::ARTIFACT_RUNNING
+        ),
+    );
+    let mut request = support::request();
+    request.no_startup = Some(true);
+    let mut env = fixture.env();
+    env.passphrase_present = true;
+    env.passphrase = Some("disposable-passphrase".into());
+    env.artifact_wait = std::time::Duration::from_secs(2);
+    let ready = run(request, &mut env).unwrap();
+    assert_eq!(ready.status, "ready");
+    assert_eq!(
+        ready.artifact_downloads,
+        Some(ArtifactDownloads::Ready),
+        "{:?}",
+        ready.warnings
+    );
+    assert!(profile.join(support::ARTIFACT_RUNNING).exists());
+    for rendered in [
+        weforge::report::render(&ready, true),
+        weforge::report::render(&ready, false),
+        fs::read_to_string(fixture.journal()).unwrap(),
+    ] {
+        assert!(!rendered.contains("disposable-passphrase"));
+    }
+}
+
+#[test]
 fn resumed_operation_inspects_profile_before_tool_effects() {
     let fixture = support::Fixture::new();
     let profile = fixture.home.join(".radicle");
@@ -1214,9 +1300,11 @@ fn package_success_requires_tool_readback_before_completion() {
     });
     let error = run(support::request(), &mut env).unwrap_err();
     assert_eq!(error.code, "missing_prerequisite", "{}", error.message);
-    assert_eq!(
-        fixture.state()["transitions"]["system_prerequisites"],
-        "uncertain"
+    assert!(
+        fixture.state()["transitions"]
+            .get("system_prerequisites")
+            .is_none(),
+        "prerequisite installation keeps no project state"
     );
 }
 
@@ -1240,7 +1328,7 @@ exit 1"#
         r#"case "$*" in
   *show-environment*) exit 0;;
   *daemon-reload*) exit 0;;
-  *enable*--now*) : > "$RAD_HOME/.service-running"; exit 0;;
+  *enable*--now*) : > "$RAD_HOME/.service-running"; : > "$RAD_HOME/.weforge-test-artifact-running"; exit 0;;
   *is-active*) test -f "$RAD_HOME/.service-running";;
   *) exit 0;;
 esac"#,
@@ -1269,7 +1357,7 @@ exit 1"#
         &fixture.temp.path().join("weforge-tools/systemctl"),
         r#"case "$*" in
   *show-environment*|*daemon-reload*|*is-enabled*|*is-active*) exit 0;;
-  *enable*--now*) (sleep 3; : > "$RAD_HOME/.delayed-service") >/dev/null 2>&1 & exit 0;;
+  *enable*--now*) (sleep 3; : > "$RAD_HOME/.delayed-service"; : > "$RAD_HOME/.weforge-test-artifact-running") >/dev/null 2>&1 & exit 0;;
   *) exit 1;;
 esac"#,
     );
@@ -1490,8 +1578,21 @@ fn protected_repository_uses_bounded_agent_signing() {
         .remove(std::ffi::OsStr::new("WEFORGE_AGENT_LOAD"));
     fs::write(profile.join(".weforge-test-node-running"), "").unwrap();
     let mut request = support::request();
-    request.external_node = Some(true);
-    assert_eq!(run(request, &mut env).unwrap().status, "ready");
+    request.no_startup = Some(true);
+    let ready = run(request, &mut env).unwrap();
+    assert_eq!(ready.status, "ready");
+    assert_eq!(
+        ready.artifact_downloads,
+        Some(weforge::report::ArtifactDownloads::NotRunning)
+    );
+    assert!(
+        ready.warnings.iter().any(|warning| {
+            warning.contains("rad artifact node start") && warning.contains("RAD_PASSPHRASE")
+        }),
+        "{:?}",
+        ready.warnings
+    );
+    assert!(!profile.join(support::ARTIFACT_RUNNING).exists());
     assert_eq!(fs::read(profile.join("keys/radicle")).unwrap(), before);
 }
 

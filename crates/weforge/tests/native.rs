@@ -3,6 +3,63 @@ use std::{fs, os::unix::fs::PermissionsExt};
 use tempfile::TempDir;
 use weforge::radicle::{self, ProfileState, SignerState};
 
+const ARTIFACT_SOURCE: &str = "/tmp/weforge-radicle-artifact-0.20.0-verify";
+
+/// The verified 0.20.0 Linux x86_64 pair as `rad-artifact` and
+/// `rad-artifact-node`, checked against the manifest's pins.
+fn artifact_bin() -> TempDir {
+    let manifest = weforge::tools::manifest().unwrap();
+    let target = manifest
+        .artifact_tools
+        .targets
+        .iter()
+        .find(|target| target.target == "x86_64-unknown-linux-musl")
+        .unwrap();
+    let bin = TempDir::new().unwrap();
+    for binary in &target.binaries {
+        let file = std::path::Path::new(ARTIFACT_SOURCE)
+            .join(format!("{}_0.20.0_x86_64-unknown-linux-musl", binary.name));
+        assert!(
+            file.is_file(),
+            "provision the verified artifact tools first"
+        );
+        weforge::tools::verify_sha256(&file, &binary.sha256).unwrap();
+        let destination = bin.path().join(&binary.name);
+        fs::copy(&file, &destination).unwrap();
+        fs::set_permissions(&destination, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    bin
+}
+
+/// Stops a profile's artifact daemon when a native case ends.
+struct ArtifactDaemon {
+    rad_artifact: std::path::PathBuf,
+    home: std::path::PathBuf,
+    profile: std::path::PathBuf,
+}
+impl Drop for ArtifactDaemon {
+    fn drop(&mut self) {
+        let _ = std::process::Command::new(&self.rad_artifact)
+            .args(["node", "stop"])
+            .env_clear()
+            .env("HOME", &self.home)
+            .env("RAD_HOME", &self.profile)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+    }
+}
+
+/// Keeps native artifact daemons off the public relays.
+fn offline_iroh(env: &mut weforge::setup::Environment) {
+    env.processes
+        .variables
+        .insert("IROH_RELAYS".into(), "127.0.0.1:9".into());
+    env.processes
+        .variables
+        .insert("IROH_PKARR_URLS".into(), "https://127.0.0.1:9/pkarr".into());
+}
+
 fn authenticate(
     bundle: &TempDir,
     profile: &std::path::Path,
@@ -138,12 +195,12 @@ fn verified_bundle_installs_with_release_prefix_and_reuses() {
     let temp = TempDir::new().unwrap();
     let target = temp.path().join("managed");
     assert_eq!(
-        weforge::tools::install_archive(archive, &target, "native-install").unwrap(),
+        weforge::tools::install_archive(archive, &target).unwrap(),
         weforge::tools::InstallOutcome::Installed
     );
     assert!(target.join("bin/radicle-node").is_file());
     assert_eq!(
-        weforge::tools::install_archive(archive, &target, "native-install").unwrap(),
+        weforge::tools::install_archive(archive, &target).unwrap(),
         weforge::tools::InstallOutcome::Reused
     );
 }
@@ -169,10 +226,9 @@ fn managed_install_verifies_cached_bundle_and_exposes_commands() {
         .and_then(|candidate| fs::canonicalize(candidate).ok())
         .unwrap();
     let processes = weforge::process::Processes::new(&home);
-    let tools = weforge::tools::install_managed_with(
+    let (tools, _) = weforge::tools::install_managed_with(
         &home,
         "x86_64-unknown-linux-musl",
-        "native-managed-install",
         &verifier,
         &processes,
     )
@@ -410,6 +466,7 @@ fn adopt_existing_private_end_to_end_1_10_3() {
 
     let bundle = verified_bundle();
     let bin = find(&bundle, "rad").parent().unwrap().to_path_buf();
+    let artifacts = artifact_bin();
     let temp = TempDir::new().unwrap();
     let home = temp.path().join("home");
     let work = temp.path().join("work");
@@ -418,7 +475,8 @@ fn adopt_existing_private_end_to_end_1_10_3() {
     let creator = authenticate(&bundle, &profile, "native-adoption", None);
     let mut env = Environment::new(work.clone(), home.clone());
     let path = std::env::join_paths(
-        std::iter::once(bin.clone())
+        [bin.clone(), artifacts.path().to_path_buf()]
+            .into_iter()
             .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
     )
     .unwrap();
@@ -693,6 +751,7 @@ fn append_existing_private_end_to_end_1_10_3() {
 
     let bundle = verified_bundle();
     let bin = find(&bundle, "rad").parent().unwrap().to_path_buf();
+    let artifacts = artifact_bin();
     let temp = TempDir::new().unwrap();
     let home = temp.path().join("home");
     let work = temp.path().join("work");
@@ -701,7 +760,8 @@ fn append_existing_private_end_to_end_1_10_3() {
     let creator = authenticate(&bundle, &profile, "native-append-adoption", None);
     let mut env = Environment::new(work.clone(), home.clone());
     let path = std::env::join_paths(
-        std::iter::once(bin.clone())
+        [bin.clone(), artifacts.path().to_path_buf()]
+            .into_iter()
             .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
     )
     .unwrap();
@@ -1049,6 +1109,7 @@ fn private_end_to_end(version: &str) {
     ));
     let bundle = tempdir_from_archive(&archive);
     let bin = find(&bundle, "rad").parent().unwrap().to_path_buf();
+    let artifacts = artifact_bin();
     let temp = TempDir::new().unwrap();
     let home = temp.path().join("home");
     let work = temp.path().join("work");
@@ -1057,7 +1118,8 @@ fn private_end_to_end(version: &str) {
     let creator = authenticate(&bundle, &profile, "native-e2e", None);
     let mut env = Environment::new(work.clone(), home.clone());
     let path = std::env::join_paths(
-        std::iter::once(bin.clone())
+        [bin.clone(), artifacts.path().to_path_buf()]
+            .into_iter()
             .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
     )
     .unwrap();
@@ -1361,12 +1423,214 @@ fn completed_rerun_preserves_followed_scope_and_reports_conflict() {
 }
 
 #[test]
+#[ignore = "uses the verified radicle-artifact 0.20.0 binaries"]
+fn managed_artifact_tools_resolve_through_rad_plugin_dispatch() {
+    use weforge::toolchain::{self, ToolOutcome, Toolchain};
+    let bundle = verified_bundle();
+    let bin = find(&bundle, "rad").parent().unwrap().to_path_buf();
+    let temp = TempDir::new().unwrap();
+    let home = temp.path().join("home");
+    let cache = home.join(".cache/weforge/downloads/radicle-artifact/0.20.0");
+    fs::create_dir_all(&cache).unwrap();
+    for name in ["rad-artifact", "rad-artifact-node"] {
+        let file = format!("{name}_0.20.0_x86_64-unknown-linux-musl");
+        fs::copy(
+            std::path::Path::new(ARTIFACT_SOURCE).join(&file),
+            cache.join(&file),
+        )
+        .unwrap();
+    }
+    let mut env = weforge::setup::Environment::new(temp.path().to_path_buf(), home.clone());
+    let path = std::env::join_paths([
+        bin.as_path(),
+        std::path::Path::new("/usr/bin"),
+        std::path::Path::new("/bin"),
+    ])
+    .unwrap();
+    env.processes.variables.insert("PATH".into(), path);
+    env.host = Some(weforge::platform::Host {
+        platform: weforge::platform::Platform::LinuxApt,
+        architecture: weforge::platform::Architecture::X86_64,
+        target: "x86_64-unknown-linux-musl".into(),
+    });
+    let mut report = Toolchain::default();
+    toolchain::ensure(&env, &home, true, &mut report).unwrap();
+    let outcome = |name: &str| {
+        report
+            .tools
+            .iter()
+            .find(|t| t.name == name)
+            .unwrap()
+            .outcome
+    };
+    assert_eq!(outcome("rad"), ToolOutcome::Reused);
+    assert_eq!(outcome("rad-artifact"), ToolOutcome::Installed);
+    assert_eq!(outcome("rad-artifact-node"), ToolOutcome::Installed);
+
+    let dispatch = std::env::join_paths([
+        home.join(".local/bin").as_path(),
+        bin.as_path(),
+        std::path::Path::new("/usr/bin"),
+        std::path::Path::new("/bin"),
+    ])
+    .unwrap();
+    let out = std::process::Command::new(bin.join("rad"))
+        .args(["artifact", "--version"])
+        .env_clear()
+        .env("HOME", &home)
+        .env("RAD_HOME", home.join(".radicle"))
+        .env("PATH", dispatch)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert!(String::from_utf8_lossy(&out.stdout).contains("radicle-artifact 0.20.0"));
+}
+
+#[test]
+#[ignore = "starts native Radicle and artifact daemons in a disposable profile"]
+fn offline_artifact_seed_and_download_round_trip() {
+    use std::time::{Duration, Instant};
+    use weforge::{
+        cli::SetupRequest,
+        report::ArtifactDownloads,
+        setup::{Environment, run},
+    };
+    let bundle = verified_bundle();
+    let bin = find(&bundle, "rad").parent().unwrap().to_path_buf();
+    let artifacts = artifact_bin();
+    let temp = TempDir::new().unwrap();
+    let home = temp.path().join("home");
+    let work = temp.path().join("work");
+    fs::create_dir(&work).unwrap();
+    let profile = home.join(".radicle");
+    let creator = authenticate(&bundle, &profile, "artifact-e2e", None);
+    let mut env = Environment::new(work.clone(), home.clone());
+    let path = std::env::join_paths([
+        bin.as_path(),
+        artifacts.path(),
+        std::path::Path::new("/usr/bin"),
+        std::path::Path::new("/bin"),
+    ])
+    .unwrap();
+    env.processes.variables.insert("PATH".into(), path);
+    offline_iroh(&mut env);
+    let child = std::process::Command::new(bin.join("radicle-node"))
+        .env_clear()
+        .envs(&env.processes.variables)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut node = NativeNode(child);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while weforge::node::probe(&env.processes, &bin.join("rad"), &profile, &creator.did).unwrap()
+        != weforge::node::NodeState::Healthy
+    {
+        assert!(node.0.try_wait().unwrap().is_none());
+        assert!(
+            Instant::now() < deadline,
+            "offline node did not become healthy"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let _daemon = ArtifactDaemon {
+        rad_artifact: artifacts.path().join("rad-artifact"),
+        home: home.clone(),
+        profile: profile.clone(),
+    };
+    let ready = run(
+        SetupRequest {
+            name: Some("artifacts".into()),
+            private: Some(true),
+            no_install: Some(true),
+            no_startup: Some(true),
+            json: true,
+            ..Default::default()
+        },
+        &mut env,
+    )
+    .unwrap();
+    assert_eq!(
+        ready.artifact_downloads,
+        Some(ArtifactDownloads::Ready),
+        "{:?}",
+        ready.warnings
+    );
+    let rid = ready.rid.clone().unwrap();
+    let project = work.join("artifacts");
+    fs::write(project.join("hello.txt"), "hello from weforge\n").unwrap();
+    let rad = bin.join("rad");
+    let rad = rad.to_str().unwrap();
+    let register = env
+        .processes
+        .execute(
+            &project,
+            rad,
+            &[
+                "artifact",
+                "-r",
+                &rid,
+                "register",
+                "hello.txt",
+                "--revision",
+                "HEAD",
+                "--name",
+                "hello.txt",
+                "--seed",
+                "--no-announce",
+                "--no-input",
+            ],
+            Duration::from_secs(60),
+        )
+        .unwrap();
+    assert!(register.status.success(), "{}", register.stdout);
+    let cid = env
+        .processes
+        .execute(
+            &project,
+            rad,
+            &["artifact", "cid", "hello.txt"],
+            Duration::from_secs(30),
+        )
+        .unwrap();
+    assert!(cid.status.success());
+    let cid = cid.stdout.trim().to_owned();
+    let out = temp.path().join("downloaded.txt");
+    let download = env
+        .processes
+        .execute(
+            &work,
+            rad,
+            &[
+                "artifact",
+                "-r",
+                &rid,
+                "download",
+                "--cid",
+                &cid,
+                "--offline",
+                "-o",
+                out.to_str().unwrap(),
+                "--no-input",
+            ],
+            Duration::from_secs(60),
+        )
+        .unwrap();
+    assert!(download.status.success(), "{}", download.stdout);
+    assert_eq!(
+        fs::read(&out).unwrap(),
+        fs::read(project.join("hello.txt")).unwrap()
+    );
+    drop(node);
+}
+
+#[test]
 #[ignore = "uses verified bundle cache to recover an interrupted download"]
 fn failed_download_without_publication_recovers_same_operation() {
     use weforge::{
         report::Error,
         setup::{Boundary, run},
-        state::Transition,
     };
     let f = support::Fixture::new();
     let mut env = f.env();
@@ -1384,10 +1648,7 @@ fn failed_download_without_publication_recovers_same_operation() {
         run(support::request(), &mut env).unwrap_err().code,
         "interrupted"
     );
-    let mut setup = weforge::state::load(&f.journal()).unwrap();
-    setup
-        .transition("tools_install", Transition::Uncertain)
-        .unwrap();
+    let setup = weforge::state::load(&f.journal()).unwrap();
     let cache = f.home.join(".cache/weforge/downloads/radicle/1.10.3");
     fs::create_dir_all(&cache).unwrap();
     let name = "radicle-1.10.3-x86_64-unknown-linux-musl.tar.xz";
@@ -1409,6 +1670,18 @@ fn failed_download_without_publication_recovers_same_operation() {
         cache.join(format!("{name}.sig")),
     )
     .unwrap();
+    let artifact_cache = f
+        .home
+        .join(".cache/weforge/downloads/radicle-artifact/0.20.0");
+    fs::create_dir_all(&artifact_cache).unwrap();
+    for name in ["rad-artifact", "rad-artifact-node"] {
+        let file = format!("{name}_0.20.0_x86_64-unknown-linux-musl");
+        fs::copy(
+            std::path::Path::new(ARTIFACT_SOURCE).join(&file),
+            artifact_cache.join(&file),
+        )
+        .unwrap();
+    }
     env.fault_hook = Some(Box::new(|b, _| {
         if b == Boundary::GitCreated {
             Err(Error::interrupted())
@@ -1423,7 +1696,27 @@ fn failed_download_without_publication_recovers_same_operation() {
     );
     let resumed = weforge::state::load(&f.journal()).unwrap();
     assert_eq!(resumed.id, setup.id);
-    assert!(resumed.complete("tools_install"));
+    assert!(resumed.complete("tools"));
+    let toolchains = f.home.join(".local/share/weforge/toolchains");
+    for versions in [
+        toolchains.join("radicle/1.10.3"),
+        toolchains.join("radicle-artifact/0.20.0"),
+    ] {
+        assert!(
+            versions
+                .join("x86_64-unknown-linux-musl/.weforge-operation")
+                .is_file()
+        );
+        assert!(
+            fs::read_dir(&versions).unwrap().all(|entry| !entry
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with('.')),
+            "no staging remains in {}",
+            versions.display()
+        );
+    }
 }
 
 #[test]

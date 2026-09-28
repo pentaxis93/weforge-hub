@@ -23,9 +23,14 @@ pub struct RemoveRequest {
     pub json: bool,
     pub timeout: Option<String>,
 }
+#[derive(Clone, Debug)]
+pub struct ToolsRequest {
+    pub json: bool,
+}
 pub enum Invocation {
     Setup(SetupRequest),
     Remove(RemoveRequest),
+    Tools(ToolsRequest),
     NodeRunner(PathBuf),
 }
 #[derive(Parser)]
@@ -63,6 +68,14 @@ enum Command {
         /// Seed waiting budget, using a positive integer with ms, s, m or h (default 3m).
         #[arg(long)]
         timeout: Option<String>,
+    },
+    #[command(
+        about = "Install or repair the Radicle tools WeForge uses.",
+        long_about = "Install or repair the Radicle tools WeForge uses."
+    )]
+    Tools {
+        #[arg(long)]
+        json: bool,
     },
     #[command(hide = true)]
     NodeRunner {
@@ -117,6 +130,7 @@ impl Cli {
                     timeout,
                 });
             }
+            Command::Tools { json } => return Invocation::Tools(ToolsRequest { json }),
             Command::NodeRunner { profile } => return Invocation::NodeRunner(profile),
         };
         Invocation::Setup(SetupRequest {

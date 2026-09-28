@@ -48,6 +48,9 @@ fn main() {
     if let Invocation::Setup(request) = &mut invocation {
         request.json = json;
     }
+    if let Invocation::Tools(request) = &mut invocation {
+        request.json = json;
+    }
     let result = (|| {
         let cwd = std::env::current_dir().map_err(weforge::state::io_error)?;
         let home = std::env::var_os("HOME")
@@ -77,6 +80,8 @@ fn main() {
             "DBUS_SESSION_BUS_ADDRESS",
             "SSH_AUTH_SOCK",
             "RAD_HOME",
+            "IROH_RELAYS",
+            "IROH_PKARR_URLS",
             "XDG_CONFIG_HOME",
             "GIT_CONFIG_NOSYSTEM",
             "GIT_CONFIG_GLOBAL",
@@ -106,6 +111,7 @@ fn main() {
             }
             Invocation::Remove(request) => weforge::remove::run(request, &mut env)
                 .map(|removal| (removal.report, removal.exit)),
+            Invocation::Tools(request) => weforge::toolchain::run(request, &mut env),
             Invocation::NodeRunner(_) => unreachable!(),
         }
     })();

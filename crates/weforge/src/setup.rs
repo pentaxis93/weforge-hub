@@ -71,6 +71,10 @@ pub struct Environment {
     /// Whether the retired `WEFORGE_DEV_SEED_CONFIG` is set.
     pub retired_seed_config: bool,
     pub seed_timeout: Duration,
+    /// How long a toolchain change waits for another WeForge process's.
+    pub toolchain_wait: Duration,
+    /// How long setup waits for the artifact daemon to answer.
+    pub artifact_wait: Duration,
 }
 impl Environment {
     /// Explicit HOME and child environment keep library callers/test fixtures isolated.
@@ -89,6 +93,8 @@ impl Environment {
             registry_config_path: None,
             retired_seed_config: false,
             seed_timeout: registry::config::DEFAULT_TIMEOUT,
+            toolchain_wait: Duration::from_secs(600),
+            artifact_wait: Duration::from_secs(20),
         }
     }
     pub(crate) fn checkpoint(&mut self, b: Boundary, setup: &Setup) -> Result<(), Error> {
@@ -392,7 +398,7 @@ fn validate_environment(cwd: &Path, env: &Environment) -> Result<(), Error> {
     detect_host(cwd, env).map(|_| ())
 }
 
-fn detect_host(cwd: &Path, env: &Environment) -> Result<crate::platform::Host, Error> {
+pub(crate) fn detect_host(cwd: &Path, env: &Environment) -> Result<crate::platform::Host, Error> {
     if let Some(host) = &env.host {
         return Ok(host.clone());
     }
@@ -490,7 +496,10 @@ fn reconcile_locked(setup: &mut Setup, env: &mut Environment) -> Result<Report, 
     } else {
         publish_directory(setup, env)?;
     }
-    ensure_tools(setup, env)?;
+    let mut observations = Observations {
+        warnings: ensure_tools(setup, env)?,
+        artifact_downloads: None,
+    };
     crate::tools::configure_execution(&setup.home, &setup.tools, &mut env.processes)?;
     ensure_identity(setup, env)?;
     if setup.origin == Origin::Created {
@@ -509,6 +518,7 @@ fn reconcile_locked(setup: &mut Setup, env: &mut Environment) -> Result<Report, 
     inspect_recorded_profile(setup, env)?;
     ensure_node(setup, env)?;
     radicle::verify_repository(setup, env)?;
+    ensure_artifact_downloads(setup, env, &mut observations)?;
     if setup.choices.protect_key && !setup.choices.no_startup {
         let warning = "Automatic startup is registered, but this protected profile requires you to start the node with its passphrase at each login. Supply RAD_PASSPHRASE only to that invocation of weforge node-runner --profile; it is never persisted.";
         if !setup.warnings.iter().any(|w| w == warning) {
@@ -517,7 +527,7 @@ fn reconcile_locked(setup: &mut Setup, env: &mut Environment) -> Result<Report, 
     }
     if !setup.choices.private {
         let preparation = ensure_public_local_ready(setup, env)?;
-        return confirm_public_seed(setup, env, preparation);
+        return confirm_public_seed(setup, env, preparation, observations);
     }
     setup.transition("ready", Transition::Complete)?;
     env.checkpoint(Boundary::ReadySaved, setup)?;
@@ -558,10 +568,17 @@ fn reconcile_locked(setup: &mut Setup, env: &mut Environment) -> Result<Report, 
         rid: setup.rid.clone(),
         visibility: Some("private".into()),
         initial_commit: setup.initial_commit.clone(),
-        warnings: setup.warnings.clone(),
+        warnings: setup
+            .warnings
+            .iter()
+            .chain(&observations.warnings)
+            .cloned()
+            .collect(),
         error: None,
         resume: None,
         next_steps,
+        tools: vec![],
+        artifact_downloads: observations.artifact_downloads,
     })
 }
 
@@ -571,6 +588,13 @@ struct PublicPreparation {
     connection: crate::node::PreparedSeedConnection,
     client: registry::transport::Client,
     target: state::SeedTarget,
+}
+
+/// What this run observed for the report only; never journaled.
+#[derive(Default)]
+struct Observations {
+    warnings: Vec<String>,
+    artifact_downloads: Option<crate::report::ArtifactDownloads>,
 }
 
 /// Fix the immutable target and finish all local public preparation. Returns
@@ -680,13 +704,14 @@ fn confirm_public_seed(
     setup: &mut Setup,
     env: &mut Environment,
     preparation: Option<PublicPreparation>,
+    observations: Observations,
 ) -> Result<Report, Error> {
     let Some(mut preparation) = preparation else {
         if !setup.complete("ready") {
             setup.transition("ready", Transition::Complete)?;
             env.checkpoint(Boundary::ReadySaved, setup)?;
         }
-        return public_ready(setup, false);
+        return public_ready(setup, false, &observations);
     };
     let deadline = std::time::Instant::now()
         .checked_add(env.seed_timeout)
@@ -734,7 +759,7 @@ fn confirm_public_seed(
     env.checkpoint(Boundary::SeedConfirmed, setup)?;
     setup.transition("ready", Transition::Complete)?;
     env.checkpoint(Boundary::ReadySaved, setup)?;
-    public_ready(setup, true)
+    public_ready(setup, true, &observations)
 }
 
 /// Timeouts and final refusals keep local work usable: say how to resume.
@@ -755,7 +780,7 @@ fn seed_incomplete(setup: &Setup, mut error: Error) -> Error {
     error
 }
 
-fn public_ready(setup: &Setup, fresh: bool) -> Result<Report, Error> {
+fn public_ready(setup: &Setup, fresh: bool, observations: &Observations) -> Result<Report, Error> {
     let confirmation = setup
         .public_seed
         .as_ref()
@@ -784,10 +809,17 @@ fn public_ready(setup: &Setup, fresh: bool) -> Result<Report, Error> {
         rid: setup.rid.clone(),
         visibility: Some("public".into()),
         initial_commit: setup.initial_commit.clone(),
-        warnings: setup.warnings.clone(),
+        warnings: setup
+            .warnings
+            .iter()
+            .chain(&observations.warnings)
+            .cloned()
+            .collect(),
         error: None,
         resume: None,
         next_steps,
+        tools: vec![],
+        artifact_downloads: observations.artifact_downloads,
     })
 }
 
@@ -839,141 +871,14 @@ fn inspect_recorded_profile(setup: &Setup, env: &Environment) -> Result<(), Erro
     }
 }
 
-fn ensure_tools(setup: &mut Setup, env: &mut Environment) -> Result<(), Error> {
-    let path = env
-        .processes
-        .variables
-        .get(std::ffi::OsStr::new("PATH"))
-        .cloned()
-        .unwrap_or_default();
-    let initial = match crate::tools::discover_on_path(&path, &env.processes) {
-        Ok(toolset) => {
-            setup.tools = toolset.paths;
-            return setup.transition("tools", Transition::Complete);
-        }
-        Err(error) if error.code == "interrupted" => return Err(error),
-        Err(error) => error,
-    };
-    if setup.choices.no_install {
-        return Err(Error::new(
-            crate::report::ErrorCode::MissingPrerequisite,
-            format!(
-                "{} Automatic installation is disabled by --no-install.",
-                initial.message
-            ),
-        ));
-    }
-    let system = match crate::tools::discover_system_on_path(&path, &env.processes) {
-        Ok(system) => system,
-        Err(error) if error.code == "interrupted" => return Err(error),
-        Err(_) => {
-            install_system_prerequisites(setup, env, &path)?;
-            crate::tools::discover_system_on_path(&path, &env.processes).map_err(|error| {
-                Error::new(crate::report::ErrorCode::MissingPrerequisite,
-                    format!(
-                        "{} Run 'sudo apt-get install git openssh-client' as an administrator, then resume.",
-                        error.message
-                    ),
-                )
-            })?
-        }
-    };
-    if let Ok(toolset) = crate::tools::discover_on_path(&path, &env.processes) {
-        setup.tools = toolset.paths;
-        return setup.transition("tools", Transition::Complete);
-    }
-    let target = detect_host(&setup.path, env)?.target;
-    match setup.transitions.get("tools_install") {
-        Some(Transition::Intent | Transition::Uncertain) => {
-            match crate::tools::managed_target_state(&setup.home, &target)? {
-                Some(true) => {}
-                Some(false) => {
-                    return Err(state::conflict(
-                        "Managed tool installation left an incomplete published target; preserve it and inspect its contents before resuming.",
-                    ));
-                }
-                // No target was published. The installer verifies cached downloads
-                // and reconciles only staging carrying this operation's marker.
-                None => {}
-            }
-        }
-        Some(Transition::Complete) => {}
-        None => setup.transition("tools_install", Transition::Intent)?,
-    }
-    if !setup.complete("tools_install") {
-        setup.transition("tools_install", Transition::Intent)?;
-    }
-    let verifier = system
-        .get("ssh-keygen")
-        .ok_or_else(|| state::conflict("Validated signature verifier is missing."))?;
-    let managed = crate::tools::install_managed_with(
-        &setup.home,
-        &target,
-        &setup.id,
-        verifier,
-        &env.processes,
-    )?;
-    let mut composed = managed.paths;
-    composed.extend(system);
-    let toolset = crate::tools::validate_composed(composed, &env.processes)?;
-    setup.tools = toolset.paths;
-    setup.transition("tools_install", Transition::Complete)?;
-    setup.transition("tools", Transition::Complete)
-}
-
-fn install_system_prerequisites(
-    setup: &mut Setup,
-    env: &Environment,
-    path: &std::ffi::OsStr,
-) -> Result<(), Error> {
-    if matches!(
-        setup.transitions.get("system_prerequisites"),
-        Some(Transition::Intent | Transition::Uncertain)
-    ) {
-        if crate::tools::discover_system_on_path(path, &env.processes).is_ok() {
-            return setup.transition("system_prerequisites", Transition::Complete);
-        }
-        return Err(state::conflict(
-            "System package installation has uncertain effects; inspect installed Git/OpenSSH packages before resuming.",
-        ));
-    }
-    let host = detect_host(&setup.path, env)?;
-    let command = crate::platform::prerequisite_command(
-        host.platform,
-        unsafe { libc::geteuid() } == 0,
-        env.automated,
-    )?;
-    setup.transition("system_prerequisites", Transition::Intent)?;
-    setup.transition("system_prerequisites", Transition::Uncertain)?;
-    let args: Vec<_> = command.args.iter().map(String::as_str).collect();
-    let output = env.processes.execute(
-        &setup.parent,
-        &command.program,
-        &args,
-        std::time::Duration::from_secs(300),
-    )?;
-    if !output.status.success() {
-        return Err(Error::new(
-            crate::report::ErrorCode::MissingPrerequisite,
-            "Prerequisite installation failed. Run 'sudo apt-get install git openssh-client' as an administrator, then resume.",
-        ));
-    }
-    if command.completes_later {
-        return Err(Error::new(
-            crate::report::ErrorCode::MissingPrerequisite,
-            "Apple Command Line Tools installation was requested; finish the system dialog, then resume.",
-        ));
-    }
-    crate::tools::discover_system_on_path(path, &env.processes).map_err(|error| {
-        Error::new(
-            crate::report::ErrorCode::MissingPrerequisite,
-            format!(
-                "Package installation returned success but Git/OpenSSH readback failed: {}",
-                error.message
-            ),
-        )
-    })?;
-    setup.transition("system_prerequisites", Transition::Complete)
+/// Ensure the per-user toolchain and record the paths this setup uses. The
+/// toolchain's own progress is on the filesystem, not in this record.
+fn ensure_tools(setup: &mut Setup, env: &mut Environment) -> Result<Vec<String>, Error> {
+    let mut toolchain = crate::toolchain::Toolchain::default();
+    setup.tools =
+        crate::toolchain::ensure(env, &setup.home, !setup.choices.no_install, &mut toolchain)?;
+    setup.transition("tools", Transition::Complete)?;
+    Ok(toolchain.warnings)
 }
 
 fn ensure_identity(setup: &mut Setup, env: &mut Environment) -> Result<(), Error> {
@@ -1215,6 +1120,118 @@ fn ensure_node(setup: &mut Setup, env: &mut Environment) -> Result<(), Error> {
         }
     }
     setup.transition("node", Transition::Complete)
+}
+
+/// Make artifact downloads available where setup manages the node, and
+/// report whether they are. Never fails setup: downloads serve the user,
+/// not the project this setup completes.
+fn ensure_artifact_downloads(
+    setup: &Setup,
+    env: &Environment,
+    observations: &mut Observations,
+) -> Result<(), Error> {
+    use crate::report::ArtifactDownloads;
+    let profile = setup.profile.clone().ok_or_else(|| {
+        state::conflict("Artifact downloads require the recorded native profile.")
+    })?;
+    let protected = setup.choices.protect_key;
+    let running = (|| {
+        let cli = setup
+            .tools
+            .get("rad-artifact")
+            .ok_or_else(|| state::conflict("Recorded artifact tools are missing."))?;
+        let deadline = std::time::Instant::now() + env.artifact_wait;
+        if artifact_status_before_deadline(env, cli, &profile, deadline)?.unwrap_or(false) {
+            return Ok(true);
+        }
+        if setup.choices.external_node || (protected && env.passphrase.is_none()) {
+            return Ok(false);
+        }
+        // The runner starts the daemon beside the node it starts; setup
+        // starts it only when the runner has not.
+        if !setup.choices.no_startup
+            && !protected
+            && wait_for_artifact_daemon(env, cli, &profile, deadline)?
+        {
+            return Ok(true);
+        }
+        crate::node::start_artifact_daemon(
+            &env.processes,
+            &setup.tools,
+            &profile,
+            env.passphrase.as_deref(),
+            env.artifact_wait,
+        )
+    })();
+    let running = match running {
+        Ok(running) => running,
+        Err(error) if error.code == "interrupted" => return Err(error),
+        Err(_) => false,
+    };
+    observations.artifact_downloads = Some(if running {
+        ArtifactDownloads::Ready
+    } else {
+        ArtifactDownloads::NotRunning
+    });
+    if !running {
+        let log = profile.join("artifacts/node.log");
+        observations.warnings.push(if setup.choices.external_node {
+            format!(
+                "Artifact downloads need the rad-artifact daemon, which is not running. WeForge does not start daemons with --external-node; start it with rad artifact node start. Its log is {}.",
+                log.display()
+            )
+        } else if protected && env.passphrase.is_none() {
+            "Artifact downloads need the rad-artifact daemon, which is not running. This protected profile needs its passphrase: start it with rad artifact node start, supplying RAD_PASSPHRASE only to that command.".into()
+        } else {
+            format!(
+                "Artifact downloads need the rad-artifact daemon, which is not running. Start it with rad artifact node start; its log is {}.",
+                log.display()
+            )
+        });
+    }
+    Ok(())
+}
+
+fn artifact_status_before_deadline(
+    env: &Environment,
+    cli: &Path,
+    profile: &Path,
+    deadline: std::time::Instant,
+) -> Result<Option<bool>, Error> {
+    env.processes.check_cancelled()?;
+    let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+    if remaining.is_zero() {
+        return Ok(None);
+    }
+    let timeout = remaining.min(Duration::from_secs(10));
+    let probe_deadline = std::time::Instant::now() + timeout;
+    match crate::node::artifact_running_with_timeout(&env.processes, cli, profile, timeout) {
+        Ok(running) => Ok(Some(running)),
+        Err(error) if error.code == "interrupted" => Err(error),
+        Err(_) if std::time::Instant::now() >= deadline => Ok(None),
+        Err(_) if std::time::Instant::now() >= probe_deadline => Ok(Some(false)),
+        Err(error) => Err(error),
+    }
+}
+
+fn wait_for_artifact_daemon(
+    env: &Environment,
+    cli: &Path,
+    profile: &Path,
+    deadline: std::time::Instant,
+) -> Result<bool, Error> {
+    loop {
+        env.processes.check_cancelled()?;
+        match artifact_status_before_deadline(env, cli, profile, deadline)? {
+            Some(true) => return Ok(true),
+            Some(false) => {}
+            None => return Ok(false),
+        }
+        std::thread::sleep(
+            Duration::from_millis(250)
+                .min(deadline.saturating_duration_since(std::time::Instant::now())),
+        );
+    }
 }
 
 fn poll_node(

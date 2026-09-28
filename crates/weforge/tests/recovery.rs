@@ -43,6 +43,27 @@ fn default_adoption_request() -> weforge::cli::SetupRequest {
     request.no_update_existing = None;
     request
 }
+
+#[test]
+fn a_record_with_retired_tool_transitions_still_resumes() {
+    let f = Fixture::new();
+    let mut request = request();
+    request.no_startup = Some(true);
+    assert_eq!(run(request.clone(), &mut f.env()).unwrap().status, "ready");
+    let mut journal: serde_json::Value =
+        serde_json::from_slice(&fs::read(f.journal()).unwrap()).unwrap();
+    journal["transitions"]["tools_install"] = "uncertain".into();
+    journal["transitions"]["system_prerequisites"] = "uncertain".into();
+    state::atomic_write(&f.journal(), &serde_json::to_vec_pretty(&journal).unwrap()).unwrap();
+
+    assert_eq!(run(request, &mut f.env()).unwrap().status, "ready");
+    let after = f.state();
+    assert_eq!(after["transitions"]["tools"], "complete");
+    assert_eq!(
+        after["transitions"]["tools_install"], "uncertain",
+        "retired transitions are left exactly as recorded"
+    );
+}
 #[test]
 fn foreign_directory_file_and_symlink_are_preserved() {
     for kind in ["dir", "file", "symlink"] {

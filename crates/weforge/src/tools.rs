@@ -17,6 +17,7 @@ pub struct ToolchainManifest {
     pub fetched: String,
     pub signers: Vec<ManifestSigner>,
     pub artifacts: Vec<ManifestArtifact>,
+    pub artifact_tools: ArtifactToolsManifest,
 }
 
 #[derive(Clone, Debug, serde::Deserialize)]
@@ -34,14 +35,53 @@ pub struct ManifestArtifact {
     pub sha256: String,
 }
 
+#[derive(Clone, Debug, serde::Deserialize)]
+pub struct ArtifactToolsManifest {
+    pub version: String,
+    pub accepted_versions: Vec<String>,
+    pub radicle_crate: String,
+    pub source: ArtifactSource,
+    pub targets: Vec<ArtifactTarget>,
+}
+
+#[derive(Clone, Debug, serde::Deserialize)]
+pub struct ArtifactSource {
+    pub repository: String,
+    pub tag: String,
+    pub commit: String,
+    pub release: String,
+    pub delegate: String,
+    pub fetched: String,
+    pub sources: Vec<String>,
+}
+
+#[derive(Clone, Debug, serde::Deserialize)]
+pub struct ArtifactTarget {
+    pub target: String,
+    pub binaries: Vec<ArtifactBinary>,
+}
+
+#[derive(Clone, Debug, serde::Deserialize)]
+pub struct ArtifactBinary {
+    pub name: String,
+    pub url: String,
+    pub sha256: String,
+    pub cid: String,
+}
+
 pub fn manifest() -> Result<ToolchainManifest, Error> {
-    serde_json::from_str(include_str!("../assets/toolchains/radicle-1.10.3.json")).map_err(|_| {
+    serde_json::from_str(include_str!("../assets/toolchains/radicle.json")).map_err(|_| {
         Error::new(
             crate::report::ErrorCode::ToolVerificationFailed,
             "Invalid embedded toolchain manifest.",
         )
     })
 }
+
+pub const ARTIFACT_TOOLS: [&str; 2] = ["rad-artifact", "rad-artifact-node"];
+
+/// Marks a published managed toolchain; only its presence is checked.
+const INSTALL_MARKER: &str = ".weforge-operation";
 
 #[derive(Debug)]
 pub struct Toolset {
@@ -127,6 +167,22 @@ pub fn validate_composed(
     candidates: BTreeMap<String, PathBuf>,
     processes: &Processes,
 ) -> Result<Toolset, Error> {
+    let accepted = if ARTIFACT_TOOLS
+        .iter()
+        .any(|name| candidates.contains_key(*name))
+    {
+        manifest()?.artifact_tools.accepted_versions
+    } else {
+        Vec::new()
+    };
+    validate_composed_with(candidates, &accepted, processes)
+}
+
+pub fn validate_composed_with(
+    candidates: BTreeMap<String, PathBuf>,
+    accepted: &[String],
+    processes: &Processes,
+) -> Result<Toolset, Error> {
     let mut paths = BTreeMap::new();
     let mut versions = Vec::new();
     let mut problems = Vec::new();
@@ -152,6 +208,36 @@ pub fn validate_composed(
             .any(|(_, version)| version != &versions[0].1)
     {
         problems.push("Radicle components are not a compatible version set".into());
+    }
+    if ARTIFACT_TOOLS
+        .iter()
+        .any(|name| candidates.contains_key(*name))
+    {
+        let mut artifact_versions = Vec::new();
+        for name in ARTIFACT_TOOLS {
+            let Some(path) = candidates.get(name) else {
+                problems.push(format!("{name}: missing from the composed toolset"));
+                continue;
+            };
+            match probe_tool(name, path, processes) {
+                Ok((absolute, version)) => {
+                    let version = version.unwrap_or_default();
+                    if !accepted.contains(&version) {
+                        problems.push(format!(
+                            "{name}: version {version} is not an accepted radicle-artifact version ({})",
+                            accepted.join(", ")
+                        ));
+                    }
+                    artifact_versions.push(version);
+                    paths.insert(name.to_owned(), absolute);
+                }
+                Err(error) if error.code == "interrupted" => return Err(error),
+                Err(error) => problems.push(format!("{name}: {}", error.message)),
+            }
+        }
+        if artifact_versions.len() == 2 && artifact_versions[0] != artifact_versions[1] {
+            problems.push("rad-artifact and rad-artifact-node are not the same version".into());
+        }
     }
     if !problems.is_empty() {
         return Err(missing_tools(&problems));
@@ -213,11 +299,69 @@ fn probe_tool(
             return Err(invalid("Git 2.34 or newer is required"));
         }
         Ok((absolute, None))
+    } else if ARTIFACT_TOOLS.contains(&name) {
+        let (major, minor, patch) = numeric_version(&output.stdout)
+            .ok_or_else(|| invalid("returned an unsupported version"))?;
+        Ok((absolute, Some(format!("{major}.{minor}.{patch}"))))
     } else {
         let version = radicle_version(&output.stdout)
             .ok_or_else(|| invalid("returned a Radicle version outside 1.10.2/1.10.3"))?;
         Ok((absolute, Some(version)))
     }
+}
+
+/// The version a `rad-artifact` or `rad-artifact-node` reports, or `None`
+/// when it does not answer like one.
+pub fn artifact_version(
+    name: &str,
+    path: &Path,
+    processes: &Processes,
+) -> Result<Option<String>, Error> {
+    match probe_tool(name, path, processes) {
+        Ok((_, version)) => Ok(version),
+        Err(error) if error.code == "interrupted" => Err(error),
+        Err(_) => Ok(None),
+    }
+}
+
+/// The first accepted `rad-artifact` on `path` whose own directory also
+/// holds an accepted `rad-artifact-node` of the same version. `rad-artifact`
+/// looks for its daemon beside itself first, so a split pair could run
+/// mismatched binaries. Incompatible copies are skipped, never replaced.
+pub fn discover_artifact_on_path(
+    path: &OsStr,
+    accepted: &[String],
+    processes: &Processes,
+) -> Result<Option<BTreeMap<String, PathBuf>>, Error> {
+    for directory in std::env::split_paths(path) {
+        let candidate = directory.join("rad-artifact");
+        if !candidate.is_file() {
+            continue;
+        }
+        let (cli, version) = match probe_tool("rad-artifact", &candidate, processes) {
+            Ok((cli, Some(version))) if accepted.contains(&version) => (cli, version),
+            Ok(_) => continue,
+            Err(error) if error.code == "interrupted" => return Err(error),
+            Err(_) => continue,
+        };
+        let Some(daemon) = cli.parent().map(|parent| parent.join("rad-artifact-node")) else {
+            continue;
+        };
+        if !daemon.is_file() {
+            continue;
+        }
+        match probe_tool("rad-artifact-node", &daemon, processes) {
+            Ok((daemon, Some(daemon_version))) if daemon_version == version => {
+                return Ok(Some(BTreeMap::from([
+                    ("rad-artifact".to_owned(), cli),
+                    ("rad-artifact-node".to_owned(), daemon),
+                ])));
+            }
+            Err(error) if error.code == "interrupted" => return Err(error),
+            _ => {}
+        }
+    }
+    Ok(None)
 }
 
 fn missing_tools(problems: &[String]) -> Error {
@@ -379,14 +523,29 @@ pub fn fetch_with_policy(
     result
 }
 
-pub fn install_archive(
-    archive: &Path,
-    target: &Path,
-    operation: &str,
-) -> Result<InstallOutcome, Error> {
+/// A staging directory beside `target`. It is dot-prefixed so
+/// `remove_interrupted_staging` recognises what an interrupted run left.
+fn staging_path(target: &Path) -> Result<PathBuf, Error> {
+    let parent = target
+        .parent()
+        .ok_or_else(|| state::conflict("Toolchain has no parent."))?;
+    let leaf = target
+        .file_name()
+        .and_then(OsStr::to_str)
+        .ok_or_else(|| state::conflict("Toolchain path is not UTF-8."))?;
+    Ok(parent.join(format!(".{leaf}.weforge-staging")))
+}
+
+fn interrupted_staging() -> Error {
+    state::conflict(
+        "An interrupted toolchain installation left staging behind; run weforge tools to remove it and install again.",
+    )
+}
+
+pub fn install_archive(archive: &Path, target: &Path) -> Result<InstallOutcome, Error> {
     if state::exists(target)? {
         if !complete_install(target) {
-            if target.join(".weforge-operation").is_file() {
+            if target.join(INSTALL_MARKER).is_file() {
                 return Err(verification_error());
             }
             return Err(state::conflict(
@@ -400,34 +559,26 @@ pub fn install_archive(
         .parent()
         .ok_or_else(|| state::conflict("Toolchain has no parent."))?;
     fs::create_dir_all(parent).map_err(state::io_error)?;
-    let leaf = target
-        .file_name()
-        .and_then(OsStr::to_str)
-        .ok_or_else(|| state::conflict("Toolchain path is not UTF-8."))?;
-    let staging = parent.join(format!(".{leaf}.weforge-{operation}"));
+    let staging = staging_path(target)?;
     if state::exists(&staging)? {
-        let marker = staging.join(".weforge-operation");
-        if fs::read_to_string(&marker).ok().as_deref() != Some(operation) {
-            return Err(state::conflict(
-                "Toolchain staging belongs to another setup.",
-            ));
-        }
-        fs::remove_dir_all(&staging).map_err(state::io_error)?;
+        return Err(interrupted_staging());
     }
     fs::DirBuilder::new()
         .mode(0o700)
         .create(&staging)
         .map_err(state::io_error)?;
-    fs::write(staging.join(".weforge-operation"), operation).map_err(state::io_error)?;
-    if let Err(error) = extract_safe(archive, &staging) {
+    let staged = (|| {
+        fs::write(staging.join(INSTALL_MARKER), "weforge").map_err(state::io_error)?;
+        extract_safe(archive, &staging)?;
+        if !complete_install(&staging) {
+            return Err(verification_error());
+        }
+        validate_install(archive, &staging)
+    })();
+    if let Err(error) = staged {
         let _ = fs::remove_dir_all(&staging);
         return Err(error);
     }
-    if !complete_install(&staging) {
-        let _ = fs::remove_dir_all(&staging);
-        return Err(verification_error());
-    }
-    validate_install(archive, &staging)?;
     if state::exists(target)? {
         return Err(state::conflict(
             "Toolchain target appeared during installation.",
@@ -438,24 +589,19 @@ pub fn install_archive(
     Ok(InstallOutcome::Installed)
 }
 
-pub fn expose(toolchain: &Path, user_bin: &Path) -> Result<(), Error> {
+/// Link each command into `user_bin` unless the name is taken. A link to the
+/// same file is kept; anything else is preserved and returned.
+pub fn expose_commands(bin: &Path, user_bin: &Path, names: &[&str]) -> Result<Vec<PathBuf>, Error> {
     fs::create_dir_all(user_bin).map_err(state::io_error)?;
-    for name in ["rad", "radicle-node", "git-remote-rad"] {
-        let source = fs::canonicalize(toolchain.join("bin").join(name)).map_err(state::io_error)?;
+    let mut preserved = Vec::new();
+    for name in names {
+        let source = fs::canonicalize(bin.join(name)).map_err(state::io_error)?;
         let link = user_bin.join(name);
         match fs::symlink_metadata(&link) {
-            Ok(metadata) if metadata.file_type().is_symlink() => {
-                if fs::read_link(&link).map_err(state::io_error)? != source {
-                    return Err(state::conflict(
-                        "A user-visible Radicle link points elsewhere; preserve it and adjust PATH explicitly.",
-                    ));
-                }
-            }
-            Ok(_) => {
-                return Err(state::conflict(
-                    "A user-visible Radicle command already exists; it was not overwritten. Adjust PATH explicitly.",
-                ));
-            }
+            Ok(metadata)
+                if metadata.file_type().is_symlink()
+                    && fs::read_link(&link).map_err(state::io_error)? == source => {}
+            Ok(_) => preserved.push(link),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 std::os::unix::fs::symlink(&source, &link).map_err(state::io_error)?;
             }
@@ -463,16 +609,34 @@ pub fn expose(toolchain: &Path, user_bin: &Path) -> Result<(), Error> {
         }
     }
     state::sync_dir(user_bin)?;
-    Ok(())
+    Ok(preserved)
+}
+
+pub fn expose(toolchain: &Path, user_bin: &Path) -> Result<(), Error> {
+    let preserved = expose_commands(
+        &toolchain.join("bin"),
+        user_bin,
+        &["rad", "radicle-node", "git-remote-rad"],
+    )?;
+    match preserved.first() {
+        None => Ok(()),
+        Some(link) if fs::symlink_metadata(link).is_ok_and(|m| m.file_type().is_symlink()) => {
+            Err(state::conflict(
+                "A user-visible Radicle link points elsewhere; preserve it and adjust PATH explicitly.",
+            ))
+        }
+        Some(_) => Err(state::conflict(
+            "A user-visible Radicle command already exists; it was not overwritten. Adjust PATH explicitly.",
+        )),
+    }
 }
 
 pub fn install_managed_with(
     home: &Path,
     target_name: &str,
-    operation: &str,
     verifier: &Path,
     processes: &Processes,
-) -> Result<Toolset, Error> {
+) -> Result<(Toolset, InstallOutcome), Error> {
     let manifest = manifest()?;
     let artifact = manifest
         .artifacts
@@ -517,7 +681,7 @@ pub fn install_managed_with(
     let target = home
         .join(".local/share/weforge/toolchains/radicle/1.10.3")
         .join(target_name);
-    install_archive(&archive, &target, operation)?;
+    let outcome = install_archive(&archive, &target)?;
     expose(&target, &home.join(".local/bin"))?;
     let mut paths = BTreeMap::new();
     for name in ["rad", "radicle-node", "git-remote-rad"] {
@@ -526,21 +690,244 @@ pub fn install_managed_with(
             fs::canonicalize(target.join("bin").join(name)).map_err(state::io_error)?,
         );
     }
-    Ok(Toolset {
-        version: manifest.version,
+    Ok((
+        Toolset {
+            version: manifest.version,
+            paths,
+        },
+        outcome,
+    ))
+}
+
+#[derive(Debug)]
+pub struct ArtifactInstall {
+    pub paths: BTreeMap<String, PathBuf>,
+    pub outcome: InstallOutcome,
+    /// User-visible commands that already existed and were left alone.
+    pub preserved: Vec<PathBuf>,
+}
+
+/// Install or reuse the pinned artifact tools for `target_name`. A published
+/// target is reused only if its binaries still match the pins; nothing is
+/// made executable before its download matches.
+pub fn install_artifact_tools_with(
+    home: &Path,
+    tools: &ArtifactToolsManifest,
+    target_name: &str,
+    processes: &Processes,
+) -> Result<ArtifactInstall, Error> {
+    let pinned = tools
+        .targets
+        .iter()
+        .find(|target| target.target == target_name)
+        .ok_or_else(|| {
+            Error::new(
+                crate::report::ErrorCode::UnsupportedEnvironment,
+                format!("No pinned Radicle artifact tools exist for {target_name}."),
+            )
+        })?;
+    let binaries = ARTIFACT_TOOLS
+        .iter()
+        .map(|name| {
+            pinned
+                .binaries
+                .iter()
+                .find(|binary| binary.name == *name)
+                .ok_or_else(artifact_verification_error)
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let versions = home
+        .join(".local/share/weforge/toolchains/radicle-artifact")
+        .join(&tools.version);
+    let target = versions.join(target_name);
+    let outcome = if state::exists(&target)? {
+        verify_artifact_target(&target, &binaries)?;
+        InstallOutcome::Reused
+    } else {
+        let downloads = download_artifact_tools(home, &tools.version, &binaries, processes)?;
+        fs::create_dir_all(&versions).map_err(state::io_error)?;
+        let staging = staging_path(&target)?;
+        if state::exists(&staging)? {
+            return Err(interrupted_staging());
+        }
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&staging)
+            .map_err(state::io_error)?;
+        let staged = (|| {
+            fs::write(staging.join(INSTALL_MARKER), "weforge").map_err(state::io_error)?;
+            let bin = staging.join("bin");
+            fs::DirBuilder::new()
+                .mode(0o755)
+                .create(&bin)
+                .map_err(state::io_error)?;
+            for (binary, download) in binaries.iter().zip(&downloads) {
+                let destination = bin.join(&binary.name);
+                fs::copy(download, &destination).map_err(state::io_error)?;
+                verify_sha256(&destination, &binary.sha256)
+                    .map_err(|_| artifact_verification_error())?;
+                fs::set_permissions(&destination, fs::Permissions::from_mode(0o755))
+                    .map_err(state::io_error)?;
+                state::sync_file(&destination)?;
+            }
+            state::sync_dir(&bin)?;
+            state::sync_dir(&staging)
+        })();
+        if let Err(error) = staged {
+            let _ = fs::remove_dir_all(&staging);
+            return Err(error);
+        }
+        state::publish(&staging, &target)?;
+        state::sync_dir(&versions)?;
+        InstallOutcome::Installed
+    };
+    let bin = target.join("bin");
+    let preserved = expose_commands(&bin, &home.join(".local/bin"), &ARTIFACT_TOOLS)?;
+    let mut paths = BTreeMap::new();
+    for name in ARTIFACT_TOOLS {
+        paths.insert(
+            name.to_owned(),
+            fs::canonicalize(bin.join(name)).map_err(state::io_error)?,
+        );
+    }
+    Ok(ArtifactInstall {
         paths,
+        outcome,
+        preserved,
     })
 }
 
-pub fn managed_target_state(home: &Path, target_name: &str) -> Result<Option<bool>, Error> {
-    let target = home
-        .join(".local/share/weforge/toolchains/radicle/1.10.3")
-        .join(target_name);
-    if !state::exists(&target)? {
-        Ok(None)
-    } else {
-        Ok(Some(complete_install(&target)))
+/// Cached downloads that match their pins, fetching any that are missing or
+/// do not match. A cached file that fails its pin is removed first.
+fn download_artifact_tools(
+    home: &Path,
+    version: &str,
+    binaries: &[&ArtifactBinary],
+    processes: &Processes,
+) -> Result<Vec<PathBuf>, Error> {
+    let cache = home
+        .join(".cache/weforge/downloads/radicle-artifact")
+        .join(version);
+    fs::create_dir_all(&cache).map_err(state::io_error)?;
+    let mut downloads = Vec::new();
+    for binary in binaries {
+        let file = binary
+            .url
+            .rsplit('/')
+            .next()
+            .filter(|file| !file.is_empty() && *file != "." && *file != "..")
+            .ok_or_else(artifact_verification_error)?;
+        let download = cache.join(file);
+        if download.is_file() && verify_sha256(&download, &binary.sha256).is_err() {
+            fs::remove_file(&download).map_err(state::io_error)?;
+        }
+        if !download.is_file() {
+            fetch_with_policy(
+                &binary.url,
+                &download,
+                64 * 1024 * 1024,
+                DownloadPolicy::default(),
+                processes,
+            )
+            .map_err(|error| {
+                if error.code == "tool_verification_failed" {
+                    artifact_verification_error()
+                } else {
+                    error
+                }
+            })?;
+        }
+        if verify_sha256(&download, &binary.sha256).is_err() {
+            let _ = fs::remove_file(&download);
+            return Err(artifact_verification_error());
+        }
+        downloads.push(download);
     }
+    Ok(downloads)
+}
+
+fn verify_artifact_target(target: &Path, binaries: &[&ArtifactBinary]) -> Result<(), Error> {
+    if !target.join(INSTALL_MARKER).is_file() {
+        return Err(state::conflict(
+            "A partial or unrelated toolchain occupies the managed artifact tools path; preserve it and choose recovery explicitly.",
+        ));
+    }
+    for binary in binaries {
+        let path = target.join("bin").join(&binary.name);
+        let metadata = fs::symlink_metadata(&path).map_err(|_| artifact_verification_error())?;
+        if !metadata.is_file()
+            || metadata.permissions().mode() & 0o777 != 0o755
+            || verify_sha256(&path, &binary.sha256).is_err()
+        {
+            return Err(artifact_verification_error());
+        }
+    }
+    Ok(())
+}
+
+/// Whether a name is one of WeForge's temporary layout or toolchain staging directories.
+fn is_weforge_staging_name(name: &OsStr) -> bool {
+    let name = name.as_encoded_bytes();
+    const LAYOUT_PREFIX: &[u8] = b".weforge-layout-";
+    if let Some(suffix) = name.strip_prefix(LAYOUT_PREFIX) {
+        return !suffix.is_empty();
+    }
+
+    if !name.starts_with(b".") {
+        return false;
+    }
+    let separator = b".weforge-";
+    let Some(offset) = name[1..]
+        .windows(separator.len())
+        .position(|part| part == separator)
+    else {
+        return false;
+    };
+    let leaf_end = 1 + offset;
+    let leaf = &name[1..leaf_end];
+    let suffix = &name[leaf_end + separator.len()..];
+    !leaf.is_empty() && !leaf.starts_with(b"weforge-") && !suffix.is_empty()
+}
+
+/// Remove WeForge staging and layout directories directly inside each managed
+/// version directory. Only names matching `is_weforge_staging_name` and real
+/// directories are removed; symlinks and files are never touched. Call while
+/// holding the toolchain lock.
+pub fn remove_interrupted_staging(home: &Path, manifest: &ToolchainManifest) -> Result<(), Error> {
+    let root = home.join(".local/share/weforge/toolchains");
+    for versions in [
+        root.join("radicle").join(&manifest.version),
+        root.join("radicle-artifact")
+            .join(&manifest.artifact_tools.version),
+    ] {
+        let entries = match fs::read_dir(&versions) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(state::io_error(error)),
+        };
+        for entry in entries {
+            let entry = entry.map_err(state::io_error)?;
+            if !is_weforge_staging_name(&entry.file_name()) {
+                continue;
+            }
+            let path = entry.path();
+            if fs::symlink_metadata(&path)
+                .map_err(state::io_error)?
+                .is_dir()
+            {
+                fs::remove_dir_all(&path).map_err(state::io_error)?;
+            }
+        }
+        state::sync_dir(&versions)?;
+    }
+    Ok(())
+}
+
+fn artifact_verification_error() -> Error {
+    Error::new(
+        crate::report::ErrorCode::ToolVerificationFailed,
+        "The Radicle artifact tools failed pinned checksum verification.",
+    )
 }
 
 pub fn verify_sha256(path: &Path, expected: &str) -> Result<(), Error> {
@@ -561,7 +948,7 @@ pub fn verify_sha256(path: &Path, expected: &str) -> Result<(), Error> {
 }
 
 fn complete_install(path: &Path) -> bool {
-    path.join(".weforge-operation").is_file()
+    path.join(INSTALL_MARKER).is_file()
         && ["rad", "radicle-node", "git-remote-rad"]
             .iter()
             .all(|name| {
@@ -599,7 +986,7 @@ fn tree_digest(
                 .strip_prefix(root)
                 .map_err(|_| verification_error())?
                 .to_path_buf();
-            if ignore_operation_marker && relative == Path::new(".weforge-operation") {
+            if ignore_operation_marker && relative == Path::new(INSTALL_MARKER) {
                 continue;
             }
             let metadata = fs::symlink_metadata(&path).map_err(state::io_error)?;
@@ -697,7 +1084,16 @@ pub fn configure_execution(
     state::plain_path(&bin)?;
     fs::create_dir_all(&bin).map_err(state::io_error)?;
     for (name, target) in paths {
-        if !["git", "ssh-keygen", "rad", "radicle-node", "git-remote-rad"].contains(&name.as_str())
+        if ![
+            "git",
+            "ssh-keygen",
+            "rad",
+            "radicle-node",
+            "git-remote-rad",
+            "rad-artifact",
+            "rad-artifact-node",
+        ]
+        .contains(&name.as_str())
             || !target.is_absolute()
         {
             return Err(state::conflict("Invalid selected tool path."));

@@ -10,4 +10,5 @@ pub mod report;
 pub mod scaffold;
 pub mod setup;
 pub mod state;
+pub mod toolchain;
 pub mod tools;

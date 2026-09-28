@@ -155,7 +155,13 @@ fn ensure_config_snapshot(path: &Path, before: &[u8]) -> Result<(), Error> {
 
 #[cfg(test)]
 mod tests {
-    use super::ensure_config_snapshot;
+    use super::{ensure_config_snapshot, start_artifact_daemon};
+    use crate::process::Processes;
+    use std::{
+        collections::BTreeMap,
+        os::unix::fs::PermissionsExt,
+        time::{Duration, Instant},
+    };
 
     #[test]
     fn config_snapshot_conflict_preserves_concurrent_writer_contents() {
@@ -172,6 +178,56 @@ mod tests {
         assert_eq!(
             std::fs::read(&config).unwrap(),
             br#"{"node":{"connect":["other"]}}"#
+        );
+    }
+
+    #[test]
+    fn artifact_start_deadline_stops_a_daemon_when_status_hangs() {
+        let temp = tempfile::tempdir().unwrap();
+        let profile = temp.path();
+        let status = profile.join("rad-artifact");
+        let daemon = profile.join("rad-artifact-node");
+        std::fs::write(&status, "#!/bin/sh\nif [ \"$1\" = node ] && [ \"$2\" = status ]; then exec sleep 5; fi\nexit 1\n").unwrap();
+        std::fs::write(
+            &daemon,
+            "#!/bin/sh\necho $$ > \"$RAD_HOME/daemon.pid\"\nexec sleep 30\n",
+        )
+        .unwrap();
+        for path in [&status, &daemon] {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let mut processes = Processes::new(profile);
+        processes
+            .variables
+            .insert("RAD_HOME".into(), profile.as_os_str().to_owned());
+        processes
+            .variables
+            .insert("PATH".into(), "/usr/bin:/bin".into());
+        let tools = BTreeMap::from([
+            ("rad-artifact".to_owned(), status),
+            ("rad-artifact-node".to_owned(), daemon),
+        ]);
+        let started = Instant::now();
+        assert!(
+            !start_artifact_daemon(
+                &processes,
+                &tools,
+                profile,
+                None,
+                Duration::from_millis(250)
+            )
+            .unwrap()
+        );
+        assert!(started.elapsed() < Duration::from_secs(2));
+        let pid: i32 = std::fs::read_to_string(profile.join("daemon.pid"))
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        assert_eq!(unsafe { libc::kill(pid, 0) }, -1);
+        assert_eq!(
+            std::io::Error::last_os_error().raw_os_error(),
+            Some(libc::ESRCH)
         );
     }
 }
@@ -1378,6 +1434,165 @@ pub fn start_protected(
     result
 }
 
+/// Whether this profile's artifact daemon answers `rad-artifact node status`.
+pub fn artifact_running(
+    processes: &Processes,
+    rad_artifact: &Path,
+    profile: &Path,
+) -> Result<bool, Error> {
+    artifact_running_with_timeout(processes, rad_artifact, profile, Duration::from_secs(10))
+}
+
+pub(crate) fn artifact_running_with_timeout(
+    processes: &Processes,
+    rad_artifact: &Path,
+    profile: &Path,
+    timeout: Duration,
+) -> Result<bool, Error> {
+    let program = rad_artifact
+        .to_str()
+        .ok_or_else(|| state::conflict("Artifact tool path is not UTF-8."))?;
+    Ok(processes
+        .execute(profile, program, &["node", "status"], timeout)?
+        .status
+        .success())
+}
+
+/// Run the daemon `rad-artifact node start` would launch, in its own process
+/// group. WeForge runs it directly because detached `node start` gives up
+/// after 6 s, before a daemon without relay connectivity is ready. A second
+/// daemon for the same profile refuses to run, so a duplicate is harmless.
+pub fn spawn_artifact_daemon(
+    processes: &Processes,
+    rad_artifact_node: &Path,
+    profile: &Path,
+    passphrase: Option<&str>,
+) -> Result<std::process::Child, Error> {
+    use std::process::{Command, Stdio};
+    let mut command = Command::new(rad_artifact_node);
+    command
+        .env_clear()
+        .envs(&processes.variables)
+        .current_dir(profile)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .process_group(0);
+    if let Some(passphrase) = passphrase {
+        command.env("RAD_PASSPHRASE", passphrase);
+    }
+    command.spawn().map_err(state::io_error)
+}
+
+/// Start the artifact daemon for this session and wait up to `wait` for it
+/// to answer. `false` means downloads are unavailable; setup reports that
+/// rather than failing.
+pub fn start_artifact_daemon(
+    processes: &Processes,
+    tools: &BTreeMap<String, PathBuf>,
+    profile: &Path,
+    passphrase: Option<&str>,
+    wait: Duration,
+) -> Result<bool, Error> {
+    let (Some(cli), Some(daemon)) = (tools.get("rad-artifact"), tools.get("rad-artifact-node"))
+    else {
+        return Ok(false);
+    };
+    let mut child = spawn_artifact_daemon(processes, daemon, profile, passphrase)?;
+    let deadline = std::time::Instant::now() + wait;
+    loop {
+        if let Err(error) = processes.check_cancelled() {
+            crate::process::terminate(&mut child)?;
+            return Err(error);
+        }
+        match artifact_status_before_deadline(processes, cli, profile, deadline, &mut child)? {
+            Some(true) => return Ok(true),
+            Some(false) => {}
+            None => return Ok(false),
+        }
+        match child.try_wait() {
+            Ok(Some(_)) => {
+                return Ok(artifact_status_before_deadline(
+                    processes, cli, profile, deadline, &mut child,
+                )?
+                .unwrap_or(false));
+            }
+            Ok(None) => {}
+            Err(error) => {
+                crate::process::terminate(&mut child)?;
+                return Err(state::io_error(error));
+            }
+        }
+        if std::time::Instant::now() >= deadline {
+            crate::process::terminate(&mut child)?;
+            return Ok(false);
+        }
+        std::thread::sleep(
+            Duration::from_millis(100)
+                .min(deadline.saturating_duration_since(std::time::Instant::now())),
+        );
+    }
+}
+
+/// `None` means the deadline elapsed and the child was terminated.
+fn artifact_status_before_deadline(
+    processes: &Processes,
+    cli: &Path,
+    profile: &Path,
+    deadline: std::time::Instant,
+    child: &mut std::process::Child,
+) -> Result<Option<bool>, Error> {
+    let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+    if remaining.is_zero() {
+        crate::process::terminate(child)?;
+        return Ok(None);
+    }
+    match artifact_running_with_timeout(
+        processes,
+        cli,
+        profile,
+        remaining.min(Duration::from_secs(10)),
+    ) {
+        Ok(running) => Ok(Some(running)),
+        Err(error) => {
+            let timed_out = std::time::Instant::now() >= deadline;
+            crate::process::terminate(child)?;
+            if timed_out { Ok(None) } else { Err(error) }
+        }
+    }
+}
+
+/// Bring the profile's artifact daemon up beside the node if it is down.
+/// The runner never waits for it and never fails because of it.
+fn keep_artifact_daemon(
+    processes: &Processes,
+    tools: &BTreeMap<String, PathBuf>,
+    profile: &Path,
+    encrypted: bool,
+    passphrase: Option<&str>,
+) {
+    let (Some(cli), Some(daemon)) = (tools.get("rad-artifact"), tools.get("rad-artifact-node"))
+    else {
+        return;
+    };
+    if encrypted && passphrase.is_none() {
+        return;
+    }
+    let result = artifact_running(processes, cli, profile).and_then(|running| {
+        if running {
+            Ok(())
+        } else {
+            spawn_artifact_daemon(processes, daemon, profile, passphrase).map(drop)
+        }
+    });
+    if let Err(error) = result {
+        eprintln!(
+            "artifact_daemon: {}",
+            crate::report::sanitize(&error.to_string())
+        );
+    }
+}
+
 pub fn run_runner(profile: &Path) -> Result<(), Error> {
     let profile = fs::canonicalize(profile).map_err(state::io_error)?;
     let home = std::env::var_os("HOME")
@@ -1388,20 +1603,49 @@ pub fn run_runner(profile: &Path) -> Result<(), Error> {
     processes
         .variables
         .insert("RAD_HOME".into(), profile.as_os_str().to_owned());
+    for key in ["IROH_RELAYS", "IROH_PKARR_URLS"] {
+        if let Some(value) = std::env::var_os(key) {
+            processes.variables.insert(key.into(), value);
+        }
+    }
     let path = std::env::var_os("PATH").unwrap_or_default();
     processes.variables.insert("PATH".into(), path.clone());
     let saved = runner_tools_path(&home, &profile);
     let selected = if state::exists(&saved)? {
         let file = state::secure_file(&saved)?;
-        let paths = serde_json::from_reader(file)
+        let mut paths: BTreeMap<String, PathBuf> = serde_json::from_reader(file)
             .map_err(|_| state::conflict("Invalid saved runner toolset."))?;
-        crate::tools::validate_composed(paths, &processes)?
+        let mut artifact = BTreeMap::new();
+        for name in ["rad-artifact", "rad-artifact-node"] {
+            if let Some(path) = paths.remove(name) {
+                artifact.insert(name.to_owned(), path);
+            }
+        }
+        let mut selected = crate::tools::validate_composed(paths, &processes)?;
+        if !artifact.is_empty() {
+            let mut candidates = selected.paths.clone();
+            candidates.extend(artifact);
+            let accepted = crate::tools::manifest()?.artifact_tools.accepted_versions;
+            match crate::tools::validate_composed_with(candidates, &accepted, &processes) {
+                Ok(with_artifact) => selected = with_artifact,
+                Err(error) => eprintln!(
+                    "artifact_daemon: {}",
+                    crate::report::sanitize(&error.to_string())
+                ),
+            }
+        }
+        selected
     } else {
         let path = std::env::join_paths(
             std::env::split_paths(&path).chain(std::iter::once(home.join(".local/bin"))),
         )
         .map_err(|_| state::conflict("Invalid runner PATH."))?;
-        crate::tools::discover_on_path(&path, &processes)?
+        let mut toolset = crate::tools::discover_on_path(&path, &processes)?;
+        let accepted = crate::tools::manifest()?.artifact_tools.accepted_versions;
+        if let Some(pair) = crate::tools::discover_artifact_on_path(&path, &accepted, &processes)? {
+            toolset.paths.extend(pair);
+        }
+        toolset
     };
     crate::tools::configure_execution(&home, &selected.paths, &mut processes)?;
     // Serialize WeForge runners for this profile. A native node remains governed
@@ -1424,6 +1668,10 @@ pub fn run_runner(profile: &Path) -> Result<(), Error> {
             "A runner already supervises this profile.",
         ));
     }
+    let passphrase = std::env::var("RAD_PASSPHRASE")
+        .ok()
+        .filter(|p| !p.is_empty());
+    let mut artifact_checked = false;
     loop {
         let info = match crate::radicle::inspect_profile_with(&profile, None, &processes)? {
             crate::radicle::ProfileState::Ready(info) => info,
@@ -1434,6 +1682,16 @@ pub fn run_runner(profile: &Path) -> Result<(), Error> {
         let rad = selected.paths["rad"].clone();
         match probe(&processes, &rad, &profile, &info.did)? {
             NodeState::Healthy => {
+                if !artifact_checked {
+                    artifact_checked = true;
+                    keep_artifact_daemon(
+                        &processes,
+                        &selected.paths,
+                        &profile,
+                        info.encrypted,
+                        passphrase.as_deref(),
+                    );
+                }
                 std::thread::sleep(Duration::from_millis(250));
                 continue;
             }
@@ -1444,9 +1702,6 @@ pub fn run_runner(profile: &Path) -> Result<(), Error> {
             }
             NodeState::Stopped => {}
         }
-        let passphrase = std::env::var("RAD_PASSPHRASE")
-            .ok()
-            .filter(|p| !p.is_empty());
         if info.encrypted && passphrase.is_none() {
             return Err(Error::new(
                 crate::report::ErrorCode::UnlockRequired,
@@ -1467,7 +1722,14 @@ pub fn run_runner(profile: &Path) -> Result<(), Error> {
                 ),
             ));
         }
-        if let Some(passphrase) = passphrase {
+        keep_artifact_daemon(
+            &processes,
+            &selected.paths,
+            &profile,
+            info.encrypted,
+            passphrase.as_deref(),
+        );
+        if let Some(passphrase) = &passphrase {
             processes
                 .variables
                 .insert("RAD_PASSPHRASE".into(), passphrase.into());

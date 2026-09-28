@@ -149,6 +149,7 @@ fn json_has_fixed_keys_and_verified_ready_result() {
     assert_eq!(
         keys,
         vec![
+            "artifact_downloads",
             "error",
             "initial_commit",
             "next_steps",
@@ -163,6 +164,7 @@ fn json_has_fixed_keys_and_verified_ready_result() {
     );
     assert_eq!(v["schema_version"], 1);
     assert_eq!(v["status"], "ready");
+    assert_eq!(v["artifact_downloads"], "ready");
     assert_eq!(v["visibility"], "private");
     assert_eq!(v["path"], f.parent.join("my-project").to_str().unwrap());
     assert!(v["rid"].as_str().unwrap().starts_with("rad:"));
@@ -317,6 +319,153 @@ fn ready_json(out: &std::process::Output) -> serde_json::Value {
     value
 }
 
+/// The fake daemon runs detached; give it a moment to leave its mark.
+fn eventually(path: &std::path::Path) -> bool {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    while std::time::Instant::now() < deadline {
+        if path.exists() {
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    path.exists()
+}
+
+#[test]
+fn runner_starts_the_artifact_daemon_when_it_starts_the_node() {
+    let f = Fixture::new();
+    let profile = f.home.join(".radicle");
+    support::create_profile(&profile, "alice", None);
+    let mut env = f.env();
+    env.processes
+        .variables
+        .insert("PATH".into(), explicit_tool_path(&f));
+    let out = env
+        .processes
+        .execute(
+            &f.home,
+            env!("CARGO_BIN_EXE_weforge"),
+            &["node-runner", "--profile", profile.to_str().unwrap()],
+            std::time::Duration::from_secs(4),
+        )
+        .unwrap();
+    assert!(out.status.success());
+    assert!(eventually(&profile.join(support::ARTIFACT_RUNNING)));
+}
+
+#[test]
+fn runner_without_saved_artifact_paths_still_runs_the_node() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fixture::new();
+    let profile = f.home.join(".radicle");
+    support::create_profile(&profile, "alice", None);
+    let mut env = f.env();
+    let tool_path = explicit_tool_path(&f);
+    env.processes
+        .variables
+        .insert("PATH".into(), tool_path.clone());
+    let five = weforge::tools::discover_on_path(&tool_path, &env.processes)
+        .unwrap()
+        .paths;
+    weforge::node::save_runner_tools(&f.home, &fs::canonicalize(&profile).unwrap(), &five).unwrap();
+    let bin = f.temp.path().join("weforge-tools");
+    fs::write(bin.join("radicle-node"), "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'radicle-node 1.10.3'; exit 0; fi\n: > \"$RAD_HOME/.taken-over\"\n").unwrap();
+    fs::set_permissions(bin.join("radicle-node"), fs::Permissions::from_mode(0o700)).unwrap();
+    let out = env
+        .processes
+        .execute(
+            &f.home,
+            env!("CARGO_BIN_EXE_weforge"),
+            &["node-runner", "--profile", profile.to_str().unwrap()],
+            std::time::Duration::from_secs(4),
+        )
+        .unwrap();
+    assert!(out.status.success());
+    assert!(profile.join(".taken-over").exists());
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    assert!(!profile.join(support::ARTIFACT_RUNNING).exists());
+}
+
+#[test]
+fn runner_with_outdated_saved_artifact_pair_still_runs_the_node() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fixture::new();
+    let profile = f.home.join(".radicle");
+    support::create_profile(&profile, "alice", None);
+    let mut env = f.env();
+    let tool_path = explicit_tool_path(&f);
+    env.processes
+        .variables
+        .insert("PATH".into(), tool_path.clone());
+    let mut saved = weforge::tools::discover_on_path(&tool_path, &env.processes)
+        .unwrap()
+        .paths;
+    let pair = f.temp.path().join("weforge-tools");
+    saved.insert("rad-artifact".into(), pair.join("rad-artifact"));
+    saved.insert("rad-artifact-node".into(), pair.join("rad-artifact-node"));
+    weforge::node::save_runner_tools(&f.home, &fs::canonicalize(&profile).unwrap(), &saved)
+        .unwrap();
+    support::artifact_tools_at(&pair, "0.21.0");
+    fs::write(pair.join("radicle-node"), "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'radicle-node 1.10.3'; exit 0; fi\n: > \"$RAD_HOME/.taken-over\"\n").unwrap();
+    fs::set_permissions(pair.join("radicle-node"), fs::Permissions::from_mode(0o700)).unwrap();
+    let out = f
+        .command()
+        .env("PATH", tool_path)
+        .args(["node-runner", "--profile", profile.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(profile.join(".taken-over").exists());
+    assert!(!profile.join(support::ARTIFACT_RUNNING).exists());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("artifact_daemon:"), "{stderr}");
+    assert!(
+        stderr.contains("not an accepted radicle-artifact version"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn protected_runner_keeps_passphrase_out_of_artifact_status_probe() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fixture::new();
+    let profile = f.home.join(".radicle");
+    support::create_profile(&profile, "alice", Some("runner-secret"));
+    let bin = f.temp.path().join("weforge-tools");
+    let artifact = bin.join("rad-artifact");
+    let script = fs::read_to_string(&artifact).unwrap();
+    fs::write(
+        &artifact,
+        script.replacen(
+            "#!/bin/sh\n",
+            "#!/bin/sh\nif [ \"$1\" = node ] && [ \"$2\" = status ] && [ -n \"$RAD_PASSPHRASE\" ]; then : > \"$RAD_HOME/.status-saw-passphrase\"; fi\n",
+            1,
+        ),
+    )
+    .unwrap();
+    fs::write(bin.join("radicle-node"), "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'radicle-node 1.10.3'; exit 0; fi\ntest \"$RAD_PASSPHRASE\" = runner-secret || exit 7\n: > \"$RAD_HOME/.taken-over\"\n").unwrap();
+    fs::set_permissions(bin.join("radicle-node"), fs::Permissions::from_mode(0o700)).unwrap();
+    let out = f
+        .command()
+        .env("PATH", explicit_tool_path(&f))
+        .env("RAD_PASSPHRASE", "runner-secret")
+        .args(["node-runner", "--profile", profile.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(profile.join(".taken-over").exists());
+    assert!(eventually(&profile.join(support::ARTIFACT_RUNNING)));
+    assert!(!profile.join(".status-saw-passphrase").exists());
+}
+
 #[test]
 fn cli_preserves_session_environment_for_user_manager_and_git() {
     use std::os::unix::fs::PermissionsExt;
@@ -381,6 +530,7 @@ fn protected_runner_declines_without_passphrase_and_reports_unlock() {
         .unwrap();
     assert!(String::from_utf8_lossy(&out.stderr).contains("unlock_required"));
     assert!(!profile.join(".weforge-test-node-running").exists());
+    assert!(!profile.join(support::ARTIFACT_RUNNING).exists());
 }
 
 #[test]
@@ -418,6 +568,10 @@ exit 1
     assert!(
         profile.join(".taken-over").exists(),
         "runner must remain to observe node disappearance and take over"
+    );
+    assert!(
+        eventually(&profile.join(support::ARTIFACT_RUNNING)),
+        "the reused node gets its artifact daemon"
     );
 }
 
@@ -742,4 +896,175 @@ fn adoption_rejects_non_worktrees_and_linked_worktrees_without_effects() {
         );
         assert!(snapshot(f.temp.path()) == before, "{kind}");
     }
+}
+
+#[test]
+fn tools_reports_each_tool_and_changes_nothing_on_rerun() {
+    let f = Fixture::new();
+    let path = explicit_tool_path(&f);
+    let first = f
+        .command()
+        .env("PATH", &path)
+        .args(["tools", "--json"])
+        .output()
+        .unwrap();
+    let second = f
+        .command()
+        .env("PATH", &path)
+        .args(["tools", "--json"])
+        .output()
+        .unwrap();
+    for out in [&first, &second] {
+        assert_eq!(out.status.code(), Some(0), "{out:?}");
+    }
+    assert_eq!(first.stdout, second.stdout);
+    let v: serde_json::Value = serde_json::from_slice(&first.stdout).unwrap();
+    let mut keys: Vec<_> = v.as_object().unwrap().keys().map(String::as_str).collect();
+    keys.sort();
+    assert_eq!(
+        keys,
+        vec![
+            "error",
+            "initial_commit",
+            "next_steps",
+            "path",
+            "resume",
+            "rid",
+            "schema_version",
+            "status",
+            "tools",
+            "visibility",
+            "warnings"
+        ]
+    );
+    assert_eq!(v["status"], "ready");
+    let tools = v["tools"].as_array().unwrap();
+    let names: Vec<_> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
+    assert_eq!(
+        names,
+        [
+            "git",
+            "ssh-keygen",
+            "rad",
+            "radicle-node",
+            "git-remote-rad",
+            "rad-artifact",
+            "rad-artifact-node"
+        ]
+    );
+    for tool in tools {
+        assert_eq!(tool["outcome"], "reused", "{tool}");
+        assert!(std::path::Path::new(tool["path"].as_str().unwrap()).is_absolute());
+    }
+    assert!(!f.home.join(".local/share/weforge").exists());
+    assert!(
+        !f.home.join(".local/state/weforge").exists(),
+        "reuse takes no lock"
+    );
+}
+
+fn explicit_tool_path(f: &Fixture) -> std::ffi::OsString {
+    std::env::join_paths([
+        f.temp.path().join("weforge-tools"),
+        std::path::PathBuf::from("/usr/bin"),
+        std::path::PathBuf::from("/bin"),
+    ])
+    .unwrap()
+}
+
+#[test]
+fn tools_reports_the_blocking_tool_and_preserves_an_occupied_install_path() {
+    let f = Fixture::new();
+    let radicle = f.temp.path().join("radicle-only");
+    support::radicle_tools(&radicle);
+    let versions = f
+        .home
+        .join(".local/share/weforge/toolchains/radicle-artifact/0.20.0");
+    for target in [
+        "x86_64-unknown-linux-musl",
+        "aarch64-unknown-linux-musl",
+        "x86_64-apple-darwin",
+        "aarch64-apple-darwin",
+    ] {
+        fs::create_dir_all(versions.join(target)).unwrap();
+        fs::write(versions.join(target).join("user-file"), b"kept").unwrap();
+    }
+    let out = f
+        .command()
+        .env(
+            "PATH",
+            std::env::join_paths([
+                radicle.as_path(),
+                std::path::Path::new("/usr/bin"),
+                std::path::Path::new("/bin"),
+            ])
+            .unwrap(),
+        )
+        .args(["tools", "--json"])
+        .output()
+        .unwrap();
+    let v = json(&out, 1, "state_conflict");
+    let tools = v["tools"].as_array().unwrap();
+    assert_eq!(tools.len(), 7);
+    assert_eq!(tools[2]["name"], "rad");
+    assert_eq!(tools[2]["outcome"], "reused");
+    for tool in &tools[5..] {
+        assert_eq!(tool["outcome"], "blocked", "{tool}");
+        assert!(tool["path"].is_null());
+    }
+    for entry in fs::read_dir(&versions).unwrap() {
+        assert_eq!(
+            fs::read(entry.unwrap().path().join("user-file")).unwrap(),
+            b"kept"
+        );
+    }
+}
+
+#[test]
+fn tools_text_report_lists_each_tool() {
+    let f = Fixture::new();
+    let mut env = f.env();
+    env.processes
+        .variables
+        .insert("PATH".into(), explicit_tool_path(&f));
+    let (report, exit) =
+        weforge::toolchain::run(weforge::cli::ToolsRequest { json: false }, &mut env).unwrap();
+    assert_eq!(exit, 0);
+    let text = weforge::report::render(&report, false);
+    assert!(
+        text.starts_with("Status: ready\nTool: git reused /"),
+        "{text}"
+    );
+    assert!(
+        text.contains("\nTool: rad-artifact-node reused /"),
+        "{text}"
+    );
+    assert!(text.contains("\nNext: Run weforge new"), "{text}");
+}
+
+#[test]
+fn help_lists_the_tools_command() {
+    let f = Fixture::new();
+    let top = String::from_utf8(f.cli(&["--help"]).stdout).unwrap();
+    let tools_line = top
+        .lines()
+        .find(|line| line.trim_start().starts_with("tools "))
+        .expect("tools command appears in short help");
+    assert!(
+        tools_line.ends_with("Install or repair the Radicle tools WeForge uses."),
+        "{top}"
+    );
+    assert!(
+        !top.contains("Repairs the verified toolchain when needed"),
+        "{top}"
+    );
+    let long = String::from_utf8(f.cli(&["tools", "--help"]).stdout).unwrap();
+    assert!(
+        long.starts_with("Install or repair the Radicle tools WeForge uses.\n"),
+        "{long}"
+    );
+    assert!(
+        !long.contains("Repairs the verified toolchain when needed"),
+        "{long}"
+    );
 }

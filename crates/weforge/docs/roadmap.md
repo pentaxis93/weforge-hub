@@ -27,12 +27,20 @@ instructions in fresh Codex and Claude Code sessions and authorized clones as
 platform coverage expands. Keep seed operations bounded per repository and
 preserve repository identity as the seeding infrastructure grows.
 
+Serve people who install WeForge only to download release artifacts, without
+setting up a project. They have the tools but no identity or artifact daemon;
+add a dedicated entry point when that need appears.
+
+Verify the artifact daemon under systemd, launchd and WSL2 on real hosts,
+alongside the node lifecycle verification above.
+
 ## Implemented outcomes
 
 These capabilities are present in source; none has been distributed as a release.
 
 - Create a private project with Git history, collaboration files and verified local Radicle readiness.
 - Reuse or set up prerequisites, native identity, Git attribution and the local node, with explicit management overrides.
+- Install or repair the verified toolchain, including Radicle's artifact tools, with `weforge tools` or during setup, and keep the artifact daemon running with the node so release downloads work.
 - Adopt an ordinary Git worktree privately while preserving history, remotes, staging and unfinished work.
 - Append missing collaboration guidance safely, with an option to preserve every occupied scaffold path.
 - Resume interrupted creation or adoption without duplicating setup, and report conflicts with recovery guidance.

@@ -38,19 +38,9 @@ impl Fixture {
         fs::create_dir(&parent).unwrap();
         let bin = temp.path().join("weforge-tools");
         fs::create_dir(&bin).unwrap();
-        script(&bin.join("rad"), &rad_fixture_script());
-        script(&bin.join("radicle-node"), "echo 'radicle-node 1.10.3'");
-        script(&bin.join("git-remote-rad"), "echo 'git-remote-rad 1.10.3'");
-        script(
-            &bin.join("systemctl"),
-            r#"case "$*" in
-  *show-environment*) exit 0;;
-  *daemon-reload*) exit 0;;
-  *enable*--now*) : > "$RAD_HOME/.weforge-test-node-running"; exit 0;;
-  *is-active*) test -f "$RAD_HOME/.weforge-test-node-running";;
-  *) exit 0;;
-esac"#,
-        );
+        radicle_tools(&bin);
+        artifact_tools(&bin);
+        script(&bin.join("systemctl"), &systemctl_script(true));
         let tool_path = std::env::join_paths(
             std::iter::once(bin).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
         )
@@ -136,9 +126,71 @@ esac"#,
     }
 }
 
-fn script(path: &std::path::Path, body: &str) {
+pub fn script(path: &std::path::Path, body: &str) {
     fs::write(path, format!("#!/bin/sh\n{body}\n")).unwrap();
     fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+}
+
+/// Marks a fake artifact daemon as running for the profile in `$RAD_HOME`.
+pub const ARTIFACT_RUNNING: &str = ".weforge-test-artifact-running";
+
+/// The fixture's user service manager. Activation marks the node running
+/// and, like the runner, the artifact daemon too unless told otherwise.
+pub fn systemctl_script(runner_starts_artifact_daemon: bool) -> String {
+    let artifact = if runner_starts_artifact_daemon {
+        format!(" : > \"$RAD_HOME/{ARTIFACT_RUNNING}\";")
+    } else {
+        String::new()
+    };
+    format!(
+        r#"case "$*" in
+  *show-environment*) exit 0;;
+  *daemon-reload*) exit 0;;
+  *enable*--now*) : > "$RAD_HOME/.weforge-test-node-running";{artifact} exit 0;;
+  *is-active*) test -f "$RAD_HOME/.weforge-test-node-running";;
+  *) exit 0;;
+esac"#
+    )
+}
+
+/// A fake `rad-artifact` or `rad-artifact-node` answering like `version`.
+/// The daemon marks `$RAD_HOME/ARTIFACT_RUNNING` and exits; `node status`
+/// reads the mark and `node stop` removes it.
+pub fn artifact_script(name: &str, version: &str) -> String {
+    let body = match name {
+        "rad-artifact" => format!(
+            r#"if [ "$1" = --version ]; then echo 'radicle-artifact {version}'; exit 0; fi
+if [ "$1" = node ] && [ "$2" = status ]; then test -f "$RAD_HOME/{ARTIFACT_RUNNING}"; exit $?; fi
+if [ "$1" = node ] && [ "$2" = stop ]; then rm -f "$RAD_HOME/{ARTIFACT_RUNNING}"; exit 0; fi
+exit 1"#
+        ),
+        "rad-artifact-node" => format!(
+            r#"if [ "$1" = --version ]; then echo 'rad-artifact-node {version}'; exit 0; fi
+: > "$RAD_HOME/{ARTIFACT_RUNNING}""#
+        ),
+        other => panic!("no fake for {other}"),
+    };
+    format!("#!/bin/sh\n{body}\n")
+}
+
+pub fn artifact_tools_at(dir: &std::path::Path, version: &str) {
+    for name in ["rad-artifact", "rad-artifact-node"] {
+        fs::write(dir.join(name), artifact_script(name, version)).unwrap();
+        fs::set_permissions(dir.join(name), fs::Permissions::from_mode(0o700)).unwrap();
+    }
+}
+
+/// The accepted fake pair.
+pub fn artifact_tools(dir: &std::path::Path) {
+    artifact_tools_at(dir, "0.20.0");
+}
+
+/// Fake Radicle 1.10.3 commands; Git and OpenSSH come from the system.
+pub fn radicle_tools(dir: &std::path::Path) {
+    fs::create_dir_all(dir).unwrap();
+    script(&dir.join("rad"), &rad_fixture_script());
+    script(&dir.join("radicle-node"), "echo 'radicle-node 1.10.3'");
+    script(&dir.join("git-remote-rad"), "echo 'git-remote-rad 1.10.3'");
 }
 pub fn request() -> SetupRequest {
     SetupRequest {

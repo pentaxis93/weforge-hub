@@ -2,6 +2,14 @@ use crate::state::{Origin, Setup};
 use serde::Serialize;
 use std::path::PathBuf;
 
+/// Whether `rad artifact` downloads can run now: the artifact daemon answers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ArtifactDownloads {
+    Ready,
+    NotRunning,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ErrorCode {
@@ -114,6 +122,12 @@ pub struct Report {
     pub error: Option<ErrorDetail>,
     pub resume: Option<Resume>,
     pub next_steps: Vec<String>,
+    /// Each declared tool, for `weforge tools`; omitted elsewhere.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub tools: Vec<crate::toolchain::ToolEntry>,
+    /// Setup's observation of the artifact daemon; omitted elsewhere.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub artifact_downloads: Option<ArtifactDownloads>,
 }
 #[derive(Debug, thiserror::Error)]
 #[error("{message}")]
@@ -218,6 +232,8 @@ impl Error {
                 })
             }),
             next_steps: vec![],
+            tools: vec![],
+            artifact_downloads: None,
         }
     }
 }
@@ -245,6 +261,27 @@ pub fn render(report: &Report, json: bool) -> String {
     }
     if let Some(rid) = &report.rid {
         out.push_str(&format!("RID: {}\n", sanitize(rid)));
+    }
+    if let Some(downloads) = report.artifact_downloads {
+        out.push_str(match downloads {
+            ArtifactDownloads::Ready => "Artifact downloads: ready\n",
+            ArtifactDownloads::NotRunning => "Artifact downloads: not running\n",
+        });
+    }
+    for tool in &report.tools {
+        let outcome = match tool.outcome {
+            crate::toolchain::ToolOutcome::Reused => "reused",
+            crate::toolchain::ToolOutcome::Installed => "installed",
+            crate::toolchain::ToolOutcome::Blocked => "blocked",
+        };
+        match &tool.path {
+            Some(path) => out.push_str(&format!(
+                "Tool: {} {outcome} {}\n",
+                tool.name,
+                sanitize(&path.display().to_string())
+            )),
+            None => out.push_str(&format!("Tool: {} {outcome}\n", tool.name)),
+        }
     }
     for step in &report.next_steps {
         out.push_str(&format!("Next: {}\n", sanitize(step)));

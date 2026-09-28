@@ -204,6 +204,8 @@ fn ready(
             error: None,
             resume: None,
             next_steps,
+            tools: vec![],
+            artifact_downloads: None,
         },
         exit,
     }

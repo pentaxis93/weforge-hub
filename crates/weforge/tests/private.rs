@@ -1,9 +1,10 @@
 mod support;
 use std::fs;
+use std::time::{Duration, Instant};
 use support::*;
 use weforge::{
     cli::SetupRequest,
-    report::Error,
+    report::{ArtifactDownloads, Error},
     setup::{Boundary, run},
 };
 
@@ -52,6 +53,133 @@ fn expected_adopted_remote(setup: &weforge::state::Setup) -> Vec<(String, Vec<St
             ],
         ),
     ]
+}
+
+#[test]
+fn no_startup_setup_starts_the_artifact_daemon_for_the_session() {
+    let f = Fixture::new();
+    let mut request = request();
+    request.no_startup = Some(true);
+    let ready = run(request, &mut f.env()).unwrap();
+    assert_eq!(ready.artifact_downloads, Some(ArtifactDownloads::Ready));
+    assert!(f.home.join(".radicle").join(ARTIFACT_RUNNING).exists());
+}
+
+#[test]
+fn default_setup_waits_for_the_runner_then_starts_the_daemon_itself() {
+    let f = Fixture::new();
+    // A supervisor that brings up the node but not the artifact daemon, like
+    // a runner from an earlier weforge that was reused rather than restarted.
+    script(
+        &f.temp.path().join("weforge-tools/systemctl"),
+        &systemctl_script(false),
+    );
+    let mut env = f.env();
+    env.artifact_wait = Duration::from_millis(500);
+    let started = Instant::now();
+    let ready = run(request(), &mut env).unwrap();
+    assert!(started.elapsed() >= Duration::from_millis(500));
+    assert_eq!(ready.artifact_downloads, Some(ArtifactDownloads::Ready));
+    assert!(f.home.join(".radicle").join(ARTIFACT_RUNNING).exists());
+}
+
+#[test]
+fn slow_artifact_status_respects_the_runner_wait_before_fallback() {
+    let f = Fixture::new();
+    let bin = f.temp.path().join("weforge-tools");
+    script(&bin.join("systemctl"), &systemctl_script(false));
+    script(
+        &bin.join("rad-artifact"),
+        &format!(
+            r#"if [ "$1" = --version ]; then echo 'radicle-artifact 0.20.0'; exit 0; fi
+if [ "$1" = node ] && [ "$2" = status ]; then
+  for attempt in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+    if [ -f "$RAD_HOME/{ARTIFACT_RUNNING}" ]; then exit 0; fi
+    sleep 0.05
+  done
+  sleep 5
+  exit 1
+fi
+exit 1"#
+        ),
+    );
+    let mut env = f.env();
+    env.artifact_wait = Duration::from_secs(1);
+    let started = Instant::now();
+    let ready = run(request(), &mut env).unwrap();
+    assert!(started.elapsed() < Duration::from_secs(5));
+    assert_eq!(ready.status, "ready");
+    assert_eq!(
+        ready.artifact_downloads,
+        Some(ArtifactDownloads::Ready),
+        "{:?}",
+        ready.warnings
+    );
+    assert!(f.home.join(".radicle").join(ARTIFACT_RUNNING).exists());
+}
+
+#[test]
+fn a_daemon_that_never_comes_up_leaves_setup_ready_and_reports_recovery() {
+    for no_startup in [true, false] {
+        let f = Fixture::new();
+        let bin = f.temp.path().join("weforge-tools");
+        script(
+            &bin.join("rad-artifact-node"),
+            "if [ \"$1\" = --version ]; then echo 'rad-artifact-node 0.20.0'; exit 0; fi\nexit 1",
+        );
+        script(&bin.join("systemctl"), &systemctl_script(false));
+        let mut request = request();
+        if no_startup {
+            request.no_startup = Some(true);
+        }
+        let mut env = f.env();
+        env.artifact_wait = Duration::from_millis(500);
+        let ready = run(request, &mut env).unwrap();
+        assert_eq!(ready.status, "ready");
+        assert_eq!(
+            ready.artifact_downloads,
+            Some(ArtifactDownloads::NotRunning)
+        );
+        let warning = ready
+            .warnings
+            .iter()
+            .find(|w| w.contains("rad artifact node start"))
+            .expect("the recovery step");
+        assert!(warning.contains("artifacts/node.log"), "{warning}");
+        assert_eq!(f.state()["transitions"]["ready"], "complete");
+        assert!(
+            !f.state().to_string().contains("rad artifact node start"),
+            "the observation is reported, never journaled"
+        );
+        assert!(
+            weforge::report::render(&ready, false).contains("\nArtifact downloads: not running\n")
+        );
+    }
+}
+
+#[test]
+fn external_node_setup_reports_but_never_starts_the_artifact_daemon() {
+    let f = Fixture::new();
+    let profile = f.home.join(".radicle");
+    create_profile(&profile, "alice", None);
+    fs::write(profile.join(".weforge-test-node-running"), "").unwrap();
+    let mut request = request();
+    request.external_node = Some(true);
+    let ready = run(request.clone(), &mut f.env()).unwrap();
+    assert_eq!(
+        ready.artifact_downloads,
+        Some(ArtifactDownloads::NotRunning)
+    );
+    assert!(
+        ready.warnings.iter().any(|w| w.contains("--external-node")),
+        "{:?}",
+        ready.warnings
+    );
+    assert!(!profile.join(ARTIFACT_RUNNING).exists());
+
+    fs::write(profile.join(ARTIFACT_RUNNING), "").unwrap();
+    let ready = run(request, &mut f.env()).unwrap();
+    assert_eq!(ready.artifact_downloads, Some(ArtifactDownloads::Ready));
 }
 
 // Catches a missing private native repository or a premature readiness claim.
@@ -626,7 +754,8 @@ fn ready_json_and_human_report_have_complete_v1_contract() {
     let expected = serde_json::json!({
         "schema_version": 1, "status": "ready", "path": path,
         "rid": setup["rid"], "visibility": "private", "initial_commit": setup["initial_commit"],
-        "warnings": [], "error": null, "resume": null, "next_steps": steps
+        "warnings": [], "error": null, "resume": null, "next_steps": steps,
+        "artifact_downloads": "ready"
     });
     let json: serde_json::Value =
         serde_json::from_str(&weforge::report::render(&ready, true)).unwrap();
@@ -635,7 +764,7 @@ fn ready_json_and_human_report_have_complete_v1_contract() {
     assert_eq!(
         text,
         format!(
-            "Status: ready\nPath: {}\nVisibility: Private\nRID: {}\nNext: cd '{}'\nNext: rad .\nNext: Read CONTRIBUTING.md for the contribution workflow.\nNext: Run rad inspect --identity to inspect private access.\nNext: Commit your changes and run git push rad to update local Radicle storage.\n",
+            "Status: ready\nPath: {}\nVisibility: Private\nRID: {}\nArtifact downloads: ready\nNext: cd '{}'\nNext: rad .\nNext: Read CONTRIBUTING.md for the contribution workflow.\nNext: Run rad inspect --identity to inspect private access.\nNext: Commit your changes and run git push rad to update local Radicle storage.\n",
             path.display(),
             setup["rid"].as_str().unwrap(),
             path.display()

@@ -5,7 +5,9 @@
 //!
 //! Needs `WEFORGE_SEED_TOOLS_BIN` (holding `seed-registry` and `seed-list`),
 //! `WEFORGE_RADICLE_BIN` (holding `rad`, `radicle-node` and `git-remote-rad`
-//! 1.10.3), `git` and `ssh-keygen`. Run with `--ignored --test-threads=1`.
+//! 1.10.3), `WEFORGE_ARTIFACT_BIN` (holding `rad-artifact` and
+//! `rad-artifact-node` 0.20.0), `git` and `ssh-keygen`. Run with
+//! `--ignored --test-threads=1`.
 
 #[path = "support/pty.rs"]
 mod pty;
@@ -45,6 +47,7 @@ static NEXT_ROOT: AtomicU64 = AtomicU64::new(0);
 
 struct Tools {
     radicle: PathBuf,
+    artifact: PathBuf,
     seed_tools: PathBuf,
 }
 
@@ -73,12 +76,15 @@ fn prerequisite(variable: &str) -> PathBuf {
 fn tools() -> Tools {
     let seed_tools = prerequisite("WEFORGE_SEED_TOOLS_BIN");
     let radicle = prerequisite("WEFORGE_RADICLE_BIN");
+    let artifact = prerequisite("WEFORGE_ARTIFACT_BIN");
     for (directory, binary) in [
         (&seed_tools, "seed-registry"),
         (&seed_tools, "seed-list"),
         (&radicle, "rad"),
         (&radicle, "radicle-node"),
         (&radicle, "git-remote-rad"),
+        (&artifact, "rad-artifact"),
+        (&artifact, "rad-artifact-node"),
     ] {
         assert!(
             directory.join(binary).is_file(),
@@ -98,6 +104,18 @@ fn tools() -> Tools {
         "missing prerequisite: Radicle 1.10.3 (7e1cb406), found {}",
         version.trim()
     );
+    let artifact_version = Command::new(artifact.join("rad-artifact"))
+        .arg("--version")
+        .env_clear()
+        .env("HOME", "/nonexistent")
+        .output()
+        .expect("run rad-artifact --version");
+    let artifact_version = String::from_utf8_lossy(&artifact_version.stdout);
+    assert!(
+        artifact_version.contains("radicle-artifact 0.20.0"),
+        "missing prerequisite: radicle-artifact 0.20.0, found {}",
+        artifact_version.trim()
+    );
     for program in ["git", "ssh-keygen"] {
         assert!(
             Path::new("/usr/bin").join(program).is_file()
@@ -107,6 +125,7 @@ fn tools() -> Tools {
     }
     Tools {
         radicle,
+        artifact,
         seed_tools,
     }
 }
@@ -119,7 +138,11 @@ fn free_port() -> u16 {
 }
 
 fn search_path(tools: &Tools) -> String {
-    format!("{}:/usr/bin:/bin", tools.radicle.display())
+    format!(
+        "{}:{}:/usr/bin:/bin",
+        tools.radicle.display(),
+        tools.artifact.display()
+    )
 }
 
 fn lines_from(stream: impl Read + Send + 'static) -> Arc<Mutex<Vec<String>>> {
@@ -513,6 +536,8 @@ impl Site {
             .env("HOME", &profile.home)
             .env("RAD_HOME", &profile.rad_home)
             .env("PATH", search_path(&self.tools))
+            .env("IROH_RELAYS", "127.0.0.1:9")
+            .env("IROH_PKARR_URLS", "https://127.0.0.1:9/pkarr")
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("WEFORGE_REGISTRY_CONFIG", self.registry_config())
             .current_dir(cwd);
@@ -770,6 +795,14 @@ impl Drop for Site {
         if thread::panicking() {
             self.print_logs();
         }
+        let _ = Command::new(self.tools.artifact.join("rad-artifact"))
+            .args(["node", "stop"])
+            .env_clear()
+            .env("HOME", &self.creator.home)
+            .env("RAD_HOME", &self.creator.rad_home)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
         // The node `weforge` started for the creator.
         if self.creator.rad_home.join("node/control.sock").exists() {
             let _ = self

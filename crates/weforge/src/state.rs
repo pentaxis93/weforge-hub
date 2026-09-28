@@ -967,6 +967,16 @@ impl Locks {
     }
 }
 fn lock(p: &Path) -> Result<LockedFile, Error> {
+    let f = open_lock(p)?;
+    if !try_lock(&f)? {
+        return Err(Error::new(
+            crate::report::ErrorCode::Busy,
+            "Another WeForge process holds the installation/profile or setup lock. Retry after it exits.",
+        ));
+    }
+    Ok(LockedFile(f))
+}
+fn open_lock(p: &Path) -> Result<File, Error> {
     let f = OpenOptions::new()
         .read(true)
         .write(true)
@@ -984,28 +994,61 @@ fn lock(p: &Path) -> Result<LockedFile, Error> {
     {
         return Err(conflict("Lock file is not a private owned record."));
     }
-    // flock is nonblocking and releases when the last descriptor closes/process dies.
+    Ok(f)
+}
+/// flock is nonblocking and releases when the last descriptor closes or the
+/// process dies. `Ok(false)` means another holder has it.
+fn try_lock(f: &File) -> Result<bool, Error> {
     if unsafe {
         libc::flock(
-            std::os::fd::AsRawFd::as_raw_fd(&f),
+            std::os::fd::AsRawFd::as_raw_fd(f),
             libc::LOCK_EX | libc::LOCK_NB,
         )
-    } != 0
+    } == 0
     {
-        let e = std::io::Error::last_os_error();
-        return Err(if e.kind() == std::io::ErrorKind::WouldBlock {
-            Error::new(
-                crate::report::ErrorCode::Busy,
-                "Another WeForge process holds the installation/profile or setup lock. Retry after it exits.",
-            )
-        } else {
-            Error::new(
-                crate::report::ErrorCode::UnsupportedEnvironment,
-                format!("Required advisory locking is unavailable: {e}"),
-            )
-        });
+        return Ok(true);
     }
-    Ok(LockedFile(f))
+    let e = std::io::Error::last_os_error();
+    if e.kind() == std::io::ErrorKind::WouldBlock {
+        Ok(false)
+    } else {
+        Err(Error::new(
+            crate::report::ErrorCode::UnsupportedEnvironment,
+            format!("Required advisory locking is unavailable: {e}"),
+        ))
+    }
+}
+/// Held while this user's toolchain changes.
+pub struct ToolchainLock {
+    _held: LockedFile,
+}
+/// Wait for the per-user toolchain lock so concurrent runs serialize: the
+/// later run then finds the earlier run's work done. Cancellation and `wait`
+/// bound the wait.
+pub fn toolchain_lock(
+    home: &Path,
+    processes: &crate::process::Processes,
+    wait: std::time::Duration,
+) -> Result<ToolchainLock, Error> {
+    let root = root(home);
+    secure_dir(&root)?;
+    let f = open_lock(&root.join("toolchain.lock"))?;
+    let deadline = std::time::Instant::now() + wait;
+    loop {
+        processes.check_cancelled()?;
+        if try_lock(&f)? {
+            return Ok(ToolchainLock {
+                _held: LockedFile(f),
+            });
+        }
+        if std::time::Instant::now() >= deadline {
+            return Err(Error::new(
+                crate::report::ErrorCode::Busy,
+                "Another WeForge process is still installing or repairing the toolchain. Retry after it exits.",
+            ));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
 }
 pub fn publish(from: &Path, to: &Path) -> Result<(), Error> {
     let from = std::ffi::CString::new(from.as_os_str().as_bytes())

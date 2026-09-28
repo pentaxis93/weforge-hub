@@ -14,7 +14,37 @@ claiming it received a commit.
 
 The Rust native tests expect a verified Linux x86_64 archive at
 `/tmp/weforge-radicle-1.10.3-verify/radicle-1.10.3-x86_64-unknown-linux-musl.tar.xz`.
-After provisioning it as described below, run a focused case, for example:
+Provision and verify it as described in the manual checks below.
+
+The artifact cases also expect the pinned `radicle-artifact` 0.20.0 Linux
+x86_64 binaries in `/tmp/weforge-radicle-artifact-0.20.0-verify/`, named
+as upstream publishes them. Download both from
+`https://files.radicle.dev/releases/radicle-artifact/0.20.0/` over HTTPS,
+then check them before use:
+
+```sh
+sha256sum rad-artifact_0.20.0_x86_64-unknown-linux-musl \
+  rad-artifact-node_0.20.0_x86_64-unknown-linux-musl
+RAD_HOME=/tmp/wf-cid ./rad-artifact_0.20.0_x86_64-unknown-linux-musl cid \
+  rad-artifact_0.20.0_x86_64-unknown-linux-musl
+RAD_HOME=/tmp/wf-cid ./rad-artifact_0.20.0_x86_64-unknown-linux-musl cid \
+  rad-artifact-node_0.20.0_x86_64-unknown-linux-musl
+```
+
+The digests and CIDs must equal the
+[toolchain manifest](../assets/toolchains/radicle.json)'s `artifact_tools`
+entries. `managed_artifact_tools_resolve_through_rad_plugin_dispatch`
+installs them through `weforge tools`' operation and runs
+`rad artifact --version` through `rad`'s plugin dispatch.
+`offline_artifact_seed_and_download_round_trip` starts the daemon as setup
+does, registers and seeds a local file in a disposable repository's
+release, and downloads it with `--offline`. Every artifact daemon a test
+starts uses `IROH_RELAYS=127.0.0.1:9` and
+`IROH_PKARR_URLS=https://127.0.0.1:9/pkarr` and is stopped when the case
+ends. A network download from a real HTTPS location is exercised by hand
+before release, like the live seed run.
+
+After provisioning, run a focused case, for example:
 
 ```sh
 cargo test --test native append_existing_private_end_to_end_1_10_3 -- --ignored --exact
@@ -54,6 +84,11 @@ Prerequisites:
   and `git-remote-rad` pinned to Radicle 1.10.3. The suite checks that
   `rad --version` starts with `rad 1.10.3 (7e1cb406`; it accepts this
   version-checked directory rather than verifying an archive.
+- `WEFORGE_ARTIFACT_BIN`: an absolute directory holding `rad-artifact` and
+  `rad-artifact-node` from the verified 0.20.0 binaries above. The suite
+  checks that `rad-artifact --version` prints `radicle-artifact 0.20.0`.
+  `--no-startup` setup starts the creator's artifact daemon, which the
+  suite stops.
 - `git` and `ssh-keygen` in `/usr/bin` or `/bin`.
 
 Every case is ignored by default and stops with a "missing prerequisite"
@@ -63,6 +98,7 @@ message when a variable is unset. Run the cases one at a time:
 cargo build --locked
 WEFORGE_SEED_TOOLS_BIN=/tmp/wst-5525/target/release \
 WEFORGE_RADICLE_BIN=/tmp/wst-bin/radicle-1.10.3/bin \
+WEFORGE_ARTIFACT_BIN=/tmp/wst-bin/radicle-artifact-0.20.0 \
   cargo test --locked --test registry_native -- --ignored --test-threads=1
 ```
 
@@ -74,7 +110,7 @@ It does not qualify the production deployment at `seed.weforge.build`.
 ### Provision and isolate
 
 1. Obtain the pinned Radicle 1.10.3 archive and detached signature named in
-   the [toolchain manifest](../assets/toolchains/radicle-1.10.3.json). Build an
+   the [toolchain manifest](../assets/toolchains/radicle.json). Build an
    `allowed_signers` file using its keys with identity `radicle`. For Linux x86_64, verify:
 
    ```sh
@@ -88,7 +124,9 @@ It does not qualify the production deployment at `seed.weforge.build`.
    `3d78e3ffc17f9e6eca7fcd3acc439f2252060532eb457cf17f2747fed4cc6751`.
 
 2. Create one disposable root, set `ROOT` to its absolute path, and extract the
-   verified archive there. Set `BIN` to its `bin` directory. Create `alice/home`, `bob/home`, and `work` below the root.
+   verified archive there. Set `BIN` to its `bin` directory. `BIN` also needs
+   `rad-artifact` and `rad-artifact-node` from the verified 0.20.0 binaries,
+   because the scenarios run setup with `--no-install`. Create `alice/home`, `bob/home`, and `work` below the root.
    For both profiles, authenticate with an explicit empty passphrase:
 
    ```sh
@@ -211,3 +249,16 @@ current invocation's environment when starting `weforge node-runner --profile
 Verify native node status, unchanged protected key bytes, DID and RID. Stop the
 node, confirm the registration still cannot start it without the passphrase, and
 repeat the explicit passphrase start. Each login requires that user action.
+
+## Updating the artifact tools pin
+
+1. Download each target's `rad-artifact` and `rad-artifact-node` for the new
+   version from `https://files.radicle.dev/releases/radicle-artifact/`.
+2. Record each file's SHA-256 and its `rad artifact cid`.
+3. In a local copy of upstream's repository
+   (`rad:z4VYyJ9KuwMNkXGQnmKuGPGKw3inv`), read the release for the new tag
+   with `rad artifact show <tag>`. Confirm that every CID matches and that
+   the release's author is a current delegate of the repository's identity.
+4. Only then edit the manifest's `artifact_tools`: version, accepted
+   versions (those built on the same `radicle` crate as the pinned Radicle),
+   `source` and every binary's URL, SHA-256 and CID.
