@@ -1,9 +1,7 @@
 use std::time::{Duration, Instant};
 
+use seed_radicle::{CancellationToken, Error as NodeError, Rid, Scope, SeedingPolicy, Visibility};
 use time::OffsetDateTime;
-use weforge_seed_radicle::{
-    CancellationToken, Error as NodeError, Rid, Scope, SeedingPolicy, Visibility,
-};
 
 use crate::ledger::PendingRow;
 use crate::operations::acquire_lock;
@@ -421,7 +419,7 @@ mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::{Duration, Instant};
 
-    use weforge_seed_radicle::{
+    use seed_radicle::{
         CancellationToken, CanonicalIdentity, Error as NodeError, Nid, Rid, Scope, SeedPolicy,
         SeedingPolicy, Visibility,
     };
@@ -1566,7 +1564,7 @@ mod tests {
 
         assert_eq!(report.totals, Totals::default());
         assert!(node.steps().is_empty());
-        let profile = weforge_seed_radicle::Profile::open(path.parent().unwrap(), "rad").unwrap();
+        let profile = seed_radicle::Profile::open(path.parent().unwrap(), "rad").unwrap();
         let corrupt = registry
             .status(&rid(RID1), &profile, None, None, &cancel)
             .unwrap_err();

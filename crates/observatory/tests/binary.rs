@@ -6,9 +6,9 @@ use std::fs;
 use std::path::Path;
 use std::process::{Command, Output};
 
+use registry::Registry;
 use serde_json::Value;
-use weforge_registry::Registry;
-use weforge_test_fixture::TempDir;
+use test_fixture::TempDir;
 
 fn stats(ledger: &Path, rad_home: &Path, output: &Path) -> Output {
     Command::new(env!("CARGO_BIN_EXE_observatory"))

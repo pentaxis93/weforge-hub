@@ -1,8 +1,8 @@
 use std::fmt;
 use std::str::FromStr;
 
+use seed_radicle::{BranchName, Nid, Oid, Rid};
 use serde::Deserialize;
-use weforge_seed_radicle::{BranchName, Nid, Oid, Rid};
 
 use crate::Error;
 

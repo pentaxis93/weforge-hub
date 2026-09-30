@@ -1186,6 +1186,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "observatory"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "radicle",
+ "registry",
+ "seed-radicle",
+ "serde",
+ "serde_json",
+ "sqlite",
+ "test-fixture",
+ "thiserror",
+ "time",
+]
+
+[[package]]
 name = "once_cell"
 version = "1.21.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1565,6 +1581,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "registry"
+version = "0.1.0"
+dependencies = [
+ "git2",
+ "radicle",
+ "seed-radicle",
+ "serde",
+ "serde_json",
+ "sqlite",
+ "thiserror",
+ "time",
+]
+
+[[package]]
 name = "registry-cli"
 version = "0.1.0"
 dependencies = [
@@ -1572,7 +1602,9 @@ dependencies = [
  "base64ct",
  "clap",
  "getrandom 0.3.4",
+ "registry",
  "rustix",
+ "seed-radicle",
  "serde",
  "serde_json",
  "serde_urlencoded",
@@ -1580,12 +1612,10 @@ dependencies = [
  "sqlite",
  "ssh-encoding",
  "ssh-key",
+ "test-fixture",
  "thiserror",
  "tokio",
  "tower",
- "weforge-registry",
- "weforge-seed-radicle",
- "weforge-test-fixture",
 ]
 
 [[package]]
@@ -1699,6 +1729,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e891af845473308773346dc847b2c23ee78fe442e0472ac50e22a18a93d3ae5a"
 dependencies = [
  "zeroize",
+]
+
+[[package]]
+name = "seed-radicle"
+version = "0.1.0"
+dependencies = [
+ "git2",
+ "radicle",
+ "rustix",
+ "test-fixture",
+ "thiserror",
 ]
 
 [[package]]
@@ -2077,6 +2118,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "test-fixture"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "thiserror"
 version = "2.0.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2309,54 +2357,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "81941cd78d0c92026c33e5e01312845a4cb1e9af3407f9134b100dd03144103e"
 dependencies = [
  "unicode-ident",
-]
-
-[[package]]
-name = "weforge-observatory"
-version = "0.1.0"
-dependencies = [
- "clap",
- "radicle",
- "serde",
- "serde_json",
- "sqlite",
- "thiserror",
- "time",
- "weforge-registry",
- "weforge-seed-radicle",
- "weforge-test-fixture",
-]
-
-[[package]]
-name = "weforge-registry"
-version = "0.1.0"
-dependencies = [
- "git2",
- "radicle",
- "serde",
- "serde_json",
- "sqlite",
- "thiserror",
- "time",
- "weforge-seed-radicle",
-]
-
-[[package]]
-name = "weforge-seed-radicle"
-version = "0.1.0"
-dependencies = [
- "git2",
- "radicle",
- "rustix",
- "thiserror",
- "weforge-test-fixture",
-]
-
-[[package]]
-name = "weforge-test-fixture"
-version = "0.1.0"
-dependencies = [
- "serde_json",
 ]
 
 [[package]]

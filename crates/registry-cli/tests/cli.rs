@@ -8,7 +8,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use weforge_test_fixture::{identity_storage, write_executable};
+use test_fixture::{identity_storage, write_executable};
 
 static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
 const RID: &str = "rad:z6k5SHCkrAeE5ZMJiURaLvBkEN3c";

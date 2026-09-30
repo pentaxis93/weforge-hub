@@ -4,10 +4,10 @@ use std::collections::BTreeSet;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use seed_radicle::{CancellationToken, Profile};
 use serde::Serialize;
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
-use weforge_seed_radicle::{CancellationToken, Profile};
 
 use crate::Error;
 
@@ -45,7 +45,7 @@ pub fn collect(
     profile: &Profile,
     cancellation: &CancellationToken,
 ) -> Result<Stats, Error> {
-    let registered = weforge_registry::registered(ledger)?;
+    let registered = registry::registered(ledger)?;
     let mut identities = BTreeSet::new();
     let mut stats = Stats {
         repositories: registered.len(),
@@ -96,10 +96,10 @@ mod tests {
     use std::str::FromStr as _;
 
     use radicle::cob::cache::{COBS_DB_FILE, StoreWriter};
+    use registry::{ErrorCode, Registry};
+    use seed_radicle::{CancellationToken, Profile, Rid};
+    use test_fixture::{TempDir, git, identity_storage};
     use time::OffsetDateTime;
-    use weforge_registry::{ErrorCode, Registry};
-    use weforge_seed_radicle::{CancellationToken, Profile, Rid};
-    use weforge_test_fixture::{TempDir, git, identity_storage};
 
     use super::{Stats, collect, document};
     use crate::Error;

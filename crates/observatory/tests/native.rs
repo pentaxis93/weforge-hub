@@ -6,12 +6,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::time::Duration;
 
+use registry::{Registry, ResultKind, parse_nid, parse_rid};
+use seed_radicle::{CancellationToken, Profile};
 use serde_json::{Value, json};
-use weforge_registry::{Registry, ResultKind, parse_nid, parse_rid};
-use weforge_seed_radicle::{CancellationToken, Profile};
-use weforge_test_fixture::{
-    Node, TempDir, auth, command, connect, named_repository, nid, rad, run,
-};
+use test_fixture::{Node, TempDir, auth, command, connect, named_repository, nid, rad, run};
 
 /// Bind-mount the seed profile (`$1`) and the ledger directory (`$2`)
 /// read-only in a private mount namespace, then run `observatory stats`.

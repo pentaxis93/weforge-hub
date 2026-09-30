@@ -9,14 +9,14 @@ use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use clap::{Parser, Subcommand};
-use registry_cli::audit::{Request, Via};
-use registry_cli::http::serve;
-use serde::Serialize;
-use weforge_registry::{
+use registry::{
     Action, Added, Error, ErrorCode, Imported, NativePolicy, NativeScope, Outcome, ReconcileReport,
     Registry, Removed, ResultKind, Status, Target, Verification, WorkOptions,
 };
-use weforge_seed_radicle::{CancellationToken, Nid, Profile, Rid};
+use registry_cli::audit::{Request, Via};
+use registry_cli::http::serve;
+use seed_radicle::{CancellationToken, Nid, Profile, Rid};
+use serde::Serialize;
 
 #[derive(Parser)]
 #[command(
@@ -329,11 +329,11 @@ fn status_json(status: Status) -> StatusJson {
 }
 
 fn parse_rid(value: &str) -> Result<Rid, Error> {
-    weforge_registry::parse_rid(value)
+    registry::parse_rid(value)
 }
 
 fn parse_nid(value: &str) -> Result<Nid, Error> {
-    weforge_registry::parse_nid(value)
+    registry::parse_nid(value)
         .map_err(|_| Error::InvalidNid(format!("invalid signer node identifier: '{value}'")))
 }
 
@@ -498,18 +498,18 @@ fn execute(cli: Cli, cancel: &CancellationToken, flag: &Arc<AtomicBool>) -> Outp
             let result = parse_rid(&rid).and_then(|parsed_rid| {
                 let host = public_host
                     .as_deref()
-                    .map(weforge_registry::Host::from_str)
+                    .map(registry::Host::from_str)
                     .transpose()?;
                 let explorer = explorer_url
                     .as_deref()
-                    .map(weforge_registry::ExplorerUrl::from_str)
+                    .map(registry::ExplorerUrl::from_str)
                     .transpose()?;
                 if explorer.is_some() && host.is_none() {
                     return Err(Error::InvalidOption(
                         "--explorer-url requires --public-host".to_owned(),
                     ));
                 }
-                let public_url = host.map(|host| weforge_registry::PublicUrl::new(host, explorer));
+                let public_url = host.map(|host| registry::PublicUrl::new(host, explorer));
                 let target = target.as_deref().map(load_target).transpose()?;
                 if target
                     .as_ref()
@@ -659,7 +659,7 @@ fn reconcile_command(
             return Ok(ReconcileReport {
                 busy: true,
                 outcomes: Vec::new(),
-                totals: weforge_registry::Totals::default(),
+                totals: registry::Totals::default(),
             });
         };
         registry
@@ -959,7 +959,7 @@ fn main() {
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
-    use weforge_registry::Error;
+    use registry::Error;
 
     use super::*;
 
@@ -1078,7 +1078,7 @@ mod tests {
                     result: ResultKind::Pending,
                     error: Some(Error::FetchIncomplete("fetch failed".to_owned())),
                 }],
-                totals: weforge_registry::Totals {
+                totals: registry::Totals {
                     selected: 1,
                     completed: 0,
                     pending: 1,
@@ -1115,7 +1115,7 @@ mod tests {
         let report = |outcomes| ReconcileReport {
             busy: false,
             outcomes,
-            totals: weforge_registry::Totals::default(),
+            totals: registry::Totals::default(),
         };
         let verified = report(vec![outcome(rid, Action::Add, ResultKind::Verified)]);
 

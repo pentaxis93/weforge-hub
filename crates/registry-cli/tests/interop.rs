@@ -8,11 +8,11 @@ use std::process::{Command, Stdio};
 use base64ct::{Base64, Encoding as _};
 use registry_cli::http::auth::verify;
 use registry_cli::http::message::NAMESPACE;
+use seed_radicle::Nid;
 use ssh_key::private::Ed25519Keypair;
 use ssh_key::public::KeyData;
 use ssh_key::{HashAlg, LineEnding, PrivateKey, PublicKey};
-use weforge_seed_radicle::Nid;
-use weforge_test_fixture::TempDir;
+use test_fixture::TempDir;
 
 const TEXT: &[u8] = b"weforge-registry-v1\nhost seed.example.com\naction add\n\
 rid rad:z6k5SHCkrAeE5ZMJiURaLvBkEN3c\n\

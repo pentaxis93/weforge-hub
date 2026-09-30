@@ -39,7 +39,7 @@ and deletes the literal `PROFILE/storage/<RID without rad:>` directory after
 unseeding. Keep the profile dedicated to the registry.
 
 Reads use the published `radicle` crate 0.25.1 through
-`weforge-seed-radicle`: the node's own `refs/rad/id` identity document, the
+`seed-radicle`: the node's own `refs/rad/id` identity document, the
 policy store at `PROFILE/node/policies.db` opened read-only, and delegates'
 `refs/heads/*` tips. Status target verification also reads refs, identity blobs,
 ancestry, and trees through the libraries. It retains one hardened

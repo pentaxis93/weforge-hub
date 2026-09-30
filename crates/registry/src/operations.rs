@@ -6,11 +6,11 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 use std::time::Instant;
 
-use serde::Serialize;
-use weforge_seed_radicle::{
+use seed_radicle::{
     BranchName, CancellationToken, CanonicalIdentity, Error as NodeError, Nid, Oid, Profile, Rid,
     Scope, SeedPolicy, SeedingPolicy,
 };
+use serde::Serialize;
 
 use crate::Error;
 use crate::ledger::{AddOutcome, Ledger, now_timestamp};
@@ -560,7 +560,7 @@ mod tests {
     use std::sync::Mutex;
     use std::time::Instant;
 
-    use weforge_seed_radicle::{
+    use seed_radicle::{
         BranchName, CancellationToken, CanonicalIdentity, Error as NodeError, Nid, Oid, Profile,
         Rid, Scope, Visibility,
     };
@@ -619,10 +619,7 @@ mod tests {
             panic!("remove must not seed")
         }
 
-        fn policy(
-            &self,
-            _rid: &Rid,
-        ) -> Result<Option<weforge_seed_radicle::SeedPolicy>, NodeError> {
+        fn policy(&self, _rid: &Rid) -> Result<Option<seed_radicle::SeedPolicy>, NodeError> {
             panic!("remove must not read policy")
         }
 

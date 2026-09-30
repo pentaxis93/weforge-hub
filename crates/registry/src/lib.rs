@@ -25,7 +25,7 @@ pub use worker::WorkOptions;
 
 use std::path::Path;
 
-use weforge_seed_radicle::Rid;
+use seed_radicle::Rid;
 
 /// The repositories whose registration is complete, in RID order: the
 /// registry's read-only query for readers such as usage statistics.
@@ -47,7 +47,7 @@ mod tests {
         Error, ErrorCode, ExplorerUrl, Host, Pending, PublicUrl, Step, Target, parse_nid,
         parse_rid, plan,
     };
-    use weforge_seed_radicle::{Nid, Rid};
+    use seed_radicle::{Nid, Rid};
 
     const RID: &str = "rad:z6k5SHCkrAeE5ZMJiURaLvBkEN3c";
     const NID: &str = "z6MkrLMdcAhB15W2gjP2KYUrqJjr3VmP3HvpZPw3WcZxUr4t";

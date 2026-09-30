@@ -15,13 +15,13 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use serde::{Deserialize, Serialize};
-use tokio::sync::{OwnedSemaphorePermit, Semaphore};
-use weforge_registry::{
+use registry::{
     Error, ErrorCode, ExplorerUrl, Host, NativePolicy, NativeScope, PublicUrl, Registry, Status,
     Target, Verification, parse_rid,
 };
-use weforge_seed_radicle::{CancellationToken, Nid, Profile, Rid};
+use seed_radicle::{CancellationToken, Nid, Profile, Rid};
+use serde::{Deserialize, Serialize};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use crate::audit::{Request, Via};
 use crate::http::auth;
@@ -662,10 +662,10 @@ mod tests {
     use axum::Router;
     use axum::body::Body;
     use axum::http::{HeaderMap, Method, Request, StatusCode};
+    use registry::{ExplorerUrl, Host, Registry};
+    use seed_radicle::{CancellationToken, Nid, Rid};
     use serde_json::{Value, json};
     use tower::ServiceExt as _;
-    use weforge_registry::{ExplorerUrl, Host, Registry};
-    use weforge_seed_radicle::{CancellationToken, Nid, Rid};
 
     use ssh_key::PrivateKey;
 
@@ -1031,7 +1031,7 @@ mod tests {
 
     #[test]
     fn library_errors_map_to_their_http_status() {
-        use weforge_registry::Error;
+        use registry::Error;
 
         use super::ApiError;
         for (error, status) in [

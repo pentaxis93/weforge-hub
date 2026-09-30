@@ -24,12 +24,12 @@ its RID, its Radicle repository ID.
 
 | Package | Purpose |
 | --- | --- |
-| [`weforge-seed-radicle`](crates/seed-radicle/) | Shared library for reading Radicle storage and policies, running native actions, and checking storage safety. |
-| [`weforge-registry`](crates/registry/) | The registry's domain library: the ledger, add and remove, reconciliation, and status verification. |
+| [`seed-radicle`](crates/seed-radicle/) | Shared library for reading Radicle storage and policies, running native actions, and checking storage safety. |
+| [`registry`](crates/registry/) | The registry's domain library: the ledger, add and remove, reconciliation, and status verification. |
 | [`registry-cli`](crates/registry-cli/) | The `registry` program: admin commands with JSON envelopes, and `registry serve`, the HTTPS interface for delegates' signed add and remove requests. |
-| [`weforge-observatory`](crates/observatory/) | The `observatory` binary: publishes WeForge's public read models, starting with `stats.json`. |
+| [`observatory`](crates/observatory/) | The `observatory` binary: publishes WeForge's public read models, starting with `stats.json`. |
 | [`status-bridge`](crates/status-bridge/) | The independently installable `radicle-status-bridge` binary. Its `status-bridge-test-probe` binary supports installation tests. |
-| [`weforge-test-fixture`](crates/test-fixture/) | Unpublished fixtures shared by the native and HTTP test suites. |
+| [`test-fixture`](crates/test-fixture/) | Fixtures shared by the native and HTTP test suites. |
 | [`xtask`](xtask/) | Release qualification through `cargo xtask qualify`. |
 
 The three operator tools have separate contracts and guides:

@@ -1,9 +1,9 @@
 //! Verification of registry signatures.
 
+use seed_radicle::Nid;
 use ssh_encoding::{Decode as _, Encode as _};
 use ssh_key::public::KeyData;
 use ssh_key::{HashAlg, PublicKey, SshSig};
-use weforge_seed_radicle::Nid;
 
 use crate::http::message::NAMESPACE;
 

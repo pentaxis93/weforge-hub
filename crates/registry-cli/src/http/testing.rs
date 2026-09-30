@@ -1,10 +1,10 @@
 //! Keys, signatures and sites shared by the crate's unit tests.
 
+use seed_radicle::Nid;
 use ssh_encoding::Encode as _;
 use ssh_key::private::Ed25519Keypair;
 use ssh_key::public::KeyData;
 use ssh_key::{HashAlg, PrivateKey};
-use weforge_seed_radicle::Nid;
 
 use crate::http::message::NAMESPACE;
 
@@ -35,8 +35,8 @@ pub(crate) fn sign(key: &PrivateKey, text: &[u8]) -> Vec<u8> {
 
 use std::path::PathBuf;
 
-use weforge_registry::Registry;
-use weforge_test_fixture::TempDir;
+use registry::Registry;
+use test_fixture::TempDir;
 
 /// A profile with empty storage and a fresh ledger beside it.
 pub(crate) struct Site {
@@ -57,7 +57,7 @@ impl Site {
 
     /// Give `rid` an identity naming `delegates`; returns its commit.
     pub(crate) fn identity(&self, rid: &str, delegates: &[&str]) -> String {
-        weforge_test_fixture::identity_storage(&self.root.0, &self.home, rid, delegates)
+        test_fixture::identity_storage(&self.root.0, &self.home, rid, delegates)
     }
 
     /// Delete `rid`'s pending row, as if its reconciliation had settled.

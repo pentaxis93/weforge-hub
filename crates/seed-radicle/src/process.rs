@@ -389,7 +389,7 @@ mod tests {
     use std::path::Path;
     use std::time::{Duration, Instant};
 
-    use weforge_test_fixture::write_executable;
+    use test_fixture::write_executable;
 
     use crate::CancellationToken;
 

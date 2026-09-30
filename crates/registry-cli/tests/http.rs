@@ -6,10 +6,10 @@ use std::path::Path;
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
+use registry::Registry;
 use rustix::process::{Pid, Signal, kill_process};
 use serde_json::Value;
-use weforge_registry::Registry;
-use weforge_test_fixture::{TempDir, http};
+use test_fixture::{TempDir, http};
 
 const RID: &str = "rad:z6k5SHCkrAeE5ZMJiURaLvBkEN3c";
 

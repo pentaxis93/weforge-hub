@@ -9,7 +9,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 
-use weforge_test_fixture::{
+use test_fixture::{
     Node, TempDir, auth, command, connect, named_repository, nid, rad, repository, run,
     write_executable,
 };

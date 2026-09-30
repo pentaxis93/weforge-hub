@@ -6,20 +6,20 @@ use std::fs::{self, OpenOptions};
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 
+use seed_radicle::Rid;
 use thiserror::Error;
-use weforge_seed_radicle::Rid;
 
 pub mod stats;
 
 #[derive(Debug, Error)]
 pub enum Error {
     #[error("cannot read the registered repositories: {0}")]
-    Registry(#[from] weforge_registry::Error),
+    Registry(#[from] registry::Error),
     #[error("cannot read registered repository {rid}: {source}")]
     Repository {
         rid: Rid,
         #[source]
-        source: weforge_seed_radicle::Error,
+        source: seed_radicle::Error,
     },
     #[error("cannot write {}: {source}", path.display())]
     Write {
@@ -75,7 +75,7 @@ mod tests {
     use std::fs;
     use std::path::Path;
 
-    use weforge_test_fixture::TempDir;
+    use test_fixture::TempDir;
 
     use super::{Error, publish};
 

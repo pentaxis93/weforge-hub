@@ -6,9 +6,9 @@ use std::path::PathBuf;
 use std::str::FromStr as _;
 use std::sync::Arc;
 
+use registry::{ExplorerUrl, Host, Registry};
 use serde_json::json;
 use tokio::signal::unix::{Signal, SignalKind, signal};
-use weforge_registry::{ExplorerUrl, Host, Registry};
 
 use crate::http::api::{self, Config, Limits, Stderr};
 

@@ -7,8 +7,8 @@ use std::fmt;
 use std::str::FromStr;
 
 use base64ct::{Base64, Encoding as _};
-use weforge_registry::Host;
-use weforge_seed_radicle::Rid;
+use registry::Host;
+use seed_radicle::Rid;
 
 /// The SSHSIG namespace every registry signature uses.
 pub const NAMESPACE: &str = "registry-v1@weforge.build";
@@ -169,8 +169,8 @@ impl Authorization {
 mod tests {
     use std::str::FromStr as _;
 
-    use weforge_registry::Host;
-    use weforge_seed_radicle::Rid;
+    use registry::Host;
+    use seed_radicle::Rid;
 
     use super::{Action, Authorization, Challenge, MAX_AUTHORIZATION_BYTES, signed_text};
 

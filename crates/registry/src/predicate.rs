@@ -1,8 +1,8 @@
 use std::path::Path;
 use std::time::Instant;
 
+use seed_radicle::{CancellationToken, Error as NodeError, Profile, Rid};
 use serde_json::Value;
-use weforge_seed_radicle::{CancellationToken, Error as NodeError, Profile, Rid};
 
 use crate::{Error, Target};
 
@@ -41,10 +41,7 @@ pub(crate) fn visibility_from_json(document: &[u8]) -> Result<bool, Error> {
     }
 }
 
-fn checked_repository(
-    profile: &Profile,
-    rid: &Rid,
-) -> Result<weforge_seed_radicle::Repository, Error> {
+fn checked_repository(profile: &Profile, rid: &Rid) -> Result<seed_radicle::Repository, Error> {
     profile
         .checked_repository(rid)
         .map_err(|error| match &error {
@@ -183,7 +180,7 @@ mod tests {
     use std::process::{Command, Stdio};
     use std::time::{Duration, Instant};
 
-    use weforge_seed_radicle::{CancellationToken, Profile};
+    use seed_radicle::{CancellationToken, Profile};
 
     use super::{verify, visibility_from_json};
     use crate::fixture::{Graph, OTHER, creator_ref, document, git, git_input, hex_bytes};

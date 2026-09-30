@@ -433,7 +433,7 @@ mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::{Duration, Instant};
 
-    use weforge_test_fixture::write_executable;
+    use test_fixture::write_executable;
 
     use super::{CancellationToken, Error, Profile, Rid, Scope, SeedingPolicy};
 

@@ -5,7 +5,7 @@
 
 use std::time::{Duration, Instant};
 
-use weforge_seed_radicle::CancellationToken;
+use seed_radicle::CancellationToken;
 
 use crate::ledger::PendingRow;
 use crate::operations::acquire_lock;
@@ -166,7 +166,7 @@ mod tests {
     use std::sync::Mutex;
     use std::time::{Duration, Instant};
 
-    use weforge_seed_radicle::{
+    use seed_radicle::{
         CancellationToken, CanonicalIdentity, Error as NodeError, Nid, Rid, Scope, SeedPolicy,
         SeedingPolicy, Visibility,
     };

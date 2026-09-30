@@ -15,6 +15,7 @@ edition = "2024"
 rust-version = "1.98.0"
 license = "MIT"
 repository = "https://seed.weforge.build/nodes/seed.weforge.build/rad:zyT4ocmuv2yx1aT2B9CQVwtVoFzr"
+publish = false
 
 [workspace.dependencies]
 axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "tokio"] }
@@ -23,7 +24,9 @@ clap = { version = "4.5", features = ["derive"] }
 getrandom = "0.3"
 git2 = { version = "0.21", default-features = false }
 radicle = { version = "0.25.1", default-features = false }
+registry = { path = "crates/registry" }
 rustix = { version = "1.1", default-features = false, features = ["std", "process"] }
+seed-radicle = { path = "crates/seed-radicle" }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 serde_urlencoded = "0.7"
@@ -32,13 +35,11 @@ signal-hook = "0.3"
 sqlite = { version = "0.37", default-features = false, features = ["bundled"] }
 ssh-encoding = { version = "0.2", default-features = false, features = ["alloc"] }
 ssh-key = { version = "0.6.7", default-features = false, features = ["std", "ed25519"] }
+test-fixture = { path = "crates/test-fixture" }
 thiserror = "2.0"
 time = { version = "0.3", features = ["formatting", "parsing"] }
 tokio = { version = "1.53", features = ["macros", "net", "rt-multi-thread", "signal", "sync"] }
 tower = { version = "0.5", features = ["util"] }
-weforge-registry = { path = "crates/registry" }
-weforge-seed-radicle = { path = "crates/seed-radicle" }
-weforge-test-fixture = { path = "crates/test-fixture" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

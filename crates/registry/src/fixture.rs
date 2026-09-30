@@ -12,7 +12,7 @@ use std::process::{Command, Stdio};
 use std::str::FromStr as _;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use weforge_seed_radicle::{BranchName, Nid, Oid, Profile, Rid};
+use seed_radicle::{BranchName, Nid, Oid, Profile, Rid};
 
 use crate::Target;
 

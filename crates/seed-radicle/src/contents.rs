@@ -117,7 +117,7 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use radicle::cob::cache::{COBS_DB_FILE, StoreWriter};
-    use weforge_test_fixture::{TempDir, git, identity_storage};
+    use test_fixture::{TempDir, git, identity_storage};
 
     use crate::{CancellationToken, Contents, Error, Nid, Profile, Rid};
 

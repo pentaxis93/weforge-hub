@@ -4,9 +4,9 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::{Args, Parser, Subcommand};
+use observatory::{publish, stats};
+use seed_radicle::{CancellationToken, Profile};
 use time::OffsetDateTime;
-use weforge_observatory::{publish, stats};
-use weforge_seed_radicle::{CancellationToken, Profile};
 
 #[derive(Parser)]
 #[command(

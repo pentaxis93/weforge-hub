@@ -1,6 +1,6 @@
 # Registry contract
 
-The `weforge-registry` library and the `registry` program own the record of
+The `registry` library and the `registry` program own the record of
 which repositories belong to WeForge: the registry. The SQLite ledger is
 authoritative. The seed's native seeding policies and repository storage are
 effects derived only from ledger rows; they are never consulted to decide which
@@ -16,7 +16,7 @@ defines.
 
 ## Rust library API
 
-[`weforge-registry`](../crates/registry/src/lib.rs) exposes typed operations;
+[`registry`](../crates/registry/src/lib.rs) exposes typed operations;
 the CLI owns JSON envelopes, journaling, and exit statuses.
 
 - `Registry::open` opens the version-1 ledger, initializing an empty database.
@@ -94,7 +94,7 @@ the CLI owns JSON envelopes, journaling, and exit statuses.
   `Error::code()` returns `ErrorCode`; `Error::retryable()` reports whether
   retry is appropriate. The library does not assign process exit statuses.
 
-Operations take a `CancellationToken` from `weforge-seed-radicle`. Cancellation
+Operations take a `CancellationToken` from `seed-radicle`. Cancellation
 is checked between steps and terminates a running native child, returning
 `Error::Interrupted`. `CancellationToken::from_flag` lets a signal handler set
 the token's flag directly. The same crate supplies the `Rid` and `Nid` types

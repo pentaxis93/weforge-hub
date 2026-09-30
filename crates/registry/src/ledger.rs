@@ -1,8 +1,8 @@
 use std::path::{Path, PathBuf};
 
+use seed_radicle::{Nid, Rid, Scope, SeedPolicy, SeedingPolicy};
 use sqlite::{Connection, OpenFlags, State};
 use time::OffsetDateTime;
-use weforge_seed_radicle::{Nid, Rid, Scope, SeedPolicy, SeedingPolicy};
 
 use crate::{Error, Generation, Pending, parse_nid, parse_rid};
 
@@ -728,8 +728,8 @@ mod tests {
     use std::str::FromStr as _;
     use std::sync::atomic::{AtomicU64, Ordering};
 
+    use seed_radicle::{Nid, Rid};
     use sqlite::State;
-    use weforge_seed_radicle::{Nid, Rid};
 
     use crate::ErrorCode;
     use crate::fixture::{OTHER, ledger_rows, ledger_sql};

@@ -2,8 +2,8 @@
 
 use std::time::Instant;
 
-use weforge_registry::Node;
-use weforge_seed_radicle::{
+use registry::Node;
+use seed_radicle::{
     CancellationToken, CanonicalIdentity, Error as NodeError, Profile, Rid, SeedPolicy,
 };
 
@@ -49,8 +49,8 @@ mod tests {
     use std::str::FromStr as _;
     use std::time::Instant;
 
-    use weforge_registry::Node;
-    use weforge_seed_radicle::{CancellationToken, Nid, Profile, Rid};
+    use registry::Node;
+    use seed_radicle::{CancellationToken, Nid, Profile, Rid};
 
     use super::ReadOnlyNode;
     use crate::http::testing::Site;

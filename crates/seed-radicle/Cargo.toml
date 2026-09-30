@@ -1,10 +1,11 @@
 [package]
-name = "weforge-seed-radicle"
+name = "seed-radicle"
 version = "0.1.0"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
+publish.workspace = true
 
 [dependencies]
 git2.workspace = true
@@ -13,7 +14,7 @@ rustix.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
-weforge-test-fixture.workspace = true
+test-fixture.workspace = true
 
 [lints]
 workspace = true

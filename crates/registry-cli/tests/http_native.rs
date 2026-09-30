@@ -11,11 +11,11 @@ use std::sync::mpsc::{self, Receiver};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use registry::{Error, Registry, ResultKind, WorkOptions};
 use registry_cli::http::message::NAMESPACE;
+use seed_radicle::{CancellationToken, Profile};
 use serde_json::Value;
-use weforge_registry::{Error, Registry, ResultKind, WorkOptions};
-use weforge_seed_radicle::{CancellationToken, Profile};
-use weforge_test_fixture::{TempDir, auth, connect, http, named_repository, nid, rad, run};
+use test_fixture::{TempDir, auth, connect, http, named_repository, nid, rad, run};
 
 const HOST: &str = "seed.example.com";
 static NEXT_MESSAGE: AtomicU64 = AtomicU64::new(0);

@@ -7,9 +7,7 @@ use std::str::FromStr as _;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use weforge_seed_radicle::{
-    CancellationToken, Nid, Profile, Rid, Scope, SeedingPolicy, Visibility,
-};
+use seed_radicle::{CancellationToken, Nid, Profile, Rid, Scope, SeedingPolicy, Visibility};
 
 static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
 
