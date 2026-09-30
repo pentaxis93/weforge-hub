@@ -1,0 +1,36 @@
+[Unit]
+Description=Serve the WeForge seed registry
+After=network.target
+
+[Service]
+Type=simple
+User=seed
+Group=seed
+Environment=PATH=/usr/bin
+ExecStart=/usr/local/libexec/weforge-seed/registry --ledger /var/lib/weforge-seed/ledger/registry.sqlite3 --rad-home /var/lib/radicle serve --listen 127.0.0.1:8081 --public-host seed.weforge.build --explorer-url https://weforge.build
+Restart=on-failure
+RestartSec=5
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/weforge-seed/ledger
+ReadOnlyPaths=/var/lib/radicle
+InaccessiblePaths=/var/lib/radicle/keys
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+RestrictNamespaces=true
+LockPersonality=true
+RestrictAddressFamilies=AF_INET AF_INET6
+IPAddressAllow=localhost
+IPAddressDeny=any
+SystemCallFilter=@system-service
+SystemCallArchitectures=native
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=multi-user.target

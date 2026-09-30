@@ -1,0 +1,28 @@
+[Unit]
+Description=Work through pending WeForge registry changes
+After=radicle-node.service
+Requisite=radicle-node.service
+PartOf=radicle-node.service
+
+[Service]
+Type=simple
+User=seed
+Group=seed
+Environment=PATH=/opt/radicle/bin:/usr/bin
+ExecStart=/usr/local/libexec/weforge-seed/registry --ledger /var/lib/weforge-seed/ledger/registry.sqlite3 --rad-home /var/lib/radicle --rad /opt/radicle/bin/rad work --timeout 180
+Restart=on-failure
+RestartSec=60
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/radicle /var/lib/weforge-seed/ledger
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+
+[Install]
+WantedBy=radicle-node.service

@@ -2,6 +2,7 @@
 members = [
     "crates/observatory",
     "crates/registry",
+    "crates/registry-cli",
     "crates/seed-radicle",
     "crates/status-bridge",
     "crates/test-fixture",

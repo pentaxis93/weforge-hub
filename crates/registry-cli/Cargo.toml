@@ -1,0 +1,36 @@
+[package]
+name = "registry-cli"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "registry"
+path = "src/main.rs"
+
+[dependencies]
+axum.workspace = true
+base64ct.workspace = true
+clap.workspace = true
+getrandom.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+serde_urlencoded.workspace = true
+signal-hook.workspace = true
+ssh-encoding.workspace = true
+ssh-key.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+weforge-registry.workspace = true
+weforge-seed-radicle.workspace = true
+
+[dev-dependencies]
+rustix.workspace = true
+sqlite.workspace = true
+tower.workspace = true
+weforge-test-fixture.workspace = true
+
+[lints]
+workspace = true

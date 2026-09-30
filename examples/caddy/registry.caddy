@@ -1,0 +1,14 @@
+# The seed host's site block, for example seed.weforge.build. Sibling handle
+# blocks are mutually exclusive, and Caddy tries the one with a path matcher
+# before the one without, wherever each appears in the file. Move the site's
+# existing directives, here the HTTPD proxy, into the bare handle block. Do not
+# set trusted_proxies for this site: the registry trusts X-Forwarded-For only
+# because Caddy replaces it.
+seed.weforge.build {
+	handle /registry/v1/* {
+		reverse_proxy 127.0.0.1:8081
+	}
+	handle {
+		reverse_proxy 127.0.0.1:8080
+	}
+}

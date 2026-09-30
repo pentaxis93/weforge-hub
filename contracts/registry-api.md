@@ -1,0 +1,256 @@
+# Registry API contract
+
+The registry API is WeForge's public interface for registering a repository
+and removing it again. A current delegate of the repository proves who they are
+by signing a one-time challenge with their Radicle Ed25519 key. `registry
+serve` verifies that signature and records the request in the registry's
+ledger. The registry's worker then fetches and verifies the repository, or
+unseeds it and deletes its storage.
+
+This contract binds servers and clients. The [registry contract](registry.md)
+defines the ledger, the add and remove operations the API calls, and the
+status fields it returns.
+
+## Transport
+
+Clients use `https://<host>/registry/v1`, where `<host>` is the seed's public
+host; WeForge's is `seed.weforge.build`. TLS ends at the host's reverse proxy,
+which holds a publicly trusted certificate, so clients use their system trust
+roots. `registry serve` speaks plain HTTP/1.1 on a loopback address. Requests
+from the internet must reach it only through that proxy. Any local process can
+connect to the loopback address and set `X-Forwarded-For` itself, so the
+listener must never be exposed beyond the host, and local users are trusted.
+
+Every response has a JSON object body and `Cache-Control: no-store`.
+
+## Endpoints
+
+| Request | Authentication | Purpose |
+| --- | --- | --- |
+| `POST /registry/v1/challenges` | none | Issue a challenge. |
+| `PUT /registry/v1/repositories/{rid}` | signed | Add the repository. |
+| `DELETE /registry/v1/repositories/{rid}` | signed | Remove the repository. |
+| `GET /registry/v1/repositories/{rid}` | none | Report the repository's status. |
+
+`{rid}` is the canonical `rad:z…` RID; a percent-encoded colon is decoded
+first. Every other path answers `404` and every other method `405`, both with
+`invalid-request`. Requests other than status have no body; a non-empty body
+is `invalid-request`.
+
+### Issue a challenge
+
+`POST /registry/v1/challenges` answers `201`:
+
+```json
+{"challenge": "<64 lowercase hexadecimal digits>", "expires_in": 60}
+```
+
+The challenge is 32 random bytes. It is valid for 60 seconds and for exactly
+one signed request. At most 10,000 challenges are outstanding; beyond that the
+answer is `503 busy`. A restart forgets every outstanding challenge.
+
+### Add and remove
+
+A signed `PUT` answers `200` with `{"rid", "signer", "registered", "added"}`,
+and a signed `DELETE` answers `200` with
+`{"rid", "signer", "registered", "removed"}`. `signer` is the NID that signed.
+`registered` is true when the repository's registration is complete, so a new
+add answers `registered: false`: the seed has not yet verified it. `added` and
+`removed` report whether this request changed the ledger, so adding a
+registered repository, repeating one's own pending add, or removing an
+unregistered repository succeeds without change.
+
+The registry accepts an add without checking delegation. The seed later
+fetches the repository and completes the registration only if the signer is one
+of its current delegates and the repository is public. It verifies only the
+signer of the pending add, so while one signer's add of a repository is
+unverified, an add by any other signer fails with `409 unverified-add`. Without
+that refusal, a non-delegate's pending add would turn a delegate's add into a
+no-op, and the seed would then reject the registration when it rejected the
+non-delegate. The refused client polls the status until `pending` is null, then
+sends the add again with a new challenge. A repeated add by the signer whose
+add is pending succeeds without change.
+
+A remove is authorized immediately, against the delegates in the seed's own
+copy of the repository's identity. For a repository with a ledger row, pending
+work is checked first: while an add is unverified the remove fails with
+`409 unverified-add`, and while other work is pending with
+`409 reconciliation-pending`. Otherwise a signer who is not a current delegate
+gets `403 not-delegate`.
+
+An accepted request returns before the seed has fetched or deleted anything.
+Poll the status until `pending` is null:
+
+- `registered: true` after an add that answered `added: true`: the add was
+  verified. The seed fetched the repository, and the identity document in its
+  copy names the signer as a delegate and makes the repository public.
+  Verification does not show which branches or commits arrived; to confirm
+  particular content, request the status with a target and check that
+  `target.verification` is `verified`;
+- `registered: false` and `added_at: null` after an add: the add was rejected,
+  because the signer was not a delegate or the repository was not public, or
+  because it was still unverified seven days after it was requested. A rejected
+  add is unseeded and its storage deleted;
+- `registered: false` after a remove: the seed has deleted it.
+
+An add that answered `added: false` found the repository already registered,
+or its registration already pending. It changed nothing and checked nothing
+about its signer. Unless the registration is that signer's own earlier add,
+still pending, the status that follows says nothing about whether the signer is
+a delegate.
+
+### Status
+
+`GET /registry/v1/repositories/{rid}` answers `200` with exactly `registered`,
+`added_at`, `pending`, `seeding`, `delegates`, `target` and `url`, shaped as in
+the registry contract's [status envelope](registry.md#result-envelopes).
+`url` is the repository's page on the public Explorer,
+`<explorer>/nodes/<host>/<rid>`, where `<explorer>` is the service's configured
+Explorer origin and defaults to `https://<host>`. WeForge's is
+`https://weforge.build/nodes/seed.weforge.build/<rid>`.
+
+The optional query parameters `creator_nid`, `branch` and `initial_commit`
+select a target. The seed builds the registry's
+[schema-1 target document](registry.md#status-target-document) from them and
+the path's RID, evaluates the registry's verification predicate, and reports
+the result in `target`. Give all three parameters or none. A partial set is
+`invalid-target`, as are values that do not form a valid target document,
+empty ones included. Any other parameter, a repeated parameter or a query
+longer than 16 KiB is `invalid-request`. At most two target verifications and
+at most 32 status requests without a target run at once; beyond either limit
+the answer is `503 busy`.
+
+## Signed requests
+
+### Authorization header
+
+```text
+Authorization: WeForge-SSHSIG challenge="<hex>", signature="<base64>"
+```
+
+The grammar is exact: this scheme, then these two parameters in this order,
+each once, separated by a comma and one space, with quoted values. `challenge`
+is the issued challenge. `signature` is the canonical padded base64 of the
+binary SSHSIG signature, which is the text between the armour lines of the PEM
+that `ssh-keygen -Y sign` writes, joined without line breaks. The value is at
+most 2 KiB. A missing, repeated or malformed header is `invalid-request`.
+
+### Signed text
+
+The client signs five lines of ASCII, each ending in one LF:
+
+```text
+weforge-registry-v1
+host seed.weforge.build
+action add
+rid rad:z6k5SHCkrAeE5ZMJiURaLvBkEN3c
+challenge 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08
+```
+
+`host` is the seed's public host, `action` is `add` for `PUT` and `remove` for
+`DELETE`, `rid` is the path's RID, and `challenge` is the header's challenge.
+The server builds `host` from its own configuration, never from the request,
+so a signature made for another deployment does not verify.
+
+### Signature
+
+The signature is an OpenSSH SSHSIG signature in namespace
+`registry-v1@weforge.build` with hash SHA-512, made by an Ed25519 key. The
+signer's NID is that key; no separate NID is sent. The decoded signature must
+be exactly one SSHSIG structure in its canonical encoding, as `ssh-keygen`
+writes it; trailing bytes or any other encoding is `bad-signature`. A client
+can sign with its Radicle key through
+`ssh-keygen -Y sign -n registry-v1@weforge.build`, and anyone can check a
+request with `ssh-keygen -Y verify`.
+
+### Server order
+
+For a signed request the server, in order:
+
+1. validates the body, the RID and the header grammar (`invalid-request`,
+   `invalid-rid`);
+2. reserves one of at most four concurrent add or remove slots, or answers
+   `busy` without spending the challenge;
+3. spends the challenge; an unknown, spent or expired challenge is
+   `invalid-challenge`, and the three cases are indistinguishable;
+4. verifies the signature over the text it rebuilds (`bad-signature`); the
+   challenge stays spent;
+5. calls the registry's add or remove with the verified signer.
+
+## Errors
+
+A failure answers with:
+
+```json
+{"error": {"code": "not-delegate", "message": "…", "retryable": false}}
+```
+
+`code` is one of the registry contract's
+[closed codes](registry.md#closed-errors) or one of the API's own
+`invalid-request`, `invalid-challenge`, `bad-signature` and `busy`. `message` is for people; clients act on `code` and `retryable`.
+
+| HTTP | Codes | Retryable |
+| --- | --- | --- |
+| 400 | `invalid-request`, `invalid-rid`, `invalid-target` | no |
+| 401 | `invalid-challenge` | yes, with a new challenge |
+| 401 | `bad-signature` | no |
+| 403 | `not-delegate` | no |
+| 404, 405 | `invalid-request` | no |
+| 409 | `unverified-add`, `reconciliation-pending` | yes |
+| 503 | `busy`, and every other retryable registry contract code | yes |
+| 500 | every other non-retryable registry contract code | no |
+
+A code in its own row takes that row's status. A `401` also carries
+`WWW-Authenticate: WeForge-SSHSIG`. Predicate results such as
+`target-not-in-branch` are not errors; they appear in a successful status's
+`target.error_code`.
+
+## Audit line
+
+Each signed request writes one compact JSON line to the service's stderr once
+the request has been fully handled, including a request whose client
+disconnected before the response could be sent. The line has exactly these
+members:
+
+- `event`: `registry-request`;
+- `via`: `http` for this service's requests, and `cli` for the `registry`
+  program's `add` and `remove` commands;
+- `action`: `add` or `remove`;
+- `rid`: the path's RID as given, or null when it is longer than 128 bytes or
+  the path cannot be decoded, so a client cannot make the line large;
+- `signer_nid`: the signer's NID, or null unless the signature verified;
+- `ok` and `error_code`: the request's result;
+- `client`: the address in the `X-Forwarded-For` header the proxy set, when
+  that header holds exactly one IP address, and otherwise null; always null
+  for `via` `cli`.
+
+Both paths write these members in this order, so one journal query finds every
+request and `via` says which path it came through.
+
+## Service
+
+```text
+registry --ledger PATH --rad-home PROFILE serve --listen ADDR --public-host HOST [--explorer-url URL]
+```
+
+Every path is explicit; `RAD_HOME` is ignored. The ledger must already exist,
+`PROFILE` must be a directory, and `HOST` must be a lowercase hostname.
+`URL` is the Explorer origin for status links: exactly `https://` and a
+lowercase hostname, with no port, path (not even `/`), query or fragment.
+Without it, status links use `https://HOST`. The signed text always uses
+`HOST`, never the Explorer.
+
+A command-line error for a command line that names `serve`, such as an
+unknown or missing option or a value that does not parse as its type (`ADDR`
+must be a socket address), writes a plain error message beginning `error: ` to
+stderr, with usage for an unknown or missing option, and exits 2 without a
+JSON line. Once the arguments parse,
+every failure before the service listens, including a missing ledger, a host
+or URL that fails validation and an address it cannot bind, writes
+`{"event":"registry-failed","error":"<message>"}` to stderr and exits 1. Once
+listening, the service writes
+`{"event":"registry-listening","address":"<addr>"}` to stderr. SIGTERM or
+SIGINT ends it with exit status 0. The service reads the profile and writes
+only the ledger; a ledger removed while it runs is refused with
+`ledger-failed` and never recreated. It never runs `rad`. `--rad`, which the
+program's other commands use, is accepted and ignored.
