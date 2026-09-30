@@ -1,0 +1,30 @@
+[Unit]
+Description=Publish the WeForge observatory's %i view
+
+[Service]
+Type=oneshot
+User=seed
+Group=seed
+Environment=PATH=/usr/bin
+ExecStart=/usr/local/libexec/weforge-seed/observatory %i --ledger /var/lib/weforge-seed/ledger/registry.sqlite3 --rad-home /var/lib/radicle --output /var/lib/weforge-seed/observatory/%i.json
+TimeoutStartSec=4min
+UMask=0022
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+PrivateNetwork=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/weforge-seed/observatory
+ReadOnlyPaths=/var/lib/weforge-seed/ledger /var/lib/radicle
+InaccessiblePaths=/var/lib/radicle/keys
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+RestrictNamespaces=true
+LockPersonality=true
+RestrictAddressFamilies=none
+SystemCallFilter=@system-service
+SystemCallArchitectures=native
+CapabilityBoundingSet=

@@ -1,0 +1,10 @@
+[Unit]
+Description=Publish the WeForge observatory's %i view every five minutes
+
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=5min
+AccuracySec=10s
+
+[Install]
+WantedBy=timers.target
