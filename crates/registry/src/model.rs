@@ -1,34 +1,25 @@
 use std::fmt;
 use std::str::FromStr;
+use std::time::Duration;
 
 use seed_radicle::{BranchName, Nid, Oid, Rid};
 use serde::Deserialize;
 
-use crate::Error;
+use crate::{Error, Timestamp};
 
-const EXPIRED_AFTER_SECONDS: i64 = 7 * 24 * 60 * 60;
+/// How long an add may await verification before it is rejected.
+const EXPIRED_AFTER: Duration = Duration::from_hours(7 * 24);
 
-/// The ledger's timestamp format, `YYYY-MM-DDTHH:MM:SSZ`.
-pub(crate) fn timestamp_format() -> Result<time::format_description::OwnedFormatItem, Error> {
-    time::format_description::parse_owned::<2>("[year]-[month]-[day]T[hour]:[minute]:[second]Z")
-        .map_err(|error| Error::OperationFailed(error.to_string()))
-}
-
-/// The Unix time of a ledger timestamp, `YYYY-MM-DDTHH:MM:SSZ`.
-pub(crate) fn parse_timestamp(value: &str) -> Result<i64, Error> {
-    let format = timestamp_format()?;
-    time::PrimitiveDateTime::parse(value, &format)
-        .map(|value| value.assume_utc().unix_timestamp())
-        .map_err(|_| Error::CorruptState("ledger contains an invalid UTC timestamp".to_owned()))
-}
-
-/// One piece of pending work: the `pending` row a settlement must match
-/// exactly.
+/// A request for work on a repository: the repository, who asked and when.
+/// A settlement must match all three exactly. `requested_by` is the delegate
+/// whose add awaits verification, and `None` for work that needs none: a
+/// restore, which an operator requests, and a removal, whose signer was
+/// checked before it was recorded.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Generation {
+pub(crate) struct Request {
     pub(crate) rid: Rid,
     pub(crate) requested_by: Option<Nid>,
-    pub(crate) requested_at: String,
+    pub(crate) requested_at: Timestamp,
 }
 
 /// Why a repository is being deregistered.
@@ -41,9 +32,8 @@ pub enum DeregistrationCause {
     Rejected,
 }
 
-/// The state of a repository's registration. Every timestamp is UTC, as
-/// `YYYY-MM-DDTHH:MM:SSZ`.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// The state of a repository's registration.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Registration {
     /// The registry holds nothing for the repository.
     Unregistered,
@@ -54,21 +44,21 @@ pub enum Registration {
     /// adds again within the second of their previous request.
     Pending {
         requested_by: Nid,
-        requested_at: String,
-        added_at: String,
+        requested_at: Timestamp,
+        added_at: Timestamp,
     },
     /// The repository is registered. `restore_requested_at` is set while the
     /// seed still has to restore its policy and storage, which does not make
     /// the repository any less registered.
     Registered {
-        added_at: String,
-        restore_requested_at: Option<String>,
+        added_at: Timestamp,
+        restore_requested_at: Option<Timestamp>,
     },
     /// The registration has ended and the seed has not yet finished removing
     /// the repository. `requested_at` is when the work that ended it was
     /// requested: the removal, or the add that was rejected.
     Deregistering {
-        requested_at: String,
+        requested_at: Timestamp,
         cause: DeregistrationCause,
     },
 }
@@ -78,7 +68,7 @@ impl Registration {
     /// its `repositories` row and `pending` from its `pending` row. This is
     /// the only place that reads whether each row exists and whether the
     /// pending row names a requester.
-    pub(crate) fn from_rows(added_at: Option<String>, pending: Option<Generation>) -> Self {
+    pub(crate) fn from_rows(added_at: Option<Timestamp>, pending: Option<Request>) -> Self {
         let pending = pending.map(|pending| (pending.requested_by, pending.requested_at));
         match (added_at, pending) {
             (None, None) => Self::Unregistered,
@@ -114,10 +104,10 @@ impl Registration {
         matches!(self, Self::Registered { .. })
     }
 
-    /// The work the seed owes this repository at `now_unix`, or `None` when
-    /// none is due.
-    pub(crate) fn step(&self, now_unix: i64) -> Result<Option<Step>, Error> {
-        Ok(match self {
+    /// The work the seed owes this repository at `now`, or `None` when none
+    /// is due.
+    pub(crate) fn step(&self, now: Timestamp) -> Option<Step> {
+        match self {
             Self::Unregistered
             | Self::Registered {
                 restore_requested_at: None,
@@ -129,14 +119,13 @@ impl Registration {
             } => Some(Step::Restore),
             Self::Deregistering { .. } => Some(Step::Remove),
             Self::Pending { requested_at, .. } => {
-                let age = now_unix.saturating_sub(parse_timestamp(requested_at)?);
-                Some(if age >= EXPIRED_AFTER_SECONDS {
+                Some(if requested_at.age_at(now) >= EXPIRED_AFTER {
                     Step::Expire
                 } else {
                     Step::VerifyAdd
                 })
             }
-        })
+        }
     }
 }
 
@@ -175,6 +164,8 @@ pub fn parse_nid(value: &str) -> Result<Nid, Error> {
         .ok_or_else(|| Error::InvalidNid(format!("invalid node identifier: '{value}'")))
 }
 
+/// A public hostname, in lowercase: the registry signs it byte for byte, so
+/// one host has one spelling.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Host(String);
 
@@ -194,30 +185,26 @@ impl fmt::Display for Host {
 impl FromStr for Host {
     type Err = Error;
 
+    /// Accept dot-separated labels of lowercase letters, digits and hyphens,
+    /// none starting or ending with a hyphen.
     fn from_str(value: &str) -> Result<Self, Self::Err> {
+        let alphanumeric = |byte: &u8| byte.is_ascii_lowercase() || byte.is_ascii_digit();
         let valid = !value.is_empty()
             && value.len() <= 253
-            && value.is_ascii()
             && value.split('.').all(|label| {
                 !label.is_empty()
                     && label.len() <= 63
                     && label
                         .bytes()
-                        .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
-                    && label
-                        .as_bytes()
-                        .first()
-                        .is_some_and(u8::is_ascii_alphanumeric)
-                    && label
-                        .as_bytes()
-                        .last()
-                        .is_some_and(u8::is_ascii_alphanumeric)
+                        .all(|byte| alphanumeric(&byte) || byte == b'-')
+                    && label.as_bytes().first().is_some_and(alphanumeric)
+                    && label.as_bytes().last().is_some_and(alphanumeric)
             });
         if valid {
             Ok(Self(value.to_owned()))
         } else {
             Err(Error::InvalidHost(
-                "public host must be a hostname without scheme, port, or path".to_owned(),
+                "public host must be a lowercase hostname without scheme, port, or path".to_owned(),
             ))
         }
     }
@@ -250,7 +237,6 @@ impl FromStr for ExplorerUrl {
         value
             .strip_prefix("https://")
             .and_then(|host| Host::from_str(host).ok())
-            .filter(|host| host.as_str() == host.as_str().to_ascii_lowercase())
             .map(|_| Self(value.to_owned()))
             .ok_or_else(|| {
                 Error::InvalidOption(
@@ -294,6 +280,51 @@ pub struct Target {
     pub creator_nid: Nid,
     pub branch: BranchName,
     pub initial_commit: Oid,
+}
+
+/// What a status call asks about: a repository and, optionally, a target to
+/// verify, which always names that repository.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StatusQuery {
+    rid: Rid,
+    target: Option<Target>,
+}
+
+impl StatusQuery {
+    /// Ask about `rid` without verifying a target.
+    #[must_use]
+    pub fn of(rid: Rid) -> Self {
+        Self { rid, target: None }
+    }
+
+    /// Ask about `rid` and verify `target`.
+    ///
+    /// # Errors
+    ///
+    /// Returns `invalid-target` when `target` names another repository.
+    pub fn with_target(rid: Rid, target: Target) -> Result<Self, Error> {
+        if target.rid != rid {
+            return Err(Error::InvalidTarget(
+                "target RID does not match status RID".to_owned(),
+            ));
+        }
+        Ok(Self {
+            rid,
+            target: Some(target),
+        })
+    }
+
+    /// The repository asked about.
+    #[must_use]
+    pub fn rid(&self) -> &Rid {
+        &self.rid
+    }
+
+    /// The target to verify, if any.
+    #[must_use]
+    pub fn target(&self) -> Option<&Target> {
+        self.target.as_ref()
+    }
 }
 
 #[derive(Deserialize)]

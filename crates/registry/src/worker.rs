@@ -1,32 +1,33 @@
-//! The long-running reconcile worker: pending rows one at a time, rows not
-//! yet attempted first in the order they arrived, then retries least recently
-//! attempted first, with a row that stays pending cooling down before its
-//! next attempt so newer requests are not held up behind it.
+//! The long-running reconcile worker: pending work one request at a time,
+//! requests not yet attempted first in the order they arrived, then retries
+//! least recently attempted first, with a request that stays pending cooling
+//! down before its next attempt so newer requests are not held up behind it.
 
 use std::time::{Duration, Instant};
 
 use seed_radicle::CancellationToken;
 
-use crate::ledger::PendingRow;
+use crate::ledger::PendingWork;
 use crate::operations::acquire_lock;
 use crate::reconciler::deadline_after;
-use crate::{Error, Generation, Node, Outcome, Registry, ResultKind};
+use crate::{Error, Node, Outcome, Registry, Request, ResultKind, Timeout};
 
 /// How the worker paces itself.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WorkOptions {
-    /// The budget for one row, as for [`Registry::reconcile`].
-    pub timeout: Duration,
-    /// How long to wait before looking again when no row is ready.
+    /// The budget for one request, as for [`Registry::reconcile`].
+    pub timeout: Timeout,
+    /// How long to wait before looking again when no request is ready.
     pub idle: Duration,
-    /// How long a row whose outcome is pending waits before its next attempt.
+    /// How long a request whose outcome is pending waits before its next
+    /// attempt.
     pub retry_after: Duration,
 }
 
 impl WorkOptions {
     /// The deployed pacing: look again after a second, retry after a minute.
     #[must_use]
-    pub const fn new(timeout: Duration) -> Self {
+    pub const fn new(timeout: Timeout) -> Self {
         Self {
             timeout,
             idle: Duration::from_secs(1),
@@ -38,70 +39,69 @@ impl WorkOptions {
 /// How often a waiting worker checks for cancellation.
 const WAIT_STEP: Duration = Duration::from_millis(50);
 
-/// What this run remembers about the generations it attempted.
+/// What this run remembers about the requests it attempted.
 #[derive(Default)]
 struct Attempts {
-    /// Each attempted generation with the time its last attempt started.
-    last: Vec<(Generation, Instant)>,
-    /// Each generation left pending, with the time its cool-down ends.
-    cooling: Vec<(Generation, Instant)>,
+    /// Each attempted request with the time its last attempt started.
+    last: Vec<(Request, Instant)>,
+    /// Each request left pending, with the time its cool-down ends.
+    cooling: Vec<(Request, Instant)>,
 }
 
 impl Attempts {
-    /// Forget generations that are no longer pending and cool-downs that
+    /// Forget requests that are no longer pending and cool-downs that
     /// have ended.
-    fn prune(&mut self, rows: &[PendingRow], now: Instant) {
-        let pending =
-            |generation: &Generation| rows.iter().any(|row| row.generation == *generation);
-        self.last.retain(|(generation, _)| pending(generation));
+    fn prune(&mut self, pending: &[PendingWork], now: Instant) {
+        let is_pending = |request: &Request| pending.iter().any(|work| work.request == *request);
+        self.last.retain(|(request, _)| is_pending(request));
         self.cooling
-            .retain(|(generation, until)| *until > now && pending(generation));
+            .retain(|(request, until)| *until > now && is_pending(request));
     }
 
-    fn last_attempt(&self, generation: &Generation) -> Option<Instant> {
+    fn last_attempt(&self, request: &Request) -> Option<Instant> {
         self.last
             .iter()
-            .find(|(attempted, _)| attempted == generation)
+            .find(|(attempted, _)| attempted == request)
             .map(|(_, at)| *at)
     }
 
-    /// Among rows not cooling down, the first row in `rows` (arrival order)
-    /// that this run has not attempted, or else the least recently
+    /// Among the work not cooling down, the first in `pending` (arrival
+    /// order) that this run has not attempted, or else the least recently
     /// attempted one.
-    fn select<'rows>(&self, rows: &'rows [PendingRow]) -> Option<&'rows PendingRow> {
-        let ready = rows.iter().filter(|row| {
+    fn select<'work>(&self, pending: &'work [PendingWork]) -> Option<&'work PendingWork> {
+        let ready = pending.iter().filter(|work| {
             self.cooling
                 .iter()
-                .all(|(generation, _)| *generation != row.generation)
+                .all(|(request, _)| *request != work.request)
         });
-        ready.min_by_key(|row| self.last_attempt(&row.generation))
+        ready.min_by_key(|work| self.last_attempt(&work.request))
     }
 
-    fn started(&mut self, generation: &Generation, at: Instant) {
-        self.last.retain(|(attempted, _)| attempted != generation);
-        self.last.push((generation.clone(), at));
+    fn started(&mut self, request: &Request, at: Instant) {
+        self.last.retain(|(attempted, _)| attempted != request);
+        self.last.push((request.clone(), at));
     }
 }
 
 impl Registry {
-    /// Process pending rows one at a time until cancelled.
+    /// Process pending work one request at a time until cancelled.
     ///
-    /// Rows this run has not attempted come first, oldest `requested_at`
-    /// first with ties broken by recording order; then rows it attempted
-    /// before, least recently attempted first. Each row is handled exactly
-    /// as [`Registry::reconcile`] handles it, and `observe` receives its
-    /// outcome. A generation whose outcome is pending is not selected again
-    /// for `options.retry_after`; a changed generation for the same RID is
+    /// Requests this run has not attempted come first, oldest `requested_at`
+    /// first with ties broken by recording order; then requests it attempted
+    /// before, least recently attempted first. Each is handled exactly as
+    /// [`Registry::reconcile`] handles it, and `observe` receives its
+    /// outcome. A request whose outcome is pending is not selected again
+    /// for `options.retry_after`; a changed request for the same RID is
     /// new work and is not held back. The reconcile lock is held for the
     /// whole run.
     ///
     /// # Errors
     ///
-    /// Returns `invalid-option` for a zero timeout, `lock-failed` when another
-    /// process holds the reconcile lock and this registry does not, and any
-    /// ledger, storage-deletion or unsafe-storage failure that would stop
-    /// [`Registry::reconcile`]. Cancellation, including one that interrupts a
-    /// row, returns `Ok(())` and leaves that row pending.
+    /// Returns `lock-failed` when another process holds the reconcile lock
+    /// and this registry does not, and any ledger, storage-deletion or
+    /// unsafe-storage failure that would stop [`Registry::reconcile`].
+    /// Cancellation, including one that interrupts a request, returns `Ok(())`
+    /// and leaves that request pending.
     pub fn work<N: Node>(
         &self,
         node: &N,
@@ -109,11 +109,6 @@ impl Registry {
         cancellation: &CancellationToken,
         mut observe: impl FnMut(&Outcome),
     ) -> Result<(), Error> {
-        if options.timeout.is_zero() {
-            return Err(Error::InvalidOption(
-                "timeout must be a positive integer".to_owned(),
-            ));
-        }
         let _operation_lock = if self.held_lock.is_some() {
             None
         } else {
@@ -124,19 +119,19 @@ impl Registry {
             if cancellation.is_cancelled() {
                 return Ok(());
             }
-            let rows = self.ledger.pending_by_arrival()?;
-            attempts.prune(&rows, Instant::now());
-            let Some(row) = attempts.select(&rows) else {
+            let pending = self.ledger.pending_by_arrival()?;
+            attempts.prune(&pending, Instant::now());
+            let Some(work) = attempts.select(&pending) else {
                 wait(options.idle, cancellation);
                 continue;
             };
-            attempts.started(&row.generation, Instant::now());
-            match self.reconcile_row(node, row, options.timeout, cancellation) {
+            attempts.started(&work.request, Instant::now());
+            match self.reconcile_one(node, work, options.timeout, cancellation) {
                 Ok(outcome) => {
                     if outcome.result == ResultKind::Pending {
                         attempts
                             .cooling
-                            .push((row.generation.clone(), deadline_after(options.retry_after)));
+                            .push((work.request.clone(), deadline_after(options.retry_after)));
                     }
                     observe(&outcome);
                 }
@@ -172,7 +167,7 @@ mod tests {
 
     use super::WorkOptions;
     use crate::fixture::TempDir;
-    use crate::{ErrorCode, Node, Registry, ResultKind};
+    use crate::{ErrorCode, Identities, Node, Registry, ResultKind, Timeout};
 
     const RID1: &str = "rad:z3gqcJUoA1n9HaHKufZs5FCSGazv5";
     const RID2: &str = "rad:z6k5SHCkrAeE5ZMJiURaLvBkEN3c";
@@ -222,14 +217,16 @@ mod tests {
         }
     }
 
-    impl Node for QueueNode {
+    impl Identities for QueueNode {
         fn identity(&self, _rid: &Rid) -> Result<CanonicalIdentity, NodeError> {
             Ok(CanonicalIdentity {
                 delegates: vec![Nid::from_str(NID).expect("NID")],
                 visibility: Visibility::Public,
             })
         }
+    }
 
+    impl Node for QueueNode {
         fn seed(&self, _: &Rid, _: Instant, _: &CancellationToken) -> Result<(), NodeError> {
             Ok(())
         }
@@ -296,9 +293,10 @@ mod tests {
         }
     }
 
-    fn quick(timeout: Duration) -> WorkOptions {
+    /// Fast pacing with a five-second budget for each request.
+    fn quick() -> WorkOptions {
         WorkOptions {
-            timeout,
+            timeout: Timeout::from_secs(5).expect("timeout"),
             idle: Duration::from_millis(10),
             retry_after: Duration::from_millis(300),
         }
@@ -307,7 +305,7 @@ mod tests {
     /// Align every pending row's `requested_at` to the same, current second,
     /// so ordering can only be decided by arrival (`rowid`), not the clock.
     fn same_second(path: &Path) {
-        let now = crate::ledger::now_timestamp().expect("current time");
+        let now = crate::Timestamp::now();
         sqlite::open(path)
             .expect("open ledger")
             .execute(format!("UPDATE pending SET requested_at = '{now}'"))
@@ -316,8 +314,8 @@ mod tests {
 
     #[test]
     fn deployed_pacing_is_one_second_idle_and_one_minute_retry() {
-        let options = WorkOptions::new(Duration::from_secs(180));
-        assert_eq!(options.timeout, Duration::from_secs(180));
+        let options = WorkOptions::new(Timeout::DEFAULT);
+        assert_eq!(options.timeout, Timeout::DEFAULT);
         assert_eq!(options.idle, Duration::from_secs(1));
         assert_eq!(options.retry_after, Duration::from_secs(60));
     }
@@ -341,14 +339,14 @@ mod tests {
             .pending()
             .expect("pending")
             .iter()
-            .map(|row| row.generation.rid)
+            .map(|row| row.request.rid)
             .collect();
         let by_arrival: Vec<Rid> = registry
             .ledger
             .pending_by_arrival()
             .expect("pending")
             .iter()
-            .map(|row| row.generation.rid)
+            .map(|row| row.request.rid)
             .collect();
 
         assert_eq!(by_rid, [first, second]);
@@ -372,7 +370,7 @@ mod tests {
         let mut observed = Vec::new();
 
         registry
-            .work(&node, quick(Duration::from_secs(5)), &cancel, |outcome| {
+            .work(&node, quick(), &cancel, |outcome| {
                 observed.push((outcome.rid, outcome.result));
             })
             .expect("work stops cleanly");
@@ -406,7 +404,7 @@ mod tests {
         let mut observed = Vec::new();
 
         registry
-            .work(&node, quick(Duration::from_secs(5)), &cancel, |outcome| {
+            .work(&node, quick(), &cancel, |outcome| {
                 observed.push((
                     outcome.rid,
                     outcome.result,
@@ -456,7 +454,7 @@ mod tests {
         node.failure_delay = Duration::from_millis(400);
 
         registry
-            .work(&node, quick(Duration::from_secs(5)), &cancel, |_| {})
+            .work(&node, quick(), &cancel, |_| {})
             .expect("work stops cleanly");
 
         assert_eq!(node.rids(), [first, second, healthy]);
@@ -475,11 +473,15 @@ mod tests {
         let mut busy = None;
 
         registry
-            .work(&node, quick(Duration::from_secs(5)), &cancel, |_| {
+            .work(&node, quick(), &cancel, |_| {
                 let other = Registry::open(&path).expect("open second handle");
                 busy = Some(
                     other
-                        .reconcile(&node, Duration::from_secs(1), &CancellationToken::new())
+                        .reconcile(
+                            &node,
+                            Timeout::from_secs(1).expect("timeout"),
+                            &CancellationToken::new(),
+                        )
                         .expect("busy reconcile")
                         .busy,
                 );
@@ -490,25 +492,19 @@ mod tests {
     }
 
     #[test]
-    fn work_refuses_a_lock_held_elsewhere_and_a_zero_timeout() {
+    fn work_refuses_a_lock_held_elsewhere() {
         let path = ledger("worker-refusals");
-        let held = Registry::open_for_reconcile(&path)
+        let _held = Registry::open_for_reconcile(&path)
             .expect("open")
             .expect("lock is free");
         let other = Registry::open(&path).expect("open second handle");
         let cancel = CancellationToken::new();
         let node = QueueNode::new(usize::MAX, &cancel);
 
-        let locked = other.work(&node, quick(Duration::from_secs(5)), &cancel, |_| {});
+        let locked = other.work(&node, quick(), &cancel, |_| {});
         assert_eq!(
             locked.expect_err("lock is held").code(),
             ErrorCode::LockFailed
-        );
-
-        let zero = held.work(&node, quick(Duration::ZERO), &cancel, |_| {});
-        assert_eq!(
-            zero.expect_err("zero timeout").code(),
-            ErrorCode::InvalidOption
         );
     }
 
@@ -528,7 +524,7 @@ mod tests {
         let node = QueueNode::new(usize::MAX, &cancel);
 
         registry
-            .work(&node, quick(Duration::from_secs(5)), &cancel, |_| {})
+            .work(&node, quick(), &cancel, |_| {})
             .expect("cancelled work is Ok");
 
         assert!(node.rids().is_empty());
@@ -547,19 +543,19 @@ mod tests {
                 &cancel,
             )
             .expect("add");
-        let generation = registry.ledger.pending().expect("pending")[0]
-            .generation
+        let request = registry.ledger.pending().expect("pending")[0]
+            .request
             .clone();
         assert!(
             registry
                 .ledger
-                .begin_rejection(&generation)
+                .begin_rejection(&request)
                 .expect("mark for removal")
         );
         let mut node = QueueNode::new(usize::MAX, &cancel);
         node.unsafe_storage = true;
 
-        let stopped = registry.work(&node, quick(Duration::from_secs(5)), &cancel, |_| {});
+        let stopped = registry.work(&node, quick(), &cancel, |_| {});
 
         assert_eq!(
             stopped.expect_err("unsafe storage").code(),

@@ -1,11 +1,10 @@
 use std::time::{Duration, Instant};
 
 use seed_radicle::{CancellationToken, Error as NodeError, Rid, Scope, SeedingPolicy, Visibility};
-use time::OffsetDateTime;
 
-use crate::ledger::PendingRow;
+use crate::ledger::PendingWork;
 use crate::operations::acquire_lock;
-use crate::{Error, Generation, Node, Registry, Step};
+use crate::{Error, Node, Registry, Request, Step, Timeout, Timestamp};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
@@ -40,7 +39,7 @@ pub struct Totals {
 }
 
 impl Totals {
-    /// Count `selected` rows, of which those without a finished outcome,
+    /// Count `selected` requests, of which those without a finished outcome,
     /// including any the run did not reach, are pending.
     fn over(selected: usize, outcomes: &[Outcome]) -> Self {
         let completed = outcomes
@@ -66,18 +65,18 @@ pub struct ReconcileReport {
     pub totals: Totals,
 }
 
-fn pending(generation: &Generation, action: Action, error: Error) -> Outcome {
+fn pending(request: &Request, action: Action, error: Error) -> Outcome {
     Outcome {
-        rid: generation.rid,
+        rid: request.rid,
         action,
         result: ResultKind::Pending,
         error: Some(error),
     }
 }
 
-fn complete(generation: &Generation, action: Action, result: ResultKind) -> Outcome {
+fn complete(request: &Request, action: Action, result: ResultKind) -> Outcome {
     Outcome {
-        rid: generation.rid,
+        rid: request.rid,
         action,
         result,
         error: None,
@@ -88,16 +87,16 @@ fn interrupted() -> Error {
     Error::Interrupted("operation interrupted".to_owned())
 }
 
-/// Setting or removing a policy is a local node request, so a wedged node
-/// costs a row at most this long rather than its whole budget, as in the
-/// Python reconciler.
+/// Setting or removing a policy is local work that needs no network, so a
+/// wedged node costs one request at most this long rather than its whole
+/// budget.
 const POLICY_ACTION_LIMIT: Duration = Duration::from_secs(10);
 
 /// Stands in for a delay too large to represent as an `Instant`.
 const UNBOUNDED: Duration = Duration::from_hours(100 * 365 * 24);
 
 /// The instant `delay` from now, or a century from now when `delay` is too
-/// large to represent: a row budget, a retry delay or a wait.
+/// large to represent: a request's budget, a retry delay or a wait.
 pub(crate) fn deadline_after(delay: Duration) -> Instant {
     let now = Instant::now();
     now.checked_add(delay)
@@ -113,7 +112,8 @@ fn policy_deadline(row_deadline: Instant) -> Instant {
 
 /// Cancellation stops the run from any step. Storage safety stops it only
 /// when deletion refuses a path (see [`delete_error`]); an unsafe repository
-/// found while reading one row's identity leaves only that row pending.
+/// found while reading one repository's identity leaves only that request
+/// pending.
 fn stopping_node_error(error: &NodeError) -> Option<Error> {
     match error {
         NodeError::Cancelled => Some(interrupted()),
@@ -122,7 +122,8 @@ fn stopping_node_error(error: &NodeError) -> Option<Error> {
 }
 
 /// `rad` could not be started at all, for example a wrong `--rad` path or a
-/// missing profile directory: `radicle-command-failed`, as in the Python.
+/// missing profile directory: `radicle-command-failed`, so the work stays
+/// pending and is retried once the path or the profile is corrected.
 fn spawn_error(error: &NodeError) -> Error {
     Error::RadicleCommandFailed(error.to_string())
 }
@@ -187,26 +188,21 @@ fn is_stopping(error: &Error) -> bool {
 }
 
 impl Registry {
-    /// Reconcile every selected generation in RID order.
+    /// Reconcile all pending work in RID order.
     ///
     /// # Errors
     ///
     /// Returns only lock, ledger, storage-safety, durability, or interruption
-    /// failures. Native row failures are retained in the report. A storage or
-    /// ledger failure that stops the run after its rows were selected is
-    /// [`Error::Stopped`], carrying the outcomes already produced; a failure
-    /// before selection, and interruption, carry none.
+    /// failures. A native failure on one request is retained in the report. A
+    /// storage or ledger failure that stops the run after its pending work
+    /// was selected is [`Error::Stopped`], carrying the outcomes already
+    /// produced; a failure before selection, and interruption, carry none.
     pub fn reconcile<N: Node>(
         &self,
         node: &N,
-        timeout: Duration,
+        timeout: Timeout,
         cancellation: &CancellationToken,
     ) -> Result<ReconcileReport, Error> {
-        if timeout.is_zero() {
-            return Err(Error::InvalidOption(
-                "timeout must be a positive integer".to_owned(),
-            ));
-        }
         if cancellation.is_cancelled() {
             return Err(interrupted());
         }
@@ -222,8 +218,8 @@ impl Registry {
             };
             Some(lock)
         };
-        let rows = self.ledger.pending()?;
-        let selected = rows.len();
+        let pending = self.ledger.pending()?;
+        let selected = pending.len();
         let mut outcomes = Vec::with_capacity(selected);
         let stopped = |error: Error, outcomes: Vec<Outcome>| match error {
             Error::Interrupted(_) => error,
@@ -236,11 +232,11 @@ impl Registry {
                 },
             },
         };
-        for row in rows {
+        for work in pending {
             if cancellation.is_cancelled() {
                 return Err(interrupted());
             }
-            match self.reconcile_row(node, &row, timeout, cancellation) {
+            match self.reconcile_one(node, &work, timeout, cancellation) {
                 Ok(outcome) => outcomes.push(outcome),
                 Err(error) => return Err(stopped(error, outcomes)),
             }
@@ -255,21 +251,21 @@ impl Registry {
         })
     }
 
-    /// Plan and execute one pending row. Non-stopping failures become a
-    /// pending outcome; only stopping failures (see [`is_stopping`]) are `Err`,
-    /// as is `corrupt-state` for a row whose registration has no work due,
-    /// which no row the ledger reads can be.
-    pub(crate) fn reconcile_row<N: Node>(
+    /// Plan and execute one piece of pending work. Non-stopping failures
+    /// become a pending outcome; only stopping failures (see [`is_stopping`])
+    /// are `Err`, as is `corrupt-state` for work whose registration has
+    /// nothing due, which no pending work the ledger reads can be.
+    pub(crate) fn reconcile_one<N: Node>(
         &self,
         node: &N,
-        row: &PendingRow,
-        timeout: Duration,
+        work: &PendingWork,
+        timeout: Timeout,
         cancellation: &CancellationToken,
     ) -> Result<Outcome, Error> {
-        let generation = &row.generation;
-        let step = row
+        let request = &work.request;
+        let step = work
             .registration
-            .step(OffsetDateTime::now_utc().unix_timestamp())?
+            .step(Timestamp::now())
             .ok_or_else(|| Error::CorruptState("pending row has no work due".to_owned()))?;
         let action = match step {
             Step::VerifyAdd | Step::Expire => Action::Add,
@@ -279,14 +275,14 @@ impl Registry {
         match self.execute_step(
             node,
             step,
-            generation,
+            request,
             action,
-            deadline_after(timeout),
+            deadline_after(timeout.duration()),
             cancellation,
         ) {
             Ok(outcome) => Ok(outcome),
             Err(error) if is_stopping(&error) => Err(error),
-            Err(error) => Ok(pending(generation, action, error)),
+            Err(error) => Ok(pending(request, action, error)),
         }
     }
 
@@ -294,7 +290,7 @@ impl Registry {
         &self,
         node: &N,
         step: Step,
-        generation: &Generation,
+        request: &Request,
         action: Action,
         deadline: Instant,
         cancellation: &CancellationToken,
@@ -303,13 +299,13 @@ impl Registry {
             return Err(interrupted());
         }
         match step {
-            Step::Remove => self.cleanup(node, generation, action, deadline, cancellation),
-            Step::Expire => self.reject(node, generation, deadline, cancellation),
+            Step::Remove => self.cleanup(node, request, action, deadline, cancellation),
+            Step::Expire => self.reject(node, request, deadline, cancellation),
             Step::Restore | Step::VerifyAdd => {
-                node.seed(&generation.rid, policy_deadline(deadline), cancellation)
+                node.seed(&request.rid, policy_deadline(deadline), cancellation)
                     .map_err(policy_apply_error)?;
                 let policy = node
-                    .policy(&generation.rid)
+                    .policy(&request.rid)
                     .map_err(|error| policy_read_error(&error))?;
                 if !policy.is_some_and(|policy| {
                     matches!(policy.policy, SeedingPolicy::Allow { scope: Scope::All })
@@ -319,7 +315,7 @@ impl Registry {
                     ));
                 }
                 let fetched = node
-                    .fetch(&generation.rid, deadline, cancellation)
+                    .fetch(&request.rid, deadline, cancellation)
                     .map_err(fetch_error);
                 if step == Step::Restore {
                     if let Err(error) = fetched
@@ -327,36 +323,36 @@ impl Registry {
                     {
                         return Err(error);
                     }
-                    return self.settled(generation, action, ResultKind::PolicySet);
+                    return self.settled(request, action, ResultKind::PolicySet);
                 }
                 fetched?;
                 let identity = node
-                    .identity(&generation.rid)
+                    .identity(&request.rid)
                     .map_err(|error| identity_error(&error))?;
-                let requester = generation.requested_by.as_ref().ok_or_else(|| {
+                let requester = request.requested_by.as_ref().ok_or_else(|| {
                     Error::CorruptState("verified add has no requester".to_owned())
                 })?;
                 if !identity.delegates.contains(requester)
                     || identity.visibility != Visibility::Public
                 {
-                    return self.reject(node, generation, deadline, cancellation);
+                    return self.reject(node, request, deadline, cancellation);
                 }
-                self.settled(generation, action, ResultKind::Verified)
+                self.settled(request, action, ResultKind::Verified)
             }
         }
     }
 
     fn settled(
         &self,
-        generation: &Generation,
+        request: &Request,
         action: Action,
         result: ResultKind,
     ) -> Result<Outcome, Error> {
-        if self.ledger.settle(generation)? {
-            Ok(complete(generation, action, result))
+        if self.ledger.settle(request)? {
+            Ok(complete(request, action, result))
         } else {
             Ok(pending(
-                generation,
+                request,
                 action,
                 Error::Superseded("pending work changed during reconciliation".to_owned()),
             ))
@@ -366,20 +362,20 @@ impl Registry {
     fn reject<N: Node>(
         &self,
         node: &N,
-        generation: &Generation,
+        request: &Request,
         deadline: Instant,
         cancellation: &CancellationToken,
     ) -> Result<Outcome, Error> {
-        if !self.ledger.begin_rejection(generation)? {
+        if !self.ledger.begin_rejection(request)? {
             return Ok(pending(
-                generation,
+                request,
                 Action::Add,
                 Error::Superseded("pending work changed during reconciliation".to_owned()),
             ));
         }
-        let cleaned = self.cleanup(node, generation, Action::Add, deadline, cancellation)?;
+        let cleaned = self.cleanup(node, request, Action::Add, deadline, cancellation)?;
         if cleaned.result == ResultKind::Removed {
-            Ok(complete(generation, Action::Add, ResultKind::Rejected))
+            Ok(complete(request, Action::Add, ResultKind::Rejected))
         } else {
             Ok(cleaned)
         }
@@ -388,24 +384,24 @@ impl Registry {
     fn cleanup<N: Node>(
         &self,
         node: &N,
-        generation: &Generation,
+        request: &Request,
         action: Action,
         deadline: Instant,
         cancellation: &CancellationToken,
     ) -> Result<Outcome, Error> {
-        node.unseed(&generation.rid, policy_deadline(deadline), cancellation)
+        node.unseed(&request.rid, policy_deadline(deadline), cancellation)
             .map_err(unseed_error)?;
         let deleted = node
-            .delete_storage(&generation.rid)
+            .delete_storage(&request.rid)
             .map_err(|error| delete_error(&error))?;
         if !deleted {
             return Ok(pending(
-                generation,
+                request,
                 action,
                 Error::StorageFailed("storage reappeared during deletion".to_owned()),
             ));
         }
-        self.settled(generation, action, ResultKind::Removed)
+        self.settled(request, action, ResultKind::Removed)
     }
 }
 
@@ -426,10 +422,9 @@ mod tests {
     };
 
     use crate::fixture::{ledger_rows, ledger_sql};
-    use crate::ledger::now_timestamp;
     use crate::{
-        Action, Added, Error, ErrorCode, Node, Outcome, Registration, Registry, Removed,
-        ResultKind, Totals,
+        Action, Added, Error, ErrorCode, Identities, Node, Outcome, Registration, Registry,
+        Removed, ResultKind, Timeout, Timestamp, Totals,
     };
 
     static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
@@ -458,11 +453,13 @@ mod tests {
         delegate: Nid,
     }
 
-    impl Node for RemovalNode {
+    impl Identities for RemovalNode {
         fn identity(&self, _rid: &Rid) -> Result<CanonicalIdentity, NodeError> {
             panic!("removal must not inspect identity")
         }
+    }
 
+    impl Node for RemovalNode {
         fn seed(
             &self,
             _rid: &Rid,
@@ -508,11 +505,13 @@ mod tests {
         }
     }
 
-    impl Node for ScriptedNode {
+    impl Identities for ScriptedNode {
         fn identity(&self, rid: &Rid) -> Result<CanonicalIdentity, NodeError> {
             self.identity.lock().unwrap().remove(rid).unwrap()
         }
+    }
 
+    impl Node for ScriptedNode {
         fn seed(
             &self,
             _rid: &Rid,
@@ -552,11 +551,13 @@ mod tests {
         }
     }
 
-    impl Node for UnsafeRemovalNode {
+    impl Identities for UnsafeRemovalNode {
         fn identity(&self, _rid: &Rid) -> Result<CanonicalIdentity, NodeError> {
             panic!("removal must not inspect identity")
         }
+    }
 
+    impl Node for UnsafeRemovalNode {
         fn seed(
             &self,
             _rid: &Rid,
@@ -599,7 +600,7 @@ mod tests {
         }
     }
 
-    impl Node for SupersedingNode {
+    impl Identities for SupersedingNode {
         fn identity(&self, rid: &Rid) -> Result<CanonicalIdentity, NodeError> {
             let connection = sqlite::open(&self.ledger).unwrap();
             let mut update = connection
@@ -613,7 +614,9 @@ mod tests {
                 visibility: Visibility::Public,
             })
         }
+    }
 
+    impl Node for SupersedingNode {
         fn seed(
             &self,
             _rid: &Rid,
@@ -682,9 +685,7 @@ mod tests {
             identity: Mutex::new(BTreeMap::from([(second, Ok(identity))])),
         };
 
-        let report = registry
-            .reconcile(&node, Duration::from_secs(2), &cancel)
-            .unwrap();
+        let report = registry.reconcile(&node, seconds(2), &cancel).unwrap();
 
         assert_eq!(report.outcomes.len(), 2);
         assert_eq!(report.outcomes[0].rid, first);
@@ -718,9 +719,7 @@ mod tests {
             )])),
         };
 
-        let report = registry
-            .reconcile(&node, Duration::from_secs(2), &cancel)
-            .unwrap();
+        let report = registry.reconcile(&node, seconds(2), &cancel).unwrap();
 
         assert_eq!(report.outcomes[0].result, ResultKind::Pending);
         assert_eq!(
@@ -741,22 +740,20 @@ mod tests {
         let cancel = CancellationToken::new();
         registry.add(&first, &nid, &cancel).unwrap();
         registry.add(&second, &nid, &cancel).unwrap();
-        for generation in registry
+        for request in registry
             .ledger
             .pending()
             .unwrap()
             .into_iter()
-            .map(|row| row.generation)
+            .map(|row| row.request)
         {
-            assert!(registry.ledger.begin_rejection(&generation).unwrap());
+            assert!(registry.ledger.begin_rejection(&request).unwrap());
         }
         let node = RemovalNode {
             failures: Mutex::new(1),
         };
 
-        let report = registry
-            .reconcile(&node, Duration::from_secs(2), &cancel)
-            .unwrap();
+        let report = registry.reconcile(&node, seconds(2), &cancel).unwrap();
 
         assert_eq!(report.outcomes.len(), 2);
         assert_eq!(report.outcomes[0].action, Action::Remove);
@@ -770,7 +767,7 @@ mod tests {
     }
 
     #[test]
-    fn superseded_generation_remains_pending_for_the_next_run() {
+    fn superseded_request_remains_pending_for_the_next_run() {
         let path = path("superseded");
         let registry = Registry::open(&path).unwrap();
         let rid = Rid::from_str(RID2).unwrap();
@@ -782,9 +779,7 @@ mod tests {
             delegate: nid,
         };
 
-        let report = registry
-            .reconcile(&node, Duration::from_secs(2), &cancel)
-            .unwrap();
+        let report = registry.reconcile(&node, seconds(2), &cancel).unwrap();
 
         assert_eq!(report.outcomes[0].result, ResultKind::Pending);
         assert_eq!(
@@ -808,9 +803,7 @@ mod tests {
             identity: Mutex::new(BTreeMap::new()),
         };
 
-        let error = registry
-            .reconcile(&node, Duration::from_secs(2), &cancel)
-            .unwrap_err();
+        let error = registry.reconcile(&node, seconds(2), &cancel).unwrap_err();
 
         assert!(matches!(error, Error::Interrupted(_)), "{error:?}");
         assert_eq!(registry.ledger.pending().unwrap().len(), 1);
@@ -831,9 +824,7 @@ mod tests {
             }
         }));
 
-        let error = registry
-            .reconcile(&node, Duration::from_secs(2), &cancel)
-            .unwrap_err();
+        let error = registry.reconcile(&node, seconds(2), &cancel).unwrap_err();
 
         assert!(matches!(error, Error::Interrupted(_)), "{error:?}");
         assert_eq!(node.steps(), ["seed", "policy", "fetch", "identity"]);
@@ -867,7 +858,7 @@ mod tests {
         assert_eq!(report.outcomes[1].result, ResultKind::Verified);
         let pending = registry.ledger.pending().unwrap();
         assert_eq!(pending.len(), 1);
-        assert_eq!(pending[0].generation.rid, first);
+        assert_eq!(pending[0].request.rid, first);
         assert!(matches!(
             pending[0].registration,
             Registration::Pending { .. }
@@ -876,13 +867,13 @@ mod tests {
         assert!(
             registry
                 .ledger
-                .begin_rejection(&pending[0].generation)
+                .begin_rejection(&pending[0].request)
                 .unwrap()
         );
         assert_eq!(
             registry
                 .ledger
-                .mark_remove(&second, &now_timestamp().unwrap())
+                .mark_remove(&second, Timestamp::now())
                 .unwrap(),
             Removed::Deregistering
         );
@@ -891,9 +882,7 @@ mod tests {
             unsafe_rid: second,
         };
 
-        let error = registry
-            .reconcile(&node, Duration::from_secs(2), &cancel)
-            .unwrap_err();
+        let error = registry.reconcile(&node, seconds(2), &cancel).unwrap_err();
 
         assert_eq!(error.code(), ErrorCode::UnsafeStorage);
         assert!(!error.retryable());
@@ -923,7 +912,7 @@ mod tests {
         assert_eq!(*node.unseeded.lock().unwrap(), [first, second]);
         let pending = registry.ledger.pending().unwrap();
         assert_eq!(pending.len(), 1);
-        assert_eq!(pending[0].generation.rid, second);
+        assert_eq!(pending[0].request.rid, second);
         fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 
@@ -984,7 +973,7 @@ mod tests {
         }
     }
 
-    impl Node for RecordingNode {
+    impl Identities for RecordingNode {
         fn identity(&self, rid: &Rid) -> Result<CanonicalIdentity, NodeError> {
             self.step("identity", rid)?;
             Ok(CanonicalIdentity {
@@ -992,7 +981,9 @@ mod tests {
                 visibility: self.visibility.clone(),
             })
         }
+    }
 
+    impl Node for RecordingNode {
         fn seed(
             &self,
             rid: &Rid,
@@ -1046,6 +1037,10 @@ mod tests {
         Rid::from_str(value).unwrap()
     }
 
+    fn seconds(seconds: u64) -> Timeout {
+        Timeout::from_secs(seconds).unwrap()
+    }
+
     fn nid() -> Nid {
         Nid::from_str(NID).unwrap()
     }
@@ -1056,7 +1051,7 @@ mod tests {
     fn reconcile(registry: &Registry, node: &RecordingNode) -> super::ReconcileReport {
         for _ in 0..100 {
             let report = registry
-                .reconcile(node, Duration::from_secs(5), &CancellationToken::new())
+                .reconcile(node, seconds(5), &CancellationToken::new())
                 .unwrap();
             if !report.busy {
                 return report;
@@ -1068,12 +1063,12 @@ mod tests {
 
     fn settle_all(registry: &Registry) {
         for row in registry.ledger.pending().unwrap() {
-            assert!(registry.ledger.settle(&row.generation).unwrap());
+            assert!(registry.ledger.settle(&row.request).unwrap());
         }
     }
 
     #[test]
-    fn verified_add_runs_the_contract_steps_and_settles_its_generation() {
+    fn verified_add_runs_the_contract_steps_and_settles_its_request() {
         let path = path("verified");
         let registry = Registry::open(&path).unwrap();
         registry
@@ -1183,9 +1178,7 @@ mod tests {
         registry.add(&rid(RID2), &nid(), &cancel).unwrap();
         let node = RecordingNode::new(&[NID]).failing("fetch", &rid(RID1), exit(22));
 
-        let report = registry
-            .restore(&node, Duration::from_secs(5), &cancel)
-            .unwrap();
+        let report = registry.restore(&node, seconds(5), &cancel).unwrap();
 
         assert_eq!(
             report.outcomes,
@@ -1248,7 +1241,7 @@ mod tests {
         assert_eq!(
             registry
                 .ledger
-                .mark_remove(&rid(RID2), &now_timestamp().unwrap())
+                .mark_remove(&rid(RID2), Timestamp::now())
                 .unwrap(),
             Removed::Deregistering
         );
@@ -1287,22 +1280,21 @@ mod tests {
     }
 
     #[test]
-    fn same_second_readd_during_rejection_is_a_distinct_generation() {
+    fn same_second_readd_during_rejection_is_a_distinct_request() {
         let path = path("readd-rejection");
         let registry = Registry::open(&path).unwrap();
-        let now = now_timestamp().unwrap();
+        let now = Timestamp::now();
         assert_eq!(
-            registry.ledger.add(&rid(RID2), &nid(), &now).unwrap(),
+            registry.ledger.add(&rid(RID2), &nid(), now).unwrap(),
             Added::Requested
         );
         let ledger = path.clone();
-        let readd_at = now.clone();
         let mut node = RecordingNode::new(&[OTHER]);
         node.hook = Some(Box::new(move |step, rid| {
             if step == "unseed" {
                 let readd = Registry::open(&ledger).unwrap();
                 assert_eq!(
-                    readd.ledger.add(rid, &nid(), &readd_at).unwrap(),
+                    readd.ledger.add(rid, &nid(), now).unwrap(),
                     Added::Requested
                 );
             }
@@ -1318,7 +1310,7 @@ mod tests {
         let (repositories, pending) = ledger_rows(&path);
         assert_eq!(repositories.len(), 1);
         assert_eq!(pending[0].1.as_deref(), Some(NID));
-        assert_ne!(pending[0].2, now);
+        assert_eq!(pending[0].2, now.next_second().unwrap().to_string());
 
         let converged = reconcile(&registry, &RecordingNode::new(&[NID]));
         assert_eq!(converged.outcomes[0].result, ResultKind::Verified);
@@ -1332,11 +1324,13 @@ mod tests {
         budget_left: Mutex<Vec<bool>>,
     }
 
-    impl Node for SlowNode {
+    impl Identities for SlowNode {
         fn identity(&self, _rid: &Rid) -> Result<CanonicalIdentity, NodeError> {
             panic!("failed seed must not inspect identity")
         }
+    }
 
+    impl Node for SlowNode {
         fn seed(
             &self,
             _rid: &Rid,
@@ -1390,9 +1384,7 @@ mod tests {
             budget_left: Mutex::new(Vec::new()),
         };
 
-        let report = registry
-            .reconcile(&node, Duration::from_millis(300), &cancel)
-            .unwrap();
+        let report = registry.reconcile(&node, seconds(1), &cancel).unwrap();
 
         assert_eq!(*node.budget_left.lock().unwrap(), [true, true]);
         assert_eq!(report.totals.pending, 2);
@@ -1423,11 +1415,13 @@ mod tests {
         }
     }
 
-    impl Node for BudgetNode {
+    impl Identities for BudgetNode {
         fn identity(&self, _rid: &Rid) -> Result<CanonicalIdentity, NodeError> {
             panic!("a failed fetch must not inspect identity")
         }
+    }
 
+    impl Node for BudgetNode {
         fn seed(
             &self,
             _rid: &Rid,
@@ -1477,15 +1471,13 @@ mod tests {
         let cancel = CancellationToken::new();
         registry.add(&rid(RID1), &nid(), &cancel).unwrap();
         registry.add(&rid(RID2), &nid(), &cancel).unwrap();
-        let removal = registry.ledger.pending().unwrap()[1].generation.clone();
+        let removal = registry.ledger.pending().unwrap()[1].request.clone();
         assert!(registry.ledger.begin_rejection(&removal).unwrap());
         let node = BudgetNode {
             budgets: Mutex::new(Vec::new()),
         };
 
-        let report = registry
-            .reconcile(&node, Duration::from_secs(180), &cancel)
-            .unwrap();
+        let report = registry.reconcile(&node, seconds(180), &cancel).unwrap();
 
         assert_eq!(report.outcomes[1].result, ResultKind::Removed);
         let budgets = node.budgets.lock().unwrap();
@@ -1504,9 +1496,7 @@ mod tests {
         let node = BudgetNode {
             budgets: Mutex::new(Vec::new()),
         };
-        registry
-            .reconcile(&node, Duration::from_secs(2), &cancel)
-            .unwrap();
+        registry.reconcile(&node, seconds(2), &cancel).unwrap();
         let budgets = node.budgets.lock().unwrap();
         assert!(budgets[0].1 <= Duration::from_secs(2), "{budgets:?}");
         fs::remove_dir_all(path.parent().unwrap()).unwrap();
@@ -1525,17 +1515,13 @@ mod tests {
         lock.try_lock().unwrap();
         let node = RecordingNode::new(&[NID]);
 
-        let busy = registry
-            .reconcile(&node, Duration::from_secs(5), &cancel)
-            .unwrap();
+        let busy = registry.reconcile(&node, seconds(5), &cancel).unwrap();
         assert!(busy.busy);
         assert!(busy.outcomes.is_empty());
         assert_eq!(busy.totals, Totals::default());
         assert_eq!(ledger_rows(&path), before);
 
-        let restore = registry
-            .restore(&node, Duration::from_secs(5), &cancel)
-            .unwrap();
+        let restore = registry.restore(&node, seconds(5), &cancel).unwrap();
         assert!(restore.busy);
         assert!(node.steps().is_empty());
         let pending = ledger_rows(&path).1;
@@ -1570,7 +1556,7 @@ mod tests {
         assert!(node.steps().is_empty());
         let profile = seed_radicle::Profile::open(path.parent().unwrap(), "rad").unwrap();
         let corrupt = registry
-            .status(&rid(RID1), &profile, None, None, &cancel)
+            .status(&crate::StatusQuery::of(rid(RID1)), &profile, None, &cancel)
             .unwrap_err();
         assert_eq!(corrupt.code(), ErrorCode::CorruptState);
         assert_eq!(ledger_rows(&path).0[0].1, "yesterday");
@@ -1589,7 +1575,7 @@ mod tests {
         for value in [RID1, RID2] {
             registry
                 .ledger
-                .mark_remove(&rid(value), &now_timestamp().unwrap())
+                .mark_remove(&rid(value), Timestamp::now())
                 .unwrap();
         }
         let mut node = RecordingNode::new(&[NID]);

@@ -23,9 +23,6 @@ pub struct Options {
 
 fn config(options: Options) -> Result<(SocketAddr, Config), String> {
     let public_host = Host::from_str(&options.public_host).map_err(|error| error.to_string())?;
-    if public_host.as_str() != public_host.as_str().to_ascii_lowercase() {
-        return Err("public host must be lowercase, because it is signed byte for byte".to_owned());
-    }
     let explorer_url = options
         .explorer_url
         .as_deref()
@@ -33,21 +30,17 @@ fn config(options: Options) -> Result<(SocketAddr, Config), String> {
         .transpose()
         .map_err(|error| error.to_string())?;
     Registry::open_existing(&options.ledger).map_err(|error| error.to_string())?;
-    if !options.rad_home.is_dir() {
-        return Err(format!(
-            "Radicle home is not a directory: {}",
-            options.rad_home.display()
-        ));
-    }
-    Ok((
-        options.listen,
-        Config {
-            ledger: options.ledger,
-            rad_home: options.rad_home,
-            public_host,
-            explorer_url,
-        },
-    ))
+    let config = Config {
+        ledger: options.ledger,
+        rad_home: options.rad_home,
+        public_host,
+        explorer_url,
+    };
+    api::open_profile(&config)
+        .map_err(|error| error.to_string())?
+        .require_home()
+        .map_err(|error| error.to_string())?;
+    Ok((options.listen, config))
 }
 
 fn failed(error: &str) -> i32 {

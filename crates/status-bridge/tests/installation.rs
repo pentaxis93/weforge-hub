@@ -1064,8 +1064,8 @@ fn documented_installation_boundary() {
         "32 status helpers did not remain running",
         Duration::from_secs(8),
     );
-    // Like the Python original, a timeout means the connection stayed open;
-    // any other failure to connect, send or read means systemd refused it.
+    // A read that times out means the connection stayed open; any other
+    // failure to connect, send or read means systemd refused it.
     let extra_closed = UnixStream::connect(BRIDGE_SOCKET)
         .and_then(|mut extra| {
             extra.set_read_timeout(Some(Duration::from_secs(1)))?;

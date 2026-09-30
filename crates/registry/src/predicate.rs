@@ -1,86 +1,30 @@
-use std::path::Path;
 use std::time::Instant;
 
-use seed_radicle::{CancellationToken, Error as NodeError, Profile, Rid};
-use serde_json::Value;
+use seed_radicle::{
+    CancellationToken, Error as NodeError, Profile, ReadError, Repository, Rid, Visibility,
+};
 
 use crate::{Error, Target};
 
-pub(crate) fn visibility_from_json(document: &[u8]) -> Result<bool, Error> {
-    let value: Value = serde_json::from_slice(document)
-        .map_err(|_| Error::ContentUnavailable("identity document is invalid".to_owned()))?;
-    let object = value.as_object().ok_or_else(|| {
-        Error::ContentUnavailable("identity document is not an object".to_owned())
-    })?;
-    let Some(visibility) = object.get("visibility") else {
-        return Ok(true);
-    };
-    match visibility {
-        Value::String(value) if value == "public" => Ok(true),
-        Value::String(value) if value == "private" => Ok(false),
-        Value::Object(value)
-            if value.len() == 1 && value.get("type").and_then(Value::as_str) == Some("public") =>
-        {
-            Ok(true)
+fn checked_repository(profile: &Profile, rid: &Rid) -> Result<Repository, Error> {
+    profile.repository(rid).map_err(|error| match &error {
+        NodeError::ExternalObjects(_) => Error::UnsupportedExternalObjects(error.to_string()),
+        NodeError::UnsafeStorage(message) => Error::UnsafeStorage(message.clone()),
+        _ => {
+            Error::ContentUnavailable(format!("native repository storage is unavailable: {error}"))
         }
-        Value::Object(value)
-            if value.len() == 1 && value.get("type").and_then(Value::as_str) == Some("private") =>
-        {
-            Ok(false)
-        }
-        Value::Object(value)
-            if value.len() == 2
-                && value.get("type").and_then(Value::as_str) == Some("private")
-                && value.get("allow").is_some_and(Value::is_array) =>
-        {
-            Ok(false)
-        }
-        _ => Err(Error::NotPublic(
-            "identity has an unrecognized non-public visibility".to_owned(),
+    })
+}
+
+/// The predicate's code for each way a read of the repository fails.
+fn read_error(error: &ReadError) -> Error {
+    match error {
+        ReadError::Missing(_) => Error::ContentUnavailable(error.to_string()),
+        ReadError::Git(_) => Error::GitCommandFailed(error.to_string()),
+        ReadError::Identity(_) => Error::IdentityInspectionFailed(format!(
+            "native identity inspection did not succeed: {error}"
         )),
     }
-}
-
-fn checked_repository(profile: &Profile, rid: &Rid) -> Result<seed_radicle::Repository, Error> {
-    profile
-        .checked_repository(rid)
-        .map_err(|error| match &error {
-            NodeError::ExternalObjects(_) => Error::UnsupportedExternalObjects(error.to_string()),
-            NodeError::UnsafeStorage(message) => Error::UnsafeStorage(message.clone()),
-            _ => Error::ContentUnavailable(format!(
-                "native repository storage is unavailable: {error}"
-            )),
-        })
-}
-
-fn commit_oid(repository: &git2::Repository, reference: &str) -> Result<git2::Oid, Error> {
-    let oid = repository.refname_to_id(reference).map_err(|_| {
-        Error::ContentUnavailable(format!("required commit ref is unavailable: {reference}"))
-    })?;
-    repository.find_commit(oid).map_err(|_| {
-        Error::ContentUnavailable(format!("required ref is not a commit: {reference}"))
-    })?;
-    Ok(oid)
-}
-
-fn embedded_identity(
-    repository: &git2::Repository,
-    commit: git2::Oid,
-) -> Result<git2::Blob<'_>, Error> {
-    let commit = repository
-        .find_commit(commit)
-        .map_err(|_| Error::ContentUnavailable("identity commit is unavailable".to_owned()))?;
-    let tree = commit
-        .tree()
-        .map_err(|_| Error::ContentUnavailable("identity tree is unavailable".to_owned()))?;
-    let entry = tree
-        .get_path(Path::new("embeds/radicle.json"))
-        .map_err(|_| {
-            Error::ContentUnavailable("required identity blob is unavailable".to_owned())
-        })?;
-    repository
-        .find_blob(entry.id())
-        .map_err(|_| Error::ContentUnavailable("required identity blob is unavailable".to_owned()))
 }
 
 pub(crate) fn verify(
@@ -94,61 +38,51 @@ pub(crate) fn verify(
         return Err(Error::Interrupted("operation interrupted".to_owned()));
     }
     let repository = checked_repository(profile, rid)?;
-    let branch_ref = format!(
-        "refs/namespaces/{}/{}",
-        target.creator_nid,
-        target.branch.as_str()
-    );
-    let root_ref = format!("refs/namespaces/{}/refs/rad/root", target.creator_nid);
-    let sigrefs_ref = format!("refs/namespaces/{}/refs/rad/sigrefs", target.creator_nid);
-    let branch_tip = commit_oid(&repository.backend, &branch_ref)?;
-    let root = commit_oid(&repository.backend, &root_ref)?;
-    let _sigrefs = commit_oid(&repository.backend, &sigrefs_ref)?;
-    let identity = commit_oid(&repository.backend, "refs/rad/id")?;
-    let root_blob = embedded_identity(&repository.backend, root)?;
-    let rid_oid = git2::Oid::from_bytes(AsRef::<[u8]>::as_ref(&**rid))
-        .map_err(|error| Error::OperationFailed(error.to_string()))?;
-    if root_blob.id() != rid_oid {
+    let commit = |reference: &str| {
+        repository
+            .commit(reference)
+            .map_err(|error| read_error(&error))
+    };
+    let creator = format!("refs/namespaces/{}", target.creator_nid);
+    let branch_tip = commit(&format!("{creator}/{}", target.branch.as_str()))?;
+    let root = commit(&format!("{creator}/refs/rad/root"))?;
+    commit(&format!("{creator}/refs/rad/sigrefs"))?;
+    let identity = commit("refs/rad/id")?;
+    let root_blob = repository
+        .identity_blob(root)
+        .map_err(|error| read_error(&error))?;
+    if root_blob != **rid {
         return Err(Error::IdentityMismatch(
             "identity root does not bind to the requested RID".to_owned(),
         ));
     }
-    let root_is_ancestor = repository
-        .backend
-        .graph_descendant_of(identity, root)
-        .map_err(|_| Error::GitCommandFailed("cannot check identity-root ancestry".to_owned()))?;
-    if identity != root && !root_is_ancestor {
+    if !repository
+        .contains(identity, root)
+        .map_err(|error| read_error(&error))?
+    {
         return Err(Error::IdentityMismatch(
             "identity root is not an ancestor of native identity".to_owned(),
         ));
     }
-    let identity_blob = embedded_identity(&repository.backend, identity)?;
-    if !visibility_from_json(identity_blob.content())? {
+    let recorded = repository
+        .identity(identity)
+        .map_err(|error| read_error(&error))?;
+    if recorded.visibility != Visibility::Public {
         return Err(Error::NotPublic("identity is private".to_owned()));
     }
-    profile.identity(rid).map_err(|error| {
-        Error::IdentityInspectionFailed(format!(
-            "native identity inspection did not succeed: {error}"
-        ))
-    })?;
-    let initial = git2::Oid::from_bytes(AsRef::<[u8]>::as_ref(&target.initial_commit))
-        .map_err(|error| Error::OperationFailed(error.to_string()))?;
-    let initial_commit = repository
-        .backend
-        .find_commit(initial)
-        .map_err(|_| Error::ContentUnavailable("initial commit is unavailable".to_owned()))?;
-    let contained = repository
-        .backend
-        .graph_descendant_of(branch_tip, initial)
-        .map_err(|_| Error::GitCommandFailed("cannot check target ancestry".to_owned()))?;
-    if branch_tip != initial && !contained {
+    if !repository.has_commit(target.initial_commit) {
+        return Err(Error::ContentUnavailable(
+            "initial commit is unavailable".to_owned(),
+        ));
+    }
+    if !repository
+        .contains(branch_tip, target.initial_commit)
+        .map_err(|error| read_error(&error))?
+    {
         return Err(Error::TargetNotInBranch(
             "initial commit is not in the recorded creator branch".to_owned(),
         ));
     }
-    initial_commit
-        .tree()
-        .map_err(|_| Error::ContentUnavailable("cannot read initial commit tree".to_owned()))?;
     let fsck = profile
         .fsck_commit(rid, &target.initial_commit, deadline, cancellation)
         .map_err(|error| match error {
@@ -182,7 +116,7 @@ mod tests {
 
     use seed_radicle::{CancellationToken, Profile};
 
-    use super::{verify, visibility_from_json};
+    use super::verify;
     use crate::fixture::{Graph, OTHER, creator_ref, document, git, git_input, hex_bytes};
     use crate::{ErrorCode, Target};
 
@@ -220,30 +154,6 @@ mod tests {
 
     fn loose_object(storage: &Path, oid: &str) -> std::path::PathBuf {
         storage.join("objects").join(&oid[..2]).join(&oid[2..])
-    }
-
-    #[test]
-    fn identity_visibility_accepts_all_known_public_and_private_shapes() {
-        for document in [
-            br"{}".as_slice(),
-            br#"{"visibility":"public"}"#,
-            br#"{"visibility":{"type":"public"}}"#,
-        ] {
-            assert!(visibility_from_json(document).unwrap());
-        }
-        for document in [
-            br#"{"visibility":"private"}"#.as_slice(),
-            br#"{"visibility":{"type":"private"}}"#,
-            br#"{"visibility":{"type":"private","allow":[]}}"#,
-        ] {
-            assert!(!visibility_from_json(document).unwrap());
-        }
-        assert_eq!(
-            visibility_from_json(br#"{"visibility":{"type":"mystery"}}"#)
-                .unwrap_err()
-                .code(),
-            ErrorCode::NotPublic
-        );
     }
 
     #[test]
@@ -289,6 +199,25 @@ mod tests {
         assert_eq!(
             verify_initial(&graph, &dangling),
             Err(ErrorCode::TargetNotInBranch)
+        );
+    }
+
+    #[test]
+    fn an_initial_commit_without_a_readable_tree_is_unavailable_wherever_it_is() {
+        let graph = Graph::new("treeless");
+        let absent_tree = "1".repeat(40);
+        let treeless = git_input(
+            &graph.storage,
+            &["hash-object", "-w", "-t", "commit", "--stdin"],
+            format!(
+                "tree {absent_tree}\nauthor A <a@example.com> 0 +0000\ncommitter A <a@example.com> 0 +0000\n\ntreeless\n"
+            )
+            .as_bytes(),
+        );
+
+        assert_eq!(
+            verify_initial(&graph, &treeless),
+            Err(ErrorCode::ContentUnavailable)
         );
     }
 
@@ -368,6 +297,28 @@ mod tests {
             verify_initial(&graph, &graph.initial),
             Err(ErrorCode::IdentityInspectionFailed)
         );
+
+        for visibility in ["{\"type\":\"mystery\"}", "\"private\"", "\"public\""] {
+            let graph = Graph::new("unknown-visibility");
+            let revision = graph.identity_revision(&document(visibility));
+            graph.update_ref("refs/rad/id", &revision);
+            assert_eq!(
+                verify_initial(&graph, &graph.initial),
+                Err(ErrorCode::IdentityInspectionFailed),
+                "{visibility}"
+            );
+        }
+
+        for malformed in ["not JSON", "[]"] {
+            let graph = Graph::new("malformed-identity");
+            let revision = graph.identity_revision(malformed);
+            graph.update_ref("refs/rad/id", &revision);
+            assert_eq!(
+                verify_initial(&graph, &graph.initial),
+                Err(ErrorCode::IdentityInspectionFailed),
+                "{malformed}"
+            );
+        }
     }
 
     #[test]

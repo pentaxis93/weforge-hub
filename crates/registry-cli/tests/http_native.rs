@@ -11,7 +11,7 @@ use std::sync::mpsc::{self, Receiver};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use registry::{Error, Registry, ResultKind, WorkOptions};
+use registry::{Error, Registry, ResultKind, Timeout, WorkOptions};
 use registry_cli::http::message::NAMESPACE;
 use seed_radicle::{CancellationToken, Profile};
 use serde_json::Value;
@@ -184,7 +184,7 @@ impl Worker {
                 Registry::open_for_reconcile(&ledger)?.expect("no other reconciler holds the lock");
             let profile = Profile::open(&seed, &rad).expect("seed profile");
             let options = WorkOptions {
-                timeout: Duration::from_secs(60),
+                timeout: Timeout::from_secs(60).expect("timeout"),
                 idle: Duration::from_millis(200),
                 retry_after: Duration::from_secs(2),
             };

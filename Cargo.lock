@@ -1584,7 +1584,6 @@ dependencies = [
 name = "registry"
 version = "0.1.0"
 dependencies = [
- "git2",
  "radicle",
  "seed-radicle",
  "serde",

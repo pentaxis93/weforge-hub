@@ -17,7 +17,8 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use registry::{
     Added, DeregistrationCause, Error, ErrorCode, ExplorerUrl, Host, NativePolicy, NativeScope,
-    PublicUrl, Registration, Registry, Removed, Status, Target, Verification, parse_rid,
+    PublicUrl, Registration, Registry, Removed, Status, StatusQuery, Target, Verification,
+    parse_rid,
 };
 use seed_radicle::{CancellationToken, Nid, Profile, Rid};
 use serde::{Deserialize, Serialize};
@@ -27,7 +28,6 @@ use crate::audit::{Request, Via};
 use crate::http::auth;
 use crate::http::challenge::{self, IssueError, Store};
 use crate::http::message::{Action, Authorization, signed_text};
-use crate::http::node::ReadOnlyNode;
 
 /// Every registry path starts with this prefix.
 pub const PREFIX: &str = "/registry/v1";
@@ -39,7 +39,8 @@ pub const MAX_QUERY_BYTES: usize = 16 * 1024;
 /// one is recorded as null, so a client cannot make audit lines large.
 pub const MAX_AUDIT_RID_BYTES: usize = 128;
 
-/// The registry never runs `rad`; an action against this path fails.
+/// The service never runs `rad`: status and remove only read the profile, and
+/// an action against this path would fail.
 const NO_RAD: &str = "/dev/null";
 
 /// Where the service finds its ledger and profile, the host it signs for, and
@@ -320,25 +321,26 @@ async fn issue_challenge(
     }
 }
 
+/// The members of a status request's query string.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct StatusQuery {
+struct TargetFields {
     creator_nid: Option<String>,
     branch: Option<String>,
     initial_commit: Option<String>,
 }
 
-fn status_target(rid: &Rid, query: Option<&str>) -> Result<Option<Target>, ApiError> {
+fn status_query(rid: Rid, query: Option<&str>) -> Result<StatusQuery, ApiError> {
     let query = query.unwrap_or("");
     if query.len() > MAX_QUERY_BYTES {
         return Err(ApiError::InvalidRequest(
             "status query exceeds 16 KiB".to_owned(),
         ));
     }
-    let fields: StatusQuery = serde_urlencoded::from_str(query)
+    let fields: TargetFields = serde_urlencoded::from_str(query)
         .map_err(|error| ApiError::InvalidRequest(format!("invalid status query: {error}")))?;
     match (fields.creator_nid, fields.branch, fields.initial_commit) {
-        (None, None, None) => Ok(None),
+        (None, None, None) => Ok(StatusQuery::of(rid)),
         (Some(creator_nid), Some(branch), Some(initial_commit)) => {
             let document = serde_json::json!({
                 "schema_version": 1,
@@ -350,7 +352,7 @@ fn status_target(rid: &Rid, query: Option<&str>) -> Result<Option<Target>, ApiEr
             let bytes = serde_json::to_vec(&document)
                 .map_err(|error| ApiError::Library(Error::OperationFailed(error.to_string())))?;
             Target::from_json(&bytes)
-                .map(Some)
+                .and_then(|target| StatusQuery::with_target(rid, target))
                 .map_err(ApiError::Library)
         }
         _ => Err(ApiError::Library(Error::InvalidTarget(
@@ -375,9 +377,8 @@ async fn status_response(
     rid: Result<Path<String>, PathRejection>,
     query: Option<String>,
 ) -> Result<Response, ApiError> {
-    let rid = path_rid(rid)?;
-    let target = status_target(&rid, query.as_deref())?;
-    let permit = match target {
+    let query = status_query(path_rid(rid)?, query.as_deref())?;
+    let permit = match query.target() {
         Some(_) => acquire(
             &shared.verifications,
             "too many status verifications are running",
@@ -389,13 +390,7 @@ async fn status_response(
         let registry = Registry::open_existing(&config.ledger)?;
         let profile = open_profile(&config)?;
         let public_url = PublicUrl::new(config.public_host.clone(), config.explorer_url.clone());
-        registry.status(
-            &rid,
-            &profile,
-            target.as_ref(),
-            Some(&public_url),
-            cancellation,
-        )
+        registry.status(&query, &profile, Some(&public_url), cancellation)
     })
     .await?;
     Ok(ok(StatusCode::OK, status_json(status)))
@@ -584,7 +579,7 @@ async fn apply(
             let removed = blocking(permit, move |cancellation| {
                 let registry = Registry::open_existing(&config.ledger)?;
                 let profile = open_profile(&config)?;
-                registry.remove(&rid, &nid, &ReadOnlyNode(&profile), cancellation)
+                registry.remove(&rid, &nid, &profile, cancellation)
             })
             .await?;
             Ok(ok(StatusCode::OK, RemovedJson::new(&rid, &nid, removed)))
@@ -648,9 +643,9 @@ fn registration_members(registration: Registration) -> (bool, Option<String>, Op
             added_at,
             ..
         } => (
-            Some(added_at),
+            Some(added_at.to_string()),
             Some(PendingJson {
-                requested_at,
+                requested_at: requested_at.to_string(),
                 unverified: true,
             }),
         ),
@@ -658,9 +653,9 @@ fn registration_members(registration: Registration) -> (bool, Option<String>, Op
             added_at,
             restore_requested_at,
         } => (
-            Some(added_at),
+            Some(added_at.to_string()),
             restore_requested_at.map(|requested_at| PendingJson {
-                requested_at,
+                requested_at: requested_at.to_string(),
                 unverified: false,
             }),
         ),
@@ -670,7 +665,7 @@ fn registration_members(registration: Registration) -> (bool, Option<String>, Op
         } => (
             None,
             Some(PendingJson {
-                requested_at,
+                requested_at: requested_at.to_string(),
                 unverified: cause == DeregistrationCause::Rejected,
             }),
         ),
@@ -718,6 +713,7 @@ mod tests {
     use axum::http::{HeaderMap, Method, Request, StatusCode};
     use registry::{
         Added, DeregistrationCause, ExplorerUrl, Host, Registration, Registry, Removed, Status,
+        Timestamp,
     };
     use seed_radicle::{CancellationToken, Nid, Rid};
     use serde_json::{Value, json};
@@ -1119,6 +1115,7 @@ mod tests {
         let nid = Nid::from_str("z6MkrLMdcAhB15W2gjP2KYUrqJjr3VmP3HvpZPw3WcZxUr4t").expect("NID");
         let added = "2020-01-02T03:04:05Z";
         let requested = "2020-01-03T00:00:00Z";
+        let at = |value: &str| value.parse::<Timestamp>().expect("timestamp");
         let cases = [
             (
                 Registration::Unregistered,
@@ -1127,30 +1124,30 @@ mod tests {
             (
                 Registration::Pending {
                     requested_by: nid,
-                    requested_at: requested.to_owned(),
-                    added_at: added.to_owned(),
+                    requested_at: at(requested),
+                    added_at: at(added),
                 },
                 json!({"registered": false, "added_at": added,
                     "pending": {"requested_at": requested, "unverified": true}}),
             ),
             (
                 Registration::Registered {
-                    added_at: added.to_owned(),
+                    added_at: at(added),
                     restore_requested_at: None,
                 },
                 json!({"registered": true, "added_at": added, "pending": null}),
             ),
             (
                 Registration::Registered {
-                    added_at: added.to_owned(),
-                    restore_requested_at: Some(requested.to_owned()),
+                    added_at: at(added),
+                    restore_requested_at: Some(at(requested)),
                 },
                 json!({"registered": true, "added_at": added,
                     "pending": {"requested_at": requested, "unverified": false}}),
             ),
             (
                 Registration::Deregistering {
-                    requested_at: requested.to_owned(),
+                    requested_at: at(requested),
                     cause: DeregistrationCause::Removed,
                 },
                 json!({"registered": false, "added_at": null,
@@ -1158,7 +1155,7 @@ mod tests {
             ),
             (
                 Registration::Deregistering {
-                    requested_at: requested.to_owned(),
+                    requested_at: at(requested),
                     cause: DeregistrationCause::Rejected,
                 },
                 json!({"registered": false, "added_at": null,

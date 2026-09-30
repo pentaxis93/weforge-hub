@@ -213,6 +213,37 @@ fn reads_real_radicle_1_10_3_profile_through_public_api() {
         Some(expected_tip.clone())
     );
 
+    let repository = profile.repository(rid).expect("open checked repository");
+    let recorded = repository
+        .commit("refs/rad/id")
+        .expect("canonical identity commit");
+    let root = repository
+        .commit(&format!("refs/namespaces/{nid}/refs/rad/root"))
+        .expect("identity root commit");
+    assert_eq!(
+        repository
+            .identity_blob(root)
+            .expect("root identity document"),
+        **rid
+    );
+    assert!(
+        repository
+            .contains(recorded, root)
+            .expect("identity ancestry")
+    );
+    assert_eq!(
+        repository
+            .identity(recorded)
+            .expect("identity at its commit"),
+        identity
+    );
+    let tip = repository
+        .commit(&format!("refs/namespaces/{nid}/refs/heads/master"))
+        .expect("delegate branch tip");
+    assert_eq!(tip.to_string(), *expected_tip);
+    assert!(repository.has_commit(tip));
+    assert!(!repository.contains(root, tip).expect("unrelated history"));
+
     profile
         .seed(
             rid,

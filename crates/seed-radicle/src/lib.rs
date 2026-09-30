@@ -1,5 +1,6 @@
 mod contents;
 mod process;
+mod repository;
 mod storage;
 
 use std::collections::BTreeMap;
@@ -17,15 +18,30 @@ pub use radicle::identity::RepoId as Rid;
 pub use radicle::identity::Visibility;
 pub use radicle::node::NodeId as Nid;
 pub use radicle::node::policy::{Scope, SeedPolicy, SeedingPolicy};
-pub use radicle::storage::git::Repository;
+pub use repository::{ReadError, Repository};
 
-/// The identity document selected by the profile's local `refs/rad/id`.
+/// What a repository's identity document records: its delegates and its
+/// visibility.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CanonicalIdentity {
     /// Nodes entrusted to update the repository identity.
     pub delegates: Vec<Nid>,
     /// Repository visibility declared by the canonical identity.
     pub visibility: Visibility,
+}
+
+impl CanonicalIdentity {
+    /// The delegates and visibility `document` records.
+    fn of(document: &radicle::identity::Doc) -> Self {
+        Self {
+            delegates: document
+                .delegates()
+                .iter()
+                .map(|delegate| *delegate.as_key())
+                .collect(),
+            visibility: document.visibility().clone(),
+        }
+    }
 }
 
 /// Result of checking every object reachable from one commit.
@@ -70,6 +86,9 @@ pub enum Error {
     /// relies on may live outside it.
     #[error("unsupported external object storage: {0}")]
     ExternalObjects(String),
+    /// The profile's home does not exist or is not a directory.
+    #[error("Radicle home is not a directory: {}", .0.display())]
+    NoHome(PathBuf),
 }
 
 /// A clonable flag used to stop a running Radicle action.
@@ -151,6 +170,22 @@ impl Profile {
         &self.home
     }
 
+    /// Require the home to be a directory. [`Profile::open`] accepts a home
+    /// that does not exist yet; a caller that must not mistake a mistyped path
+    /// for an empty profile asks for this first.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::NoHome`] when the home is missing or is not a
+    /// directory.
+    pub fn require_home(&self) -> Result<(), Error> {
+        if self.home.is_dir() {
+            Ok(())
+        } else {
+            Err(Error::NoHome(self.home.clone()))
+        }
+    }
+
     /// Establish an allow/all seed policy without fetching repository data.
     ///
     /// # Errors
@@ -179,7 +214,7 @@ impl Profile {
     pub fn identity(&self, rid: &Rid) -> Result<CanonicalIdentity, Error> {
         use radicle::storage::ReadRepository as _;
 
-        let repository = self.checked_repository(rid)?;
+        let repository = storage::checked_repository(&self.home, rid)?;
         let head = repository
             .backend
             .refname_to_id("refs/rad/id")
@@ -193,14 +228,7 @@ impl Profile {
                 context: "canonical identity document",
                 detail: error.to_string(),
             })?;
-        Ok(CanonicalIdentity {
-            delegates: document
-                .delegates()
-                .iter()
-                .map(|delegate| *delegate.as_key())
-                .collect(),
-            visibility: document.visibility().clone(),
-        })
+        Ok(CanonicalIdentity::of(&document))
     }
 
     /// Read the repository's explicit native seed policy.
@@ -276,7 +304,7 @@ impl Profile {
     ) -> Result<BTreeMap<BranchName, Oid>, Error> {
         use radicle::storage::ReadRepository as _;
 
-        let repository = self.checked_repository(rid)?;
+        let repository = storage::checked_repository(&self.home, rid)?;
         let references = repository.references_of(nid).map_err(|error| Error::Read {
             context: "delegate references",
             detail: error.to_string(),
@@ -355,11 +383,8 @@ impl Profile {
     /// directory and [`Error::ExternalObjects`] for shallow, promisor or
     /// alternate object storage. Incomplete storage and other repository-open
     /// failures return [`Error::Read`].
-    pub fn checked_repository(
-        &self,
-        rid: &Rid,
-    ) -> Result<radicle::storage::git::Repository, Error> {
-        storage::checked_repository(&self.home, rid)
+    pub fn repository(&self, rid: &Rid) -> Result<Repository, Error> {
+        storage::checked_repository(&self.home, rid).map(Repository::new)
     }
 
     /// Check all objects reachable from `commit` in safely validated RID storage.
@@ -375,7 +400,7 @@ impl Profile {
         deadline: Instant,
         cancellation: &CancellationToken,
     ) -> Result<FsckResult, Error> {
-        let repository = self.checked_repository(rid)?;
+        let repository = storage::checked_repository(&self.home, rid)?;
         let result = process::run_fsck(
             Path::new("git"),
             &self.home,
@@ -410,7 +435,7 @@ impl Profile {
         deadline: Instant,
         cancellation: &CancellationToken,
     ) -> Result<Contents, Error> {
-        let repository = self.checked_repository(rid)?;
+        let repository = storage::checked_repository(&self.home, rid)?;
         contents::read(&self.home, &repository, deadline, cancellation)
     }
 
@@ -459,6 +484,32 @@ mod tests {
         write_executable(&rad, &format!("#!/bin/sh\n{script}\n"));
         let profile = Profile::open(&home, &rad).unwrap();
         (home, profile)
+    }
+
+    #[test]
+    fn require_home_accepts_a_directory_and_refuses_a_missing_path_or_a_file() {
+        let root = temp_dir("require-home");
+        let file = root.join("file");
+        fs::write(&file, b"").unwrap();
+        let missing = root.join("missing");
+
+        assert!(Profile::open(&root, "rad").unwrap().require_home().is_ok());
+        for home in [&missing, &file] {
+            let error = Profile::open(home, "rad")
+                .unwrap()
+                .require_home()
+                .unwrap_err();
+            assert!(
+                matches!(&error, Error::NoHome(path) if path == home),
+                "{error:?}"
+            );
+            assert_eq!(
+                error.to_string(),
+                format!("Radicle home is not a directory: {}", home.display())
+            );
+        }
+        assert!(!missing.exists());
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

@@ -12,8 +12,8 @@ use seed_radicle::{
 };
 use serde::Serialize;
 
-use crate::ledger::{Ledger, now_timestamp, removable};
-use crate::{Error, Registration};
+use crate::ledger::{Ledger, removable};
+use crate::{Error, Registration, StatusQuery, Timeout, Timestamp};
 
 /// What an add found and did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -99,9 +99,18 @@ pub struct Status {
     pub url: Option<String>,
 }
 
+/// What remove needs of the node: a repository's identity, to check that the
+/// signer is a delegate. Nothing here can change the node.
 #[allow(clippy::missing_errors_doc)]
-pub trait Node {
+pub trait Identities {
     fn identity(&self, rid: &Rid) -> Result<CanonicalIdentity, NodeError>;
+}
+
+/// What reconcile, restore and work need of the node: its identities, and
+/// the policy, fetch and storage actions that carry out the registry's
+/// decisions.
+#[allow(clippy::missing_errors_doc)]
+pub trait Node: Identities {
     fn seed(
         &self,
         rid: &Rid,
@@ -124,11 +133,13 @@ pub trait Node {
     fn delete_storage(&self, rid: &Rid) -> Result<bool, NodeError>;
 }
 
-impl Node for Profile {
+impl Identities for Profile {
     fn identity(&self, rid: &Rid) -> Result<CanonicalIdentity, NodeError> {
         Profile::identity(self, rid)
     }
+}
 
+impl Node for Profile {
     fn seed(
         &self,
         rid: &Rid,
@@ -338,7 +349,7 @@ impl Registry {
         if cancellation.is_cancelled() {
             return Err(interrupted());
         }
-        self.ledger.add(rid, signer, &now_timestamp()?)
+        self.ledger.add(rid, signer, Timestamp::now())
     }
 
     /// Authorize and durably mark removal using the node's local identity.
@@ -351,11 +362,11 @@ impl Registry {
     ///
     /// Returns pending-work, delegate, inspection, interruption, or ledger
     /// errors without mutating native state.
-    pub fn remove<N: Node>(
+    pub fn remove<I: Identities>(
         &self,
         rid: &Rid,
         signer: &Nid,
-        node: &N,
+        node: &I,
         cancellation: &CancellationToken,
     ) -> Result<Removed, Error> {
         if cancellation.is_cancelled() {
@@ -381,7 +392,7 @@ impl Registry {
         if cancellation.is_cancelled() {
             return Err(interrupted());
         }
-        self.ledger.mark_remove(rid, &now_timestamp()?)
+        self.ledger.mark_remove(rid, Timestamp::now())
     }
 
     /// Import every explicit native allow policy under the reconcile lock.
@@ -406,7 +417,7 @@ impl Registry {
             Error::PolicyReadFailed(format!("cannot read native policies: {error}"))
         })?;
         let (mut imported, mut skipped, mut pending) =
-            self.ledger.import(&policies, &now_timestamp()?)?;
+            self.ledger.import(&policies, Timestamp::now())?;
         imported.sort_by_key(ToString::to_string);
         skipped.sort_by_key(ToString::to_string);
         pending.sort_by_key(ToString::to_string);
@@ -425,13 +436,13 @@ impl Registry {
     pub fn restore<N: Node>(
         &self,
         node: &N,
-        timeout: Duration,
+        timeout: Timeout,
         cancellation: &CancellationToken,
     ) -> Result<crate::ReconcileReport, Error> {
         if cancellation.is_cancelled() {
             return Err(interrupted());
         }
-        self.ledger.mark_restore(&now_timestamp()?)?;
+        self.ledger.mark_restore(Timestamp::now())?;
         self.reconcile(node, timeout, cancellation)
     }
 
@@ -439,30 +450,22 @@ impl Registry {
     ///
     /// # Errors
     ///
-    /// Returns input, ledger, policy-read, predicate, or interruption errors.
+    /// Returns ledger, policy-read, predicate, or interruption errors.
     pub fn status(
         &self,
-        rid: &Rid,
+        query: &StatusQuery,
         profile: &Profile,
-        target: Option<&crate::Target>,
         public_url: Option<&crate::PublicUrl>,
         cancellation: &CancellationToken,
     ) -> Result<Status, Error> {
         if cancellation.is_cancelled() {
             return Err(interrupted());
         }
-        if target.is_some_and(|target| target.rid != *rid) {
-            return Err(Error::InvalidTarget(
-                "target RID does not match status RID".to_owned(),
-            ));
-        }
+        let rid = query.rid();
         let registration = self.ledger.registration(rid)?;
-        if !profile.home().is_dir() {
-            return Err(Error::RadicleCommandFailed(format!(
-                "Radicle home is not a directory: {}",
-                profile.home().display()
-            )));
-        }
+        profile
+            .require_home()
+            .map_err(|error| Error::RadicleCommandFailed(error.to_string()))?;
         let seeding = profile
             .policy(rid)
             .map_err(|error| Error::PolicyReadFailed(error.to_string()))?
@@ -493,7 +496,8 @@ impl Registry {
             }
             Err(_) => Vec::new(),
         };
-        let target = target
+        let target = query
+            .target()
             .map(|target| {
                 target_status(crate::predicate::verify(
                     profile,
@@ -522,7 +526,6 @@ mod tests {
     use std::path::Path;
     use std::str::FromStr as _;
     use std::sync::Mutex;
-    use std::time::Instant;
 
     use seed_radicle::{
         BranchName, CancellationToken, CanonicalIdentity, Error as NodeError, Nid, Oid, Profile,
@@ -532,23 +535,25 @@ mod tests {
     use crate::fixture::{CREATOR, Graph, OTHER, ledger_rows, ledger_sql, temp_dir};
     use crate::{
         DeregistrationCause, Error, ErrorCode, ExplorerUrl, Host, PublicUrl, Registration,
+        StatusQuery, Timestamp,
     };
 
     use super::{
-        Added, DelegateStatus, NativePolicy, NativeScope, Node, Registry, Removed, SeedingStatus,
-        TargetStatus, Verification, target_status,
+        Added, DelegateStatus, Identities, NativePolicy, NativeScope, Registry, Removed,
+        SeedingStatus, TargetStatus, Verification, target_status,
     };
 
     const RID: &str = "rad:z6k5SHCkrAeE5ZMJiURaLvBkEN3c";
 
-    /// A node that answers only identity reads, from a fixed delegate list or
-    /// with a read failure, and counts them. Any other call fails the test.
-    struct IdentityNode {
+    /// Answers identity reads from a fixed delegate list or with a read
+    /// failure, and counts them. It implements only [`Identities`], so
+    /// remove cannot ask the node for anything else.
+    struct IdentityReader {
         delegates: Option<Vec<Nid>>,
         reads: Mutex<usize>,
     }
 
-    impl IdentityNode {
+    impl IdentityReader {
         fn new(delegates: Option<Vec<Nid>>) -> Self {
             Self {
                 delegates,
@@ -561,7 +566,7 @@ mod tests {
         }
     }
 
-    impl Node for IdentityNode {
+    impl Identities for IdentityReader {
         fn identity(&self, _rid: &Rid) -> Result<CanonicalIdentity, NodeError> {
             *self.reads.lock().unwrap() += 1;
             self.delegates
@@ -575,41 +580,6 @@ mod tests {
                     detail: "missing".to_owned(),
                 })
         }
-
-        fn seed(
-            &self,
-            _rid: &Rid,
-            _deadline: Instant,
-            _cancel: &CancellationToken,
-        ) -> Result<(), NodeError> {
-            panic!("remove must not seed")
-        }
-
-        fn policy(&self, _rid: &Rid) -> Result<Option<seed_radicle::SeedPolicy>, NodeError> {
-            panic!("remove must not read policy")
-        }
-
-        fn fetch(
-            &self,
-            _rid: &Rid,
-            _deadline: Instant,
-            _cancel: &CancellationToken,
-        ) -> Result<(), NodeError> {
-            panic!("remove must not fetch")
-        }
-
-        fn unseed(
-            &self,
-            _rid: &Rid,
-            _deadline: Instant,
-            _cancel: &CancellationToken,
-        ) -> Result<(), NodeError> {
-            panic!("remove must not unseed")
-        }
-
-        fn delete_storage(&self, _rid: &Rid) -> Result<bool, NodeError> {
-            panic!("remove must not delete storage")
-        }
     }
 
     /// A ledger in which `rid`'s registration is complete.
@@ -617,8 +587,8 @@ mod tests {
         let registry = Registry::open(directory.join("ledger.sqlite3")).unwrap();
         let nid = Nid::from_str(CREATOR).unwrap();
         registry.add(rid, &nid, &CancellationToken::new()).unwrap();
-        let generation = registry.ledger.pending().unwrap().remove(0).generation;
-        assert!(registry.ledger.settle(&generation).unwrap());
+        let request = registry.ledger.pending().unwrap().remove(0).request;
+        assert!(registry.ledger.settle(&request).unwrap());
         registry
     }
 
@@ -679,8 +649,8 @@ mod tests {
         let repeated = registry.add(&rid, &creator, &cancel).unwrap();
         assert_eq!(repeated, Added::AlreadyPending);
 
-        let generation = registry.ledger.pending().unwrap().remove(0).generation;
-        assert!(registry.ledger.settle(&generation).unwrap());
+        let request = registry.ledger.pending().unwrap().remove(0).request;
+        assert!(registry.ledger.settle(&request).unwrap());
         let other = registry
             .add(&rid, &Nid::from_str(OTHER).unwrap(), &cancel)
             .unwrap();
@@ -704,8 +674,8 @@ mod tests {
             Registration::Pending { requested_by, .. } if requested_by == nid
         ));
 
-        let generation = registry.ledger.pending().unwrap().remove(0).generation;
-        assert!(registry.ledger.settle(&generation).unwrap());
+        let request = registry.ledger.pending().unwrap().remove(0).request;
+        assert!(registry.ledger.settle(&request).unwrap());
         let complete = status_of(&registry, &graph, None).unwrap();
         assert!(matches!(
             complete.registration,
@@ -715,10 +685,7 @@ mod tests {
             }
         ));
 
-        registry
-            .ledger
-            .mark_restore(&crate::ledger::now_timestamp().unwrap())
-            .unwrap();
+        registry.ledger.mark_restore(Timestamp::now()).unwrap();
         let restoring = status_of(&registry, &graph, None).unwrap();
         assert!(matches!(
             restoring.registration,
@@ -734,7 +701,7 @@ mod tests {
         let graph = Graph::new("status-deregistering");
         let ledger = graph.root.join("ledger.sqlite3");
         let registry = Registry::open(&ledger).unwrap();
-        let requested_at = "2026-09-24T12:00:00Z";
+        let requested_at: Timestamp = "2026-09-24T12:00:00Z".parse().unwrap();
         let rid = graph.rid;
 
         ledger_sql(
@@ -744,7 +711,7 @@ mod tests {
         assert_eq!(
             status_of(&registry, &graph, None).unwrap().registration,
             Registration::Deregistering {
-                requested_at: requested_at.to_owned(),
+                requested_at,
                 cause: DeregistrationCause::Removed,
             }
         );
@@ -756,7 +723,7 @@ mod tests {
         assert_eq!(
             status_of(&registry, &graph, None).unwrap().registration,
             Registration::Deregistering {
-                requested_at: requested_at.to_owned(),
+                requested_at,
                 cause: DeregistrationCause::Rejected,
             }
         );
@@ -767,7 +734,7 @@ mod tests {
         let directory = temp_dir("remove-unregistered");
         let ledger = directory.join("ledger.sqlite3");
         let registry = Registry::open(&ledger).unwrap();
-        let node = IdentityNode::new(None);
+        let node = IdentityReader::new(None);
         let rid = Rid::from_str(RID).unwrap();
 
         let removed = registry
@@ -799,7 +766,7 @@ mod tests {
                 ),
             );
             let before = ledger_rows(&ledger);
-            let node = IdentityNode::new(None);
+            let node = IdentityReader::new(None);
 
             let removed = registry
                 .remove(
@@ -825,7 +792,7 @@ mod tests {
         let rid = Rid::from_str(RID).unwrap();
         let nid = Nid::from_str(CREATOR).unwrap();
         let cancel = CancellationToken::new();
-        let node = IdentityNode::new(Some(vec![nid]));
+        let node = IdentityReader::new(Some(vec![nid]));
         registry.add(&rid, &nid, &cancel).unwrap();
         let before = ledger_rows(&ledger);
 
@@ -851,7 +818,7 @@ mod tests {
         let rid = Rid::from_str(RID).unwrap();
         let nid = Nid::from_str(CREATOR).unwrap();
         let registry = settled(&directory, &rid);
-        let node = IdentityNode::new(Some(vec![Nid::from_str(OTHER).unwrap(), nid]));
+        let node = IdentityReader::new(Some(vec![Nid::from_str(OTHER).unwrap(), nid]));
 
         let removed = registry
             .remove(&rid, &nid, &node, &CancellationToken::new())
@@ -875,7 +842,7 @@ mod tests {
         let registry = settled(&directory, &rid);
         let before = ledger_rows(&ledger);
 
-        let outsider = IdentityNode::new(Some(vec![Nid::from_str(OTHER).unwrap()]));
+        let outsider = IdentityReader::new(Some(vec![Nid::from_str(OTHER).unwrap()]));
         let refused = registry
             .remove(&rid, &nid, &outsider, &CancellationToken::new())
             .unwrap_err();
@@ -883,7 +850,7 @@ mod tests {
         assert!(!refused.retryable());
         assert_eq!(ledger_rows(&ledger), before);
 
-        let unavailable = IdentityNode::new(None);
+        let unavailable = IdentityReader::new(None);
         let refused = registry
             .remove(&rid, &nid, &unavailable, &CancellationToken::new())
             .unwrap_err();
@@ -896,12 +863,15 @@ mod tests {
     fn status_of(
         registry: &Registry,
         graph: &Graph,
-        target: Option<&crate::Target>,
+        target: Option<crate::Target>,
     ) -> Result<super::Status, Error> {
+        let query = match target {
+            Some(target) => StatusQuery::with_target(graph.rid, target)?,
+            None => StatusQuery::of(graph.rid),
+        };
         registry.status(
-            &graph.rid,
+            &query,
             &graph.profile(),
-            target,
             Some(&PublicUrl::new(
                 Host::from_str("seed.example.com").unwrap(),
                 None,
@@ -933,8 +903,8 @@ mod tests {
             status.registration,
             Registration::Pending {
                 requested_by: nid,
-                requested_at: pending[0].2.clone(),
-                added_at: repositories[0].1.clone(),
+                requested_at: pending[0].2.parse().unwrap(),
+                added_at: repositories[0].1.parse().unwrap(),
             }
         );
         assert_eq!(
@@ -981,9 +951,8 @@ mod tests {
 
         let status = registry
             .status(
-                &graph.rid,
+                &StatusQuery::of(graph.rid),
                 &graph.profile(),
-                None,
                 Some(&public_url),
                 &CancellationToken::new(),
             )
@@ -1020,7 +989,7 @@ mod tests {
         graph.seed_policy();
         let registry = Registry::open(graph.root.join("ledger.sqlite3")).unwrap();
 
-        let verified = status_of(&registry, &graph, Some(&graph.target(&graph.initial))).unwrap();
+        let verified = status_of(&registry, &graph, Some(graph.target(&graph.initial))).unwrap();
         assert_eq!(
             verified.target,
             Some(TargetStatus {
@@ -1029,7 +998,7 @@ mod tests {
             })
         );
 
-        let missing = status_of(&registry, &graph, Some(&graph.target(&"f".repeat(40)))).unwrap();
+        let missing = status_of(&registry, &graph, Some(graph.target(&"f".repeat(40)))).unwrap();
         assert_eq!(
             missing.target,
             Some(TargetStatus {
@@ -1041,7 +1010,7 @@ mod tests {
         let mut other = graph.target(&graph.initial);
         other.rid = Rid::from_str(RID).unwrap();
         assert_eq!(
-            status_of(&registry, &graph, Some(&other))
+            status_of(&registry, &graph, Some(other))
                 .unwrap_err()
                 .code(),
             ErrorCode::InvalidTarget
@@ -1056,9 +1025,8 @@ mod tests {
 
         let status = registry
             .status(
-                &graph.rid,
+                &StatusQuery::of(graph.rid),
                 &Profile::open(&graph.home, "rad").unwrap(),
-                None,
                 None,
                 &CancellationToken::new(),
             )

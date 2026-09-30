@@ -2,17 +2,16 @@ use std::path::{Path, PathBuf};
 
 use seed_radicle::{Nid, Rid, Scope, SeedPolicy, SeedingPolicy};
 use sqlite::{Connection, OpenFlags, State};
-use time::OffsetDateTime;
 
-use crate::model::{parse_timestamp, timestamp_format};
-use crate::{Added, Error, Generation, Registration, Removed, parse_nid, parse_rid};
+use crate::{Added, Error, Registration, Removed, Request, Timestamp, parse_nid, parse_rid};
 
 const SCHEMA_VERSION: i64 = 1;
 
+/// One request the seed has not finished.
 #[derive(Clone, Debug)]
-pub(crate) struct PendingRow {
-    /// The pending work itself, which a settlement must match.
-    pub(crate) generation: Generation,
+pub(crate) struct PendingWork {
+    /// The request, which a settlement must match.
+    pub(crate) request: Request,
     /// The state the repository is in while this work is due.
     pub(crate) registration: Registration,
 }
@@ -59,22 +58,6 @@ fn ledger_error(action: &str, error: impl std::fmt::Display) -> Error {
     } else {
         Error::LedgerFailed(message)
     }
-}
-
-fn advance_timestamp(value: &str) -> Result<String, Error> {
-    let unix = parse_timestamp(value)?
-        .checked_add(1)
-        .ok_or_else(|| Error::CorruptState("ledger timestamp cannot be advanced".to_owned()))?;
-    OffsetDateTime::from_unix_timestamp(unix)
-        .map_err(|error| Error::CorruptState(error.to_string()))?
-        .format(&timestamp_format()?)
-        .map_err(|error| Error::OperationFailed(error.to_string()))
-}
-
-pub(crate) fn now_timestamp() -> Result<String, Error> {
-    OffsetDateTime::now_utc()
-        .format(&timestamp_format()?)
-        .map_err(|error| Error::OperationFailed(error.to_string()))
 }
 
 fn execute(connection: &Connection, sql: &str, action: &str) -> Result<(), Error> {
@@ -189,18 +172,17 @@ fn validate_schema(connection: &Connection) -> Result<(), Error> {
     Ok(())
 }
 
-fn parse_repository(rid: &str, added_at: String) -> Result<(Rid, String), Error> {
+fn parse_repository(rid: &str, added_at: &str) -> Result<(Rid, Timestamp), Error> {
     let rid = parse_rid(rid)
         .map_err(|_| Error::CorruptState("ledger contains an invalid repository ID".to_owned()))?;
-    parse_timestamp(&added_at)?;
-    Ok((rid, added_at))
+    Ok((rid, added_at.parse()?))
 }
 
 fn parse_pending(
     rid: &str,
     requested_by: Option<String>,
-    requested_at: String,
-) -> Result<Generation, Error> {
+    requested_at: &str,
+) -> Result<Request, Error> {
     let rid = parse_rid(rid)
         .map_err(|_| Error::CorruptState("ledger contains an invalid pending RID".to_owned()))?;
     let requested_by = requested_by
@@ -210,11 +192,10 @@ fn parse_pending(
             })
         })
         .transpose()?;
-    parse_timestamp(&requested_at)?;
-    Ok(Generation {
+    Ok(Request {
         rid,
         requested_by,
-        requested_at,
+        requested_at: requested_at.parse()?,
     })
 }
 
@@ -328,9 +309,7 @@ impl Ledger {
         }
     }
 
-    pub(crate) fn add(&self, rid: &Rid, signer: &Nid, now: &str) -> Result<Added, Error> {
-        parse_timestamp(now)
-            .map_err(|_| Error::OperationFailed("invalid current time".to_owned()))?;
+    pub(crate) fn add(&self, rid: &Rid, signer: &Nid, now: Timestamp) -> Result<Added, Error> {
         self.immediate("add repository to", |tx| {
             let previous = tx.pending(rid)?;
             let added_at = tx.repository(rid)?.map(|(_, added_at)| added_at);
@@ -347,17 +326,18 @@ impl Ledger {
             let requested_at = if previous.as_ref().is_some_and(|pending| {
                 pending.requested_by.as_ref() == Some(signer) && pending.requested_at == now
             }) {
-                advance_timestamp(now)?
+                now.next_second()?
             } else {
-                now.to_owned()
+                now
             };
+            let (added_at, requested_at) = (now.to_string(), requested_at.to_string());
             let mut insert = tx
                 .connection
                 .prepare("INSERT INTO repositories (rid, added_at) VALUES (?, ?)")
                 .map_err(|error| ledger_error("add repository to", error))?;
             insert
                 .bind((1, rid.to_string().as_str()))
-                .and_then(|()| insert.bind((2, now)))
+                .and_then(|()| insert.bind((2, added_at.as_str())))
                 .and_then(|()| insert.next().map(|_| ()))
                 .map_err(|error| ledger_error("add repository to", error))?;
             let mut pending = tx
@@ -380,18 +360,18 @@ impl Ledger {
         })
     }
 
-    pub(crate) fn pending(&self) -> Result<Vec<PendingRow>, Error> {
+    pub(crate) fn pending(&self) -> Result<Vec<PendingWork>, Error> {
         self.pending_ordered("p.rid")
     }
 
     /// Pending rows oldest first. `requested_at` has one-second precision,
     /// so rows recorded in the same second follow SQLite's `rowid`, the order
     /// in which they were recorded.
-    pub(crate) fn pending_by_arrival(&self) -> Result<Vec<PendingRow>, Error> {
+    pub(crate) fn pending_by_arrival(&self) -> Result<Vec<PendingWork>, Error> {
         self.pending_ordered("p.requested_at, p.rowid")
     }
 
-    fn pending_ordered(&self, order: &'static str) -> Result<Vec<PendingRow>, Error> {
+    fn pending_ordered(&self, order: &'static str) -> Result<Vec<PendingWork>, Error> {
         let connection = self.connection(true)?;
         let mut statement = connection
             .prepare(format!(
@@ -408,15 +388,13 @@ impl Ledger {
             let rid: String = statement
                 .read(0)
                 .map_err(|error| ledger_error("read", error))?;
-            let generation = parse_pending(
-                &rid,
-                statement
-                    .read(1)
-                    .map_err(|error| ledger_error("read", error))?,
-                statement
-                    .read(2)
-                    .map_err(|error| ledger_error("read", error))?,
-            )?;
+            let requested_by = statement
+                .read(1)
+                .map_err(|error| ledger_error("read", error))?;
+            let requested_at: String = statement
+                .read(2)
+                .map_err(|error| ledger_error("read", error))?;
+            let request = parse_pending(&rid, requested_by, &requested_at)?;
             let repository_rid: Option<String> = statement
                 .read(3)
                 .map_err(|error| ledger_error("read", error))?;
@@ -424,7 +402,7 @@ impl Ledger {
                 .read(4)
                 .map_err(|error| ledger_error("read", error))?;
             let added_at = match (repository_rid, added_at) {
-                (Some(rid), Some(added_at)) => Some(parse_repository(&rid, added_at)?.1),
+                (Some(rid), Some(added_at)) => Some(parse_repository(&rid, &added_at)?.1),
                 (None, None) => None,
                 _ => {
                     return Err(Error::CorruptState(
@@ -432,9 +410,9 @@ impl Ledger {
                     ));
                 }
             };
-            let registration = Registration::from_rows(added_at, Some(generation.clone()));
-            rows.push(PendingRow {
-                generation,
+            let registration = Registration::from_rows(added_at, Some(request.clone()));
+            rows.push(PendingWork {
+                request,
                 registration,
             });
         }
@@ -460,12 +438,10 @@ impl Ledger {
             let rid: String = statement
                 .read(0)
                 .map_err(|error| ledger_error("read", error))?;
-            let (rid, added_at) = parse_repository(
-                &rid,
-                statement
-                    .read(1)
-                    .map_err(|error| ledger_error("read", error))?,
-            )?;
+            let added_at: String = statement
+                .read(1)
+                .map_err(|error| ledger_error("read", error))?;
+            let (rid, added_at) = parse_repository(&rid, &added_at)?;
             let pending_rid: Option<String> = statement
                 .read(2)
                 .map_err(|error| ledger_error("read", error))?;
@@ -477,7 +453,7 @@ impl Ledger {
                 .map_err(|error| ledger_error("read", error))?;
             let pending = match (pending_rid, requested_at) {
                 (Some(pending_rid), Some(requested_at)) => {
-                    Some(parse_pending(&pending_rid, requested_by, requested_at)?)
+                    Some(parse_pending(&pending_rid, requested_by, &requested_at)?)
                 }
                 (None, None) => None,
                 _ => {
@@ -503,9 +479,8 @@ impl Ledger {
         tx.registration(rid)
     }
 
-    pub(crate) fn mark_remove(&self, rid: &Rid, requested_at: &str) -> Result<Removed, Error> {
-        parse_timestamp(requested_at)
-            .map_err(|_| Error::OperationFailed("invalid current time".to_owned()))?;
+    pub(crate) fn mark_remove(&self, rid: &Rid, now: Timestamp) -> Result<Removed, Error> {
+        let requested_at = now.to_string();
         self.immediate("remove repository from", |tx| {
             if !removable(&tx.registration(rid)?)? {
                 return Ok(Removed::NotRegistered);
@@ -525,16 +500,19 @@ impl Ledger {
             ).map_err(|error| ledger_error("remove repository from", error))?;
             insert
                 .bind((1, rid_text.as_str()))
-                .and_then(|()| insert.bind((2, requested_at)))
+                .and_then(|()| insert.bind((2, requested_at.as_str())))
                 .and_then(|()| insert.next().map(|_| ()))
                 .map_err(|error| ledger_error("remove repository from", error))?;
             Ok(Removed::Deregistering)
         })
     }
 
-    pub(crate) fn import(&self, policies: &[SeedPolicy], now: &str) -> Result<ImportSets, Error> {
-        parse_timestamp(now)
-            .map_err(|_| Error::OperationFailed("invalid current time".to_owned()))?;
+    pub(crate) fn import(
+        &self,
+        policies: &[SeedPolicy],
+        now: Timestamp,
+    ) -> Result<ImportSets, Error> {
+        let now = now.to_string();
         self.immediate("import native policies into", |tx| {
             let mut imported = Vec::new();
             let mut skipped = Vec::new();
@@ -548,7 +526,7 @@ impl Ledger {
                     ).map_err(|error| ledger_error("import native policies into", error))?;
                     let rid = policy.rid.to_string();
                     insert.bind((1, rid.as_str()))
-                        .and_then(|()| insert.bind((2, now)))
+                        .and_then(|()| insert.bind((2, now.as_str())))
                         .and_then(|()| insert.next().map(|_| ()))
                         .map_err(|error| ledger_error("import native policies into", error))?;
                     imported.push(policy.rid);
@@ -564,7 +542,7 @@ impl Ledger {
                     ).map_err(|error| ledger_error("import native policies into", error))?;
                     let rid = policy.rid.to_string();
                     insert.bind((1, rid.as_str()))
-                        .and_then(|()| insert.bind((2, now)))
+                        .and_then(|()| insert.bind((2, now.as_str())))
                         .and_then(|()| insert.next().map(|_| ()))
                         .map_err(|error| ledger_error("import native policies into", error))?;
                     pending.push(policy.rid);
@@ -574,9 +552,8 @@ impl Ledger {
         })
     }
 
-    pub(crate) fn mark_restore(&self, now: &str) -> Result<(), Error> {
-        parse_timestamp(now)
-            .map_err(|_| Error::OperationFailed("invalid current time".to_owned()))?;
+    pub(crate) fn mark_restore(&self, now: Timestamp) -> Result<(), Error> {
+        let now = now.to_string();
         self.immediate("mark restore work in", |tx| {
             let mut select = tx
                 .connection
@@ -594,12 +571,10 @@ impl Ledger {
                 let rid_text: String = select
                     .read(0)
                     .map_err(|error| ledger_error("mark restore work in", error))?;
-                let (rid, _) = parse_repository(
-                    &rid_text,
-                    select
-                        .read(1)
-                        .map_err(|error| ledger_error("mark restore work in", error))?,
-                )?;
+                let added_at: String = select
+                    .read(1)
+                    .map_err(|error| ledger_error("mark restore work in", error))?;
+                let (rid, _) = parse_repository(&rid_text, &added_at)?;
                 rids.push(rid);
             }
             drop(select);
@@ -613,7 +588,7 @@ impl Ledger {
                 let rid = rid.to_string();
                 insert
                     .bind((1, rid.as_str()))
-                    .and_then(|()| insert.bind((2, now)))
+                    .and_then(|()| insert.bind((2, now.as_str())))
                     .and_then(|()| insert.next().map(|_| ()))
                     .map_err(|error| ledger_error("mark restore work in", error))?;
             }
@@ -621,7 +596,7 @@ impl Ledger {
         })
     }
 
-    pub(crate) fn settle(&self, generation: &Generation) -> Result<bool, Error> {
+    pub(crate) fn settle(&self, request: &Request) -> Result<bool, Error> {
         self.immediate("settle pending work in", |tx| {
             let mut statement = tx
                 .connection
@@ -629,30 +604,31 @@ impl Ledger {
                     "DELETE FROM pending WHERE rid = ? AND requested_by IS ? AND requested_at = ?",
                 )
                 .map_err(|error| ledger_error("settle pending work in", error))?;
-            let rid = generation.rid.to_string();
-            let requester = generation.requested_by.as_ref().map(ToString::to_string);
+            let rid = request.rid.to_string();
+            let requester = request.requested_by.as_ref().map(ToString::to_string);
+            let requested_at = request.requested_at.to_string();
             statement
                 .bind((1, rid.as_str()))
                 .and_then(|()| statement.bind((2, requester.as_deref())))
-                .and_then(|()| statement.bind((3, generation.requested_at.as_str())))
+                .and_then(|()| statement.bind((3, requested_at.as_str())))
                 .and_then(|()| statement.next().map(|_| ()))
                 .map_err(|error| ledger_error("settle pending work in", error))?;
             Ok(tx.connection.change_count() == 1)
         })
     }
 
-    pub(crate) fn begin_rejection(&self, generation: &Generation) -> Result<bool, Error> {
+    pub(crate) fn begin_rejection(&self, request: &Request) -> Result<bool, Error> {
         self.immediate("reject repository in", |tx| {
-            let current = tx.pending(&generation.rid)?;
-            if current.as_ref() != Some(generation) {
+            let current = tx.pending(&request.rid)?;
+            if current.as_ref() != Some(request) {
                 return Ok(false);
             }
-            let _ = tx.repository(&generation.rid)?;
+            let _ = tx.repository(&request.rid)?;
             let mut statement = tx
                 .connection
                 .prepare("DELETE FROM repositories WHERE rid = ?")
                 .map_err(|error| ledger_error("reject repository in", error))?;
-            let rid = generation.rid.to_string();
+            let rid = request.rid.to_string();
             statement
                 .bind((1, rid.as_str()))
                 .and_then(|()| statement.next().map(|_| ()))
@@ -668,7 +644,7 @@ impl LedgerTx<'_> {
         Ok(Registration::from_rows(added_at, self.pending(rid)?))
     }
 
-    fn repository(&self, rid: &Rid) -> Result<Option<(Rid, String)>, Error> {
+    fn repository(&self, rid: &Rid) -> Result<Option<(Rid, Timestamp)>, Error> {
         let mut statement = self
             .connection
             .prepare("SELECT rid, added_at FROM repositories WHERE rid = ?")
@@ -687,16 +663,13 @@ impl LedgerTx<'_> {
         let rid: String = statement
             .read(0)
             .map_err(|error| ledger_error("read", error))?;
-        parse_repository(
-            &rid,
-            statement
-                .read(1)
-                .map_err(|error| ledger_error("read", error))?,
-        )
-        .map(Some)
+        let added_at: String = statement
+            .read(1)
+            .map_err(|error| ledger_error("read", error))?;
+        parse_repository(&rid, &added_at).map(Some)
     }
 
-    fn pending(&self, rid: &Rid) -> Result<Option<Generation>, Error> {
+    fn pending(&self, rid: &Rid) -> Result<Option<Request>, Error> {
         let mut statement = self
             .connection
             .prepare("SELECT rid, requested_by, requested_at FROM pending WHERE rid = ?")
@@ -715,16 +688,13 @@ impl LedgerTx<'_> {
         let rid: String = statement
             .read(0)
             .map_err(|error| ledger_error("read", error))?;
-        parse_pending(
-            &rid,
-            statement
-                .read(1)
-                .map_err(|error| ledger_error("read", error))?,
-            statement
-                .read(2)
-                .map_err(|error| ledger_error("read", error))?,
-        )
-        .map(Some)
+        let requested_by = statement
+            .read(1)
+            .map_err(|error| ledger_error("read", error))?;
+        let requested_at: String = statement
+            .read(2)
+            .map_err(|error| ledger_error("read", error))?;
+        parse_pending(&rid, requested_by, &requested_at).map(Some)
     }
 }
 
@@ -740,7 +710,7 @@ mod tests {
     use sqlite::State;
 
     use crate::fixture::{OTHER, ledger_rows, ledger_sql};
-    use crate::{Added, DeregistrationCause, ErrorCode, Registration, Removed};
+    use crate::{Added, DeregistrationCause, ErrorCode, Registration, Removed, Timestamp};
 
     use super::Ledger;
 
@@ -748,6 +718,11 @@ mod tests {
     const RID: &str = "rad:z6k5SHCkrAeE5ZMJiURaLvBkEN3c";
     const NID: &str = "z6MkrLMdcAhB15W2gjP2KYUrqJjr3VmP3HvpZPw3WcZxUr4t";
     const NOW: &str = "2026-09-24T12:00:00Z";
+    const LATER: &str = "2026-09-24T12:00:09Z";
+
+    fn at(value: &str) -> Timestamp {
+        value.parse().unwrap()
+    }
 
     fn temp(name: &str) -> PathBuf {
         let serial = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
@@ -818,7 +793,7 @@ mod tests {
         let ledger = Ledger::open(&path).unwrap();
         let rid = Rid::from_str(RID).unwrap();
         let nid = Nid::from_str(NID).unwrap();
-        assert_eq!(ledger.add(&rid, &nid, NOW).unwrap(), Added::Requested);
+        assert_eq!(ledger.add(&rid, &nid, at(NOW)).unwrap(), Added::Requested);
         ledger_sql(
             &path,
             "UPDATE pending SET requested_at = '2020-01-02T03:04:05Z'",
@@ -826,7 +801,7 @@ mod tests {
         let before = ledger_rows(&path);
 
         assert_eq!(
-            ledger.add(&rid, &nid, "2026-09-24T12:00:09Z").unwrap(),
+            ledger.add(&rid, &nid, at(LATER)).unwrap(),
             Added::AlreadyPending
         );
         assert_eq!(ledger_rows(&path), before);
@@ -835,7 +810,7 @@ mod tests {
         let before = ledger_rows(&path);
         let other = Nid::from_str(OTHER).unwrap();
         assert_eq!(
-            ledger.add(&rid, &other, "2026-09-24T12:00:09Z").unwrap(),
+            ledger.add(&rid, &other, at(LATER)).unwrap(),
             Added::AlreadyRegistered
         );
         assert_eq!(ledger_rows(&path), before);
@@ -843,7 +818,7 @@ mod tests {
         ledger_sql(&path, "DELETE FROM pending");
         let before = ledger_rows(&path);
         assert_eq!(
-            ledger.add(&rid, &other, "2026-09-24T12:00:09Z").unwrap(),
+            ledger.add(&rid, &other, at(LATER)).unwrap(),
             Added::AlreadyRegistered
         );
         assert_eq!(ledger_rows(&path), before);
@@ -858,14 +833,14 @@ mod tests {
         let rid = Rid::from_str(RID).unwrap();
         assert_eq!(
             ledger
-                .add(&rid, &Nid::from_str(OTHER).unwrap(), NOW)
+                .add(&rid, &Nid::from_str(OTHER).unwrap(), at(NOW))
                 .unwrap(),
             Added::Requested
         );
         let before = ledger_rows(&path);
 
         let refused = ledger
-            .add(&rid, &Nid::from_str(NID).unwrap(), "2026-09-24T12:00:09Z")
+            .add(&rid, &Nid::from_str(NID).unwrap(), at(LATER))
             .unwrap_err();
 
         assert_eq!(refused.code(), ErrorCode::UnverifiedAdd);
@@ -913,7 +888,6 @@ mod tests {
             Ok(Added::Requested),
             Ok(Added::Requested),
         ];
-        let later = "2026-09-24T12:00:09Z";
         for ((name, sql), expected) in states().into_iter().zip(expected) {
             let directory = temp("add-states");
             let path = directory.join("ledger.sqlite3");
@@ -925,7 +899,7 @@ mod tests {
                 .add(
                     &Rid::from_str(RID).unwrap(),
                     &Nid::from_str(NID).unwrap(),
-                    later,
+                    at(LATER),
                 )
                 .map_err(|error| error.code());
 
@@ -934,8 +908,8 @@ mod tests {
                 assert_eq!(
                     ledger_rows(&path),
                     (
-                        vec![(RID.to_owned(), later.to_owned())],
-                        vec![(RID.to_owned(), Some(NID.to_owned()), later.to_owned())]
+                        vec![(RID.to_owned(), LATER.to_owned())],
+                        vec![(RID.to_owned(), Some(NID.to_owned()), LATER.to_owned())]
                     ),
                     "{name}"
                 );
@@ -957,7 +931,6 @@ mod tests {
             Ok(Removed::NotRegistered),
             Ok(Removed::NotRegistered),
         ];
-        let later = "2026-09-24T12:00:09Z";
         for ((name, sql), expected) in states().into_iter().zip(expected) {
             let directory = temp("remove-states");
             let path = directory.join("ledger.sqlite3");
@@ -966,14 +939,14 @@ mod tests {
             let before = ledger_rows(&path);
 
             let answer = ledger
-                .mark_remove(&Rid::from_str(RID).unwrap(), later)
+                .mark_remove(&Rid::from_str(RID).unwrap(), at(LATER))
                 .map_err(|error| error.code());
 
             assert_eq!(answer, expected, "{name}");
             if answer == Ok(Removed::Deregistering) {
                 assert_eq!(
                     ledger_rows(&path),
-                    (Vec::new(), vec![(RID.to_owned(), None, later.to_owned())]),
+                    (Vec::new(), vec![(RID.to_owned(), None, LATER.to_owned())]),
                     "{name}"
                 );
             } else {
@@ -1014,11 +987,44 @@ mod tests {
         );
         let raw = ledger_rows(&path);
         assert_eq!(
-            ledger.mark_restore(NOW).unwrap_err().code(),
+            ledger.mark_restore(at(NOW)).unwrap_err().code(),
             ErrorCode::CorruptState
         );
         assert_eq!(ledger_rows(&path), raw);
         fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn a_stored_time_that_would_print_differently_is_corrupt() {
+        let rid = Rid::from_str(RID).unwrap();
+        for time in [
+            "2026-09-24T12:00:00z",
+            "2026-09-24T12:00:00+00:00",
+            "2026-09-24T12:00:00.000Z",
+            "2026-09-24 12:00:00Z",
+        ] {
+            let directory = temp("canonical-time");
+            let path = directory.join("ledger.sqlite3");
+            let ledger = Ledger::open(&path).unwrap();
+            ledger_sql(
+                &path,
+                &format!("INSERT INTO pending VALUES ('{RID}', NULL, '{time}')"),
+            );
+            let raw = ledger_rows(&path);
+
+            assert_eq!(
+                ledger.pending().unwrap_err().code(),
+                ErrorCode::CorruptState,
+                "{time}"
+            );
+            assert_eq!(
+                ledger.registration(&rid).unwrap_err().code(),
+                ErrorCode::CorruptState,
+                "{time}"
+            );
+            assert_eq!(ledger_rows(&path), raw);
+            fs::remove_dir_all(directory).unwrap();
+        }
     }
 
     #[test]
@@ -1046,7 +1052,7 @@ mod tests {
 
         assert_eq!(
             rows.iter()
-                .map(|row| row.generation.rid.to_string())
+                .map(|row| row.request.rid.to_string())
                 .collect::<Vec<_>>(),
             [removing, restoring, unverified, rejecting]
         );
@@ -1056,20 +1062,20 @@ mod tests {
                 .collect::<Vec<_>>(),
             [
                 Registration::Deregistering {
-                    requested_at: NOW.to_owned(),
+                    requested_at: at(NOW),
                     cause: DeregistrationCause::Removed,
                 },
                 Registration::Registered {
-                    added_at: added.to_owned(),
-                    restore_requested_at: Some(NOW.to_owned()),
+                    added_at: at(added),
+                    restore_requested_at: Some(at(NOW)),
                 },
                 Registration::Pending {
                     requested_by: Nid::from_str(NID).unwrap(),
-                    requested_at: NOW.to_owned(),
-                    added_at: added.to_owned(),
+                    requested_at: at(NOW),
+                    added_at: at(added),
                 },
                 Registration::Deregistering {
-                    requested_at: NOW.to_owned(),
+                    requested_at: at(NOW),
                     cause: DeregistrationCause::Rejected,
                 },
             ]
@@ -1181,21 +1187,24 @@ mod tests {
     }
 
     #[test]
-    fn add_is_idempotent_and_same_second_readd_has_a_new_generation() {
-        let directory = temp("generation");
+    fn add_is_idempotent_and_same_second_readd_has_a_new_request() {
+        let directory = temp("request");
         let path = directory.join("ledger.sqlite3");
         let ledger = Ledger::open(&path).unwrap();
         let rid = Rid::from_str(RID).unwrap();
         let nid = Nid::from_str(NID).unwrap();
 
-        assert_eq!(ledger.add(&rid, &nid, NOW).unwrap(), Added::Requested);
-        assert_eq!(ledger.add(&rid, &nid, NOW).unwrap(), Added::AlreadyPending);
-        let first = ledger.pending().unwrap().remove(0).generation;
+        assert_eq!(ledger.add(&rid, &nid, at(NOW)).unwrap(), Added::Requested);
+        assert_eq!(
+            ledger.add(&rid, &nid, at(NOW)).unwrap(),
+            Added::AlreadyPending
+        );
+        let first = ledger.pending().unwrap().remove(0).request;
         assert!(ledger.begin_rejection(&first).unwrap());
-        assert_eq!(ledger.add(&rid, &nid, NOW).unwrap(), Added::Requested);
-        let second = ledger.pending().unwrap().remove(0).generation;
+        assert_eq!(ledger.add(&rid, &nid, at(NOW)).unwrap(), Added::Requested);
+        let second = ledger.pending().unwrap().remove(0).request;
 
-        assert_eq!(second.requested_at, "2026-09-24T12:00:01Z");
+        assert_eq!(second.requested_at, at("2026-09-24T12:00:01Z"));
         assert!(!ledger.settle(&first).unwrap());
         assert!(ledger.settle(&second).unwrap());
         fs::remove_dir_all(directory).unwrap();

@@ -11,18 +11,23 @@ mod model;
 mod operations;
 mod predicate;
 mod reconciler;
+mod timeout;
+mod timestamp;
 mod worker;
 
 pub use error::{Error, ErrorCode};
 pub use model::{
-    DeregistrationCause, ExplorerUrl, Host, PublicUrl, Registration, Target, parse_nid, parse_rid,
+    DeregistrationCause, ExplorerUrl, Host, PublicUrl, Registration, StatusQuery, Target,
+    parse_nid, parse_rid,
 };
-pub(crate) use model::{Generation, Step};
+pub(crate) use model::{Request, Step};
 pub use operations::{
-    Added, DelegateStatus, Imported, NativePolicy, NativeScope, Node, Registry, Removed,
-    SeedingStatus, Status, TargetStatus, Verification,
+    Added, DelegateStatus, Identities, Imported, NativePolicy, NativeScope, Node, Registry,
+    Removed, SeedingStatus, Status, TargetStatus, Verification,
 };
 pub use reconciler::{Action, Outcome, ReconcileReport, ResultKind, Totals};
+pub use timeout::Timeout;
+pub use timestamp::Timestamp;
 pub use worker::WorkOptions;
 
 use std::path::Path;
@@ -46,10 +51,9 @@ mod tests {
     use std::str::FromStr as _;
 
     use super::{
-        DeregistrationCause, Error, ErrorCode, ExplorerUrl, Generation, Host, PublicUrl,
-        Registration, Step, Target, parse_nid, parse_rid,
+        DeregistrationCause, Error, ErrorCode, ExplorerUrl, Host, PublicUrl, Registration, Request,
+        StatusQuery, Step, Target, Timestamp, parse_nid, parse_rid,
     };
-    use crate::model::parse_timestamp;
     use seed_radicle::{Nid, Rid};
 
     const RID: &str = "rad:z6k5SHCkrAeE5ZMJiURaLvBkEN3c";
@@ -84,13 +88,22 @@ mod tests {
     }
 
     #[test]
-    fn host_accepts_dns_names_and_rejects_urls_or_malformed_labels() {
-        assert_eq!(
-            Host::from_str("Seed.Example").unwrap().as_str(),
-            "Seed.Example"
-        );
+    fn host_accepts_lowercase_dns_names_and_rejects_everything_else() {
+        for valid in [
+            "seed.example",
+            "seed-1.example.com",
+            "localhost",
+            "0.example",
+        ] {
+            assert_eq!(Host::from_str(valid).unwrap().as_str(), valid);
+        }
         for invalid in [
             "",
+            "Seed.Example",
+            "seed.Example",
+            "SEED.EXAMPLE",
+            "s\u{e9}ed.example",
+            "seed.example.",
             "https://seed.example",
             "seed.example:443",
             "seed.example/path",
@@ -100,8 +113,44 @@ mod tests {
             "seed_example",
             "user@seed.example",
         ] {
-            assert!(Host::from_str(invalid).is_err(), "accepted {invalid}");
+            assert_eq!(
+                Host::from_str(invalid),
+                Err(Error::InvalidHost(
+                    "public host must be a lowercase hostname without scheme, port, or path"
+                        .to_owned()
+                )),
+                "accepted {invalid}"
+            );
         }
+    }
+
+    #[test]
+    fn a_status_query_verifies_only_a_target_that_names_its_repository() {
+        let rid = Rid::from_str(RID).unwrap();
+        let other = Rid::from_str("rad:z3gqcJUoA1n9HaHKufZs5FCSGazv5").unwrap();
+        let target = |rid: Rid| {
+            Target::from_json(
+                format!(
+                    "{{\"schema_version\":1,\"rid\":\"{rid}\",\"creator_nid\":\"{NID}\",\"branch\":\"refs/heads/main\",\"initial_commit\":\"0123456789abcdef0123456789abcdef01234567\"}}"
+                )
+                .as_bytes(),
+            )
+            .unwrap()
+        };
+
+        let plain = StatusQuery::of(rid);
+        assert_eq!((plain.rid(), plain.target()), (&rid, None));
+        let verifying = StatusQuery::with_target(rid, target(rid)).unwrap();
+        assert_eq!(
+            (verifying.rid(), verifying.target()),
+            (&rid, Some(&target(rid)))
+        );
+        assert_eq!(
+            StatusQuery::with_target(rid, target(other)),
+            Err(Error::InvalidTarget(
+                "target RID does not match status RID".to_owned()
+            ))
+        );
     }
 
     #[test]
@@ -334,25 +383,29 @@ mod tests {
     const ADDED: &str = "2026-09-24T12:00:00Z";
     const REQUESTED: &str = "2026-09-25T08:30:00Z";
 
-    fn pending_row(requested_by: Option<Nid>) -> Generation {
-        Generation {
+    fn at(value: &str) -> Timestamp {
+        Timestamp::from_str(value).unwrap()
+    }
+
+    fn request(requested_by: Option<Nid>) -> Request {
+        Request {
             rid: Rid::from_str(RID).unwrap(),
             requested_by,
-            requested_at: REQUESTED.to_owned(),
+            requested_at: at(REQUESTED),
         }
     }
 
     /// Every combination of the two ledger rows, with the state it is.
     fn every_state() -> [Registration; 6] {
         let nid = Nid::from_str(NID).unwrap();
-        let added = || Some(ADDED.to_owned());
+        let added = Some(at(ADDED));
         [
             Registration::from_rows(None, None),
-            Registration::from_rows(added(), Some(pending_row(Some(nid)))),
-            Registration::from_rows(added(), None),
-            Registration::from_rows(added(), Some(pending_row(None))),
-            Registration::from_rows(None, Some(pending_row(None))),
-            Registration::from_rows(None, Some(pending_row(Some(nid)))),
+            Registration::from_rows(added, Some(request(Some(nid)))),
+            Registration::from_rows(added, None),
+            Registration::from_rows(added, Some(request(None))),
+            Registration::from_rows(None, Some(request(None))),
+            Registration::from_rows(None, Some(request(Some(nid)))),
         ]
     }
 
@@ -362,23 +415,23 @@ mod tests {
             Registration::Unregistered,
             Registration::Pending {
                 requested_by: Nid::from_str(NID).unwrap(),
-                requested_at: REQUESTED.to_owned(),
-                added_at: ADDED.to_owned(),
+                requested_at: at(REQUESTED),
+                added_at: at(ADDED),
             },
             Registration::Registered {
-                added_at: ADDED.to_owned(),
+                added_at: at(ADDED),
                 restore_requested_at: None,
             },
             Registration::Registered {
-                added_at: ADDED.to_owned(),
-                restore_requested_at: Some(REQUESTED.to_owned()),
+                added_at: at(ADDED),
+                restore_requested_at: Some(at(REQUESTED)),
             },
             Registration::Deregistering {
-                requested_at: REQUESTED.to_owned(),
+                requested_at: at(REQUESTED),
                 cause: DeregistrationCause::Removed,
             },
             Registration::Deregistering {
-                requested_at: REQUESTED.to_owned(),
+                requested_at: at(REQUESTED),
                 cause: DeregistrationCause::Rejected,
             },
         ];
@@ -392,10 +445,10 @@ mod tests {
 
     #[test]
     fn step_is_the_work_due_in_every_state() {
-        let now = parse_timestamp(REQUESTED).unwrap() + 60;
+        let now = at("2026-09-25T08:31:00Z");
 
         assert_eq!(
-            every_state().map(|state| state.step(now).unwrap()),
+            every_state().map(|state| state.step(now)),
             [
                 None,
                 Some(Step::VerifyAdd),
@@ -410,34 +463,21 @@ mod tests {
     #[test]
     fn a_pending_add_expires_seven_days_after_its_request() {
         let [_, pending, ..] = every_state();
-        let requested = parse_timestamp(REQUESTED).unwrap();
-        let week = 7 * 24 * 60 * 60;
 
         assert_eq!(
-            pending.step(requested + week - 1).unwrap(),
+            pending.step(at("2026-10-02T08:29:59Z")),
             Some(Step::VerifyAdd)
         );
-        assert_eq!(pending.step(requested + week).unwrap(), Some(Step::Expire));
+        assert_eq!(pending.step(at("2026-10-02T08:30:00Z")), Some(Step::Expire));
         assert_eq!(
-            pending.step(requested - 3600).unwrap(),
+            pending.step(at("2026-09-25T07:30:00Z")),
             Some(Step::VerifyAdd),
             "a clock behind the request"
         );
-        assert_eq!(pending.step(i64::MAX).unwrap(), Some(Step::Expire));
-        assert_eq!(pending.step(i64::MIN).unwrap(), Some(Step::VerifyAdd));
-    }
-
-    #[test]
-    fn a_pending_add_with_an_unreadable_request_time_is_corrupt() {
-        let pending = Registration::Pending {
-            requested_by: Nid::from_str(NID).unwrap(),
-            requested_at: "yesterday".to_owned(),
-            added_at: ADDED.to_owned(),
-        };
-
+        assert_eq!(pending.step(at("9999-12-31T23:59:59Z")), Some(Step::Expire));
         assert_eq!(
-            pending.step(0).map_err(|error| error.code()),
-            Err(ErrorCode::CorruptState)
+            pending.step(at("0000-01-01T00:00:00Z")),
+            Some(Step::VerifyAdd)
         );
     }
 

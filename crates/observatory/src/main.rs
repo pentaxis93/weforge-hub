@@ -35,13 +35,9 @@ struct Paths {
 }
 
 fn profile(paths: &Paths) -> Result<Profile, String> {
-    if !paths.rad_home.is_dir() {
-        return Err(format!(
-            "Radicle home is not a directory: {}",
-            paths.rad_home.display()
-        ));
-    }
-    Profile::open(&paths.rad_home, "/dev/null").map_err(|error| error.to_string())
+    let profile = Profile::open(&paths.rad_home, "/dev/null").map_err(|error| error.to_string())?;
+    profile.require_home().map_err(|error| error.to_string())?;
+    Ok(profile)
 }
 
 fn run(view: &View) -> Result<(), String> {

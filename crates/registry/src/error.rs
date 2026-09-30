@@ -97,9 +97,10 @@ macro_rules! errors {
                 $variant(String),
             )+
             /// A stopping failure that ended reconciliation after it selected
-            /// its rows. `report` holds the outcomes produced before the stop;
-            /// its totals count every row not reached as pending. The code,
-            /// message and retryability are those of `error`.
+            /// its pending work. `report` holds the outcomes produced before
+            /// the stop; its totals count every request not reached as
+            /// pending. The code, message and retryability are those of
+            /// `error`.
             #[error("{error}")]
             Stopped {
                 error: Box<Error>,

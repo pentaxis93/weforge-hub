@@ -98,7 +98,10 @@ fn refuses_a_public_host_that_is_not_lowercase() {
         .output()
         .expect("run registry serve");
 
-    failed(&output);
+    assert_eq!(
+        failed(&output)["error"],
+        "public host must be a lowercase hostname without scheme, port, or path"
+    );
 }
 
 #[test]

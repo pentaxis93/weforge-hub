@@ -553,7 +553,7 @@ fn stopped_reconcile_reports_the_outcomes_it_completed() {
 }
 
 #[test]
-fn a_missing_profile_or_rad_leaves_work_pending_as_the_python_did() {
+fn a_missing_profile_or_rad_leaves_work_pending() {
     let site = Site::new("misconfigured");
     let missing_home = site.root.0.join("missing-profile");
     let missing_rad = site.root.0.join("missing-bin/rad");
@@ -858,6 +858,7 @@ fn an_explorer_url_must_be_an_https_origin_given_with_the_public_host() {
 fn status_input_errors_exit_two_before_the_ledger_is_read() {
     let site = Site::new("status-input");
     for host in [
+        "Seed.Example",
         "https://seed.example.com",
         "seed.example.com:443",
         "user@seed.example.com",
@@ -1056,6 +1057,55 @@ fn parser_failures_keep_each_recognizable_command_envelope() {
         }
     }
     assert!(!site.ledger.exists());
+}
+
+#[test]
+fn a_command_word_given_as_an_option_value_is_not_the_command() {
+    let root = TempDir::new("parser-option-value");
+    let home = root.0.join("profile");
+    fs::create_dir(&home).expect("create profile");
+    let home = home.to_str().expect("UTF-8 profile");
+    for (arguments, command) in [
+        (
+            &["--ledger", "add", "--rad-home", home, "status"][..],
+            "status",
+        ),
+        (
+            &[
+                "--ledger",
+                "remove",
+                "--rad-home",
+                home,
+                "reconcile",
+                "--unexpected",
+            ],
+            "reconcile",
+        ),
+        (
+            &[
+                "--ledger",
+                "serve",
+                "--rad-home",
+                home,
+                "work",
+                "--unexpected",
+            ],
+            "work",
+        ),
+        (
+            &["--ledger", "--rad", "status", "--rad-home", home, "restore"],
+            "restore",
+        ),
+    ] {
+        let failed = run(Command::new(binary()).current_dir(&root.0).args(arguments));
+
+        assert_eq!(failed.code, Some(2), "{arguments:?}: {}", failed.stdout);
+        assert_eq!(failed.envelope["command"], command, "{arguments:?}");
+        error("invalid-option", false, &failed);
+        assert!(failed.stderr.is_empty(), "{arguments:?}: {}", failed.stderr);
+    }
+    let created = fs::read_dir(&root.0).expect("read directory").count();
+    assert_eq!(created, 1, "only the profile exists");
 }
 
 #[test]

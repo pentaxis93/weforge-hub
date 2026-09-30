@@ -144,8 +144,8 @@ itself: stop the worker before importing.
 
 Review the paths, host, port and Explorer in the example unit, which runs
 `registry serve`, then install it. `--public-host` is the name clients sign
-for, so it must be the host they reach the registry at. `--explorer-url` is
-the origin of the Explorer that status links to, as
+for, so it must be the host they reach the registry at, written in lowercase.
+`--explorer-url` is the origin of the Explorer that status links to, as
 `<explorer>/nodes/<public host>/<rid>`; without it, status links to the public
 host itself, which is right only when that site serves the Explorer:
 

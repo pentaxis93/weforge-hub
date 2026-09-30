@@ -8,11 +8,12 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
-use clap::{Parser, Subcommand};
+use clap::error::{ContextKind, ContextValue};
+use clap::{CommandFactory as _, Parser, Subcommand};
 use registry::{
     Action, Added, DeregistrationCause, Error, ErrorCode, Imported, NativePolicy, NativeScope,
-    Outcome, ReconcileReport, Registration, Registry, Removed, ResultKind, Status, Target,
-    Verification, WorkOptions,
+    Outcome, ReconcileReport, Registration, Registry, Removed, ResultKind, Status, StatusQuery,
+    Target, Timeout, Verification, WorkOptions,
 };
 use registry_cli::audit::{Request, Via};
 use registry_cli::http::serve;
@@ -62,16 +63,16 @@ enum Command {
         explorer_url: Option<String>,
     },
     Reconcile {
-        #[arg(long, default_value_t = 180)]
+        #[arg(long, default_value_t = Timeout::DEFAULT.as_secs())]
         timeout: u64,
     },
     Import,
     Restore {
-        #[arg(long, default_value_t = 180)]
+        #[arg(long, default_value_t = Timeout::DEFAULT.as_secs())]
         timeout: u64,
     },
     Work {
-        #[arg(long, default_value_t = 180)]
+        #[arg(long, default_value_t = Timeout::DEFAULT.as_secs())]
         timeout: u64,
     },
     Serve {
@@ -325,9 +326,9 @@ fn registration_members(registration: Registration) -> (bool, Option<String>, Op
             added_at,
             ..
         } => (
-            Some(added_at),
+            Some(added_at.to_string()),
             Some(PendingJson {
-                requested_at,
+                requested_at: requested_at.to_string(),
                 unverified: true,
             }),
         ),
@@ -335,9 +336,9 @@ fn registration_members(registration: Registration) -> (bool, Option<String>, Op
             added_at,
             restore_requested_at,
         } => (
-            Some(added_at),
+            Some(added_at.to_string()),
             restore_requested_at.map(|requested_at| PendingJson {
-                requested_at,
+                requested_at: requested_at.to_string(),
                 unverified: false,
             }),
         ),
@@ -347,7 +348,7 @@ fn registration_members(registration: Registration) -> (bool, Option<String>, Op
         } => (
             None,
             Some(PendingJson {
-                requested_at,
+                requested_at: requested_at.to_string(),
                 unverified: cause == DeregistrationCause::Rejected,
             }),
         ),
@@ -443,11 +444,7 @@ fn work_command(
     timeout: u64,
     cancel: &CancellationToken,
 ) -> Result<(), Error> {
-    if timeout == 0 {
-        return Err(Error::InvalidOption(
-            "timeout must be a positive integer".to_owned(),
-        ));
-    }
+    let timeout = Timeout::from_secs(timeout)?;
     // Like the registry, the worker never creates a ledger: a mistyped path
     // is refused before the lock file is created beside it.
     Registry::open_existing(ledger)?;
@@ -461,12 +458,9 @@ fn work_command(
         std::thread::sleep(LOCK_RETRY);
     };
     let profile = open_profile(home, rad)?;
-    registry.work(
-        &profile,
-        WorkOptions::new(Duration::from_secs(timeout)),
-        cancel,
-        |outcome| println!("{}", json(&outcome_json(outcome)).unwrap_or_default()),
-    )
+    registry.work(&profile, WorkOptions::new(timeout), cancel, |outcome| {
+        println!("{}", json(&outcome_json(outcome)).unwrap_or_default());
+    })
 }
 
 struct Output {
@@ -567,24 +561,13 @@ fn execute(cli: Cli, cancel: &CancellationToken, flag: &Arc<AtomicBool>) -> Outp
                     ));
                 }
                 let public_url = host.map(|host| registry::PublicUrl::new(host, explorer));
-                let target = target.as_deref().map(load_target).transpose()?;
-                if target
-                    .as_ref()
-                    .is_some_and(|target| target.rid != parsed_rid)
-                {
-                    return Err(Error::InvalidTarget(
-                        "target RID does not match status RID".to_owned(),
-                    ));
-                }
+                let query = match target.as_deref().map(load_target).transpose()? {
+                    Some(target) => StatusQuery::with_target(parsed_rid, target)?,
+                    None => StatusQuery::of(parsed_rid),
+                };
                 let registry = Registry::open_existing(&cli.ledger)?;
                 let profile = open_profile(&cli.rad_home, &cli.rad)?;
-                registry.status(
-                    &parsed_rid,
-                    &profile,
-                    target.as_ref(),
-                    public_url.as_ref(),
-                    cancel,
-                )
+                registry.status(&query, &profile, public_url.as_ref(), cancel)
             });
             match result {
                 Ok(status) => finish(
@@ -704,11 +687,7 @@ fn reconcile_command(
     cancel: &CancellationToken,
     restore: bool,
 ) -> Result<ReconcileReport, Error> {
-    if timeout == 0 {
-        return Err(Error::InvalidOption(
-            "timeout must be a positive integer".to_owned(),
-        ));
-    }
+    let timeout = Timeout::from_secs(timeout)?;
     let registry = if restore {
         Registry::open(ledger)?
     } else {
@@ -723,9 +702,9 @@ fn reconcile_command(
     };
     let profile = open_profile(home, rad)?;
     if restore {
-        registry.restore(&profile, Duration::from_secs(timeout), cancel)
+        registry.restore(&profile, timeout, cancel)
     } else {
-        registry.reconcile(&profile, Duration::from_secs(timeout), cancel)
+        registry.reconcile(&profile, timeout, cancel)
     }
 }
 
@@ -770,9 +749,8 @@ fn execute_add(
                 error: None,
             };
             if !no_reconcile {
-                let result = open_profile(home, rad).and_then(|profile| {
-                    registry.reconcile(&profile, Duration::from_secs(180), cancel)
-                });
+                let result = open_profile(home, rad)
+                    .and_then(|profile| registry.reconcile(&profile, Timeout::DEFAULT, cancel));
                 if completed_registration(&result, &parsed_rid) {
                     envelope.registered = true;
                 }
@@ -851,7 +829,7 @@ fn execute_remove(
             if !no_reconcile {
                 let nested = reconcile_envelope(
                     "reconcile",
-                    registry.reconcile(&profile, Duration::from_secs(180), cancel),
+                    registry.reconcile(&profile, Timeout::DEFAULT, cancel),
                 );
                 if !nested.ok {
                     envelope.ok = false;
@@ -896,28 +874,59 @@ fn execute_remove(
     }
 }
 
-fn detected_command(arguments: &[String]) -> &'static str {
-    for argument in arguments {
-        match argument.as_str() {
-            "add" => return "add",
-            "remove" => return "remove",
-            "status" => return "status",
-            "reconcile" => return "reconcile",
-            "import" => return "import",
-            "restore" => return "restore",
-            "work" => return "work",
-            "serve" => return "serve",
-            _ => {}
+/// The command a command line names: the first argument that is a command
+/// word and is neither an option nor the value of an option that takes one.
+/// Which options take a value comes from the definition that parses them. A
+/// command line that names no command is answered as `reconcile`.
+fn detected_command(arguments: &[String]) -> String {
+    let cli = Cli::command();
+    let takes_value = |option: &str| {
+        cli.get_arguments().find(|argument| {
+            let named = match option.strip_prefix("--") {
+                Some(long) => argument.get_long() == Some(long),
+                None => argument.get_short().is_some_and(|short| {
+                    option.strip_prefix('-') == Some(short.to_string().as_str())
+                }),
+            };
+            named && argument.get_action().takes_values()
+        })
+    };
+    let mut arguments = arguments.iter().peekable();
+    while let Some(argument) = arguments.next() {
+        if argument.starts_with('-') {
+            if let Some(option) = takes_value(argument)
+                && arguments.peek().is_some_and(|value| {
+                    !value.starts_with('-')
+                        || value.as_str() == "-"
+                        || option.is_allow_hyphen_values_set()
+                })
+            {
+                arguments.next();
+            }
+        } else if let Some(command) = cli.find_subcommand(argument) {
+            return command.get_name().to_owned();
         }
     }
-    "reconcile"
+    "reconcile".to_owned()
+}
+
+/// The arguments a parse error reports as required and not given, as the
+/// usage line writes them: `--signer <SIGNER>`, `<RID>`.
+fn missing_arguments(error: &clap::Error) -> Vec<&str> {
+    match error.get(ContextKind::InvalidArg) {
+        Some(ContextValue::Strings(arguments)) => arguments.iter().map(String::as_str).collect(),
+        Some(ContextValue::String(argument)) => vec![argument.as_str()],
+        _ => Vec::new(),
+    }
 }
 
 fn parser_error_message(arguments: &[String], error: &clap::Error) -> String {
     if error.kind() == clap::error::ErrorKind::MissingRequiredArgument {
         let command = detected_command(arguments);
-        if matches!(command, "add" | "remove")
-            && !arguments.iter().any(|argument| argument == "--signer")
+        if matches!(command.as_str(), "add" | "remove")
+            && missing_arguments(error)
+                .iter()
+                .any(|argument| argument.starts_with("--signer"))
         {
             return "the following arguments are required: --signer".to_owned();
         }
@@ -938,7 +947,7 @@ fn parser_error_message(arguments: &[String], error: &clap::Error) -> String {
 fn parse_failure(arguments: &[String], message: String) -> Output {
     let error = Error::InvalidOption(message);
     let command = detected_command(arguments);
-    let stdout = match command {
+    let stdout = match command.as_str() {
         "add" => json(&add_failure(None, &error)),
         "remove" => json(&remove_failure(None, &error)),
         "status" => json(&StatusEnvelope {
@@ -962,8 +971,8 @@ fn parse_failure(arguments: &[String], message: String) -> Output {
         _ => json(&reconcile_envelope("reconcile", Err(error.clone()))),
     }
     .unwrap_or_default();
-    let stderr = if matches!(command, "add" | "remove") {
-        Some(journal(command, None, None, false, Some(error.code())))
+    let stderr = if matches!(command.as_str(), "add" | "remove") {
+        Some(journal(&command, None, None, false, Some(error.code())))
     } else {
         None
     };
@@ -1003,7 +1012,7 @@ fn main() {
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
-    use registry::Error;
+    use registry::{Error, Timestamp};
 
     use super::*;
 
@@ -1043,6 +1052,68 @@ mod tests {
                 &error,
             ),
             "the following arguments are required: --signer"
+        );
+    }
+
+    fn strings(arguments: &[&str]) -> Vec<String> {
+        arguments.iter().map(ToString::to_string).collect()
+    }
+
+    #[test]
+    fn the_command_is_the_first_command_word_that_is_not_an_option_value() {
+        for (arguments, command) in [
+            (
+                &["--ledger", "add", "--rad-home", "p", "status"][..],
+                "status",
+            ),
+            (
+                &["--ledger", "l", "--rad-home", "remove", "import"],
+                "import",
+            ),
+            (
+                &["--rad", "work", "--ledger", "serve", "restore"],
+                "restore",
+            ),
+            (
+                &["--ledger", "--rad", "status", "--rad-home", "p", "restore"],
+                "restore",
+            ),
+            (&["--ledger=add", "status"], "status"),
+            (&["status", "RID", "--target", "add"], "status"),
+            (&["--ledger", "l", "add", "remove"], "add"),
+            (&["--unknown", "add"], "add"),
+            (&["stray", "remove"], "remove"),
+            (&["--ledger", "add"], "reconcile"),
+            (&["--ledger"], "reconcile"),
+            (&["help"], "reconcile"),
+            (&[], "reconcile"),
+        ] {
+            assert_eq!(
+                detected_command(&strings(arguments)),
+                command,
+                "{arguments:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_signer_given_with_an_equals_sign_is_not_reported_missing() {
+        let arguments = [
+            "registry",
+            "--ledger",
+            "registry.sqlite3",
+            "--rad-home",
+            "profile",
+            "add",
+            "--signer=z6MkrLMdcAhB15W2gjP2KYUrqJjr3VmP3HvpZPw3WcZxUr4t",
+        ];
+        let Err(error) = Cli::try_parse_from(arguments) else {
+            panic!("a missing RID was accepted");
+        };
+        assert_eq!(missing_arguments(&error), ["<RID>"]);
+        assert_eq!(
+            parser_error_message(&strings(&arguments[1..]), &error),
+            "the following required arguments were not provided:"
         );
     }
 
@@ -1101,6 +1172,7 @@ mod tests {
         let nid = Nid::from_str("z6MkrLMdcAhB15W2gjP2KYUrqJjr3VmP3HvpZPw3WcZxUr4t").unwrap();
         let added = "2020-01-02T03:04:05Z";
         let requested = "2020-01-03T00:00:00Z";
+        let at = |value: &str| value.parse::<Timestamp>().unwrap();
         let cases = [
             (
                 Registration::Unregistered,
@@ -1109,8 +1181,8 @@ mod tests {
             (
                 Registration::Pending {
                     requested_by: nid,
-                    requested_at: requested.to_owned(),
-                    added_at: added.to_owned(),
+                    requested_at: at(requested),
+                    added_at: at(added),
                 },
                 format!(
                     "\"registered\":false,\"added_at\":\"{added}\",\"pending\":{{\"requested_at\":\"{requested}\",\"unverified\":true}}"
@@ -1118,15 +1190,15 @@ mod tests {
             ),
             (
                 Registration::Registered {
-                    added_at: added.to_owned(),
+                    added_at: at(added),
                     restore_requested_at: None,
                 },
                 format!("\"registered\":true,\"added_at\":\"{added}\",\"pending\":null"),
             ),
             (
                 Registration::Registered {
-                    added_at: added.to_owned(),
-                    restore_requested_at: Some(requested.to_owned()),
+                    added_at: at(added),
+                    restore_requested_at: Some(at(requested)),
                 },
                 format!(
                     "\"registered\":true,\"added_at\":\"{added}\",\"pending\":{{\"requested_at\":\"{requested}\",\"unverified\":false}}"
@@ -1134,7 +1206,7 @@ mod tests {
             ),
             (
                 Registration::Deregistering {
-                    requested_at: requested.to_owned(),
+                    requested_at: at(requested),
                     cause: DeregistrationCause::Removed,
                 },
                 format!(
@@ -1143,7 +1215,7 @@ mod tests {
             ),
             (
                 Registration::Deregistering {
-                    requested_at: requested.to_owned(),
+                    requested_at: at(requested),
                     cause: DeregistrationCause::Rejected,
                 },
                 format!(
@@ -1173,7 +1245,7 @@ mod tests {
         let rid = Rid::from_str("rad:z6k5SHCkrAeE5ZMJiURaLvBkEN3c").unwrap();
         let status = status_json(Status {
             registration: Registration::Registered {
-                added_at: "2020-01-02T03:04:05Z".to_owned(),
+                added_at: "2020-01-02T03:04:05Z".parse().unwrap(),
                 restore_requested_at: None,
             },
             seeding: None,

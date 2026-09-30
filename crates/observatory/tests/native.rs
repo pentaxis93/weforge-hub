@@ -4,9 +4,8 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-use std::time::Duration;
 
-use registry::{Registry, ResultKind, parse_nid, parse_rid};
+use registry::{Registry, ResultKind, Timeout, parse_nid, parse_rid};
 use seed_radicle::{CancellationToken, Profile};
 use serde_json::{Value, json};
 use test_fixture::{Node, TempDir, auth, command, connect, named_repository, nid, rad, run};
@@ -182,7 +181,7 @@ fn stats_counts_what_a_read_only_seed_holds() {
         .expect("no other reconciler holds the lock")
         .reconcile(
             &Profile::open(&seed, &rad).expect("seed profile"),
-            Duration::from_secs(120),
+            Timeout::from_secs(120).expect("timeout"),
             &cancel,
         )
         .expect("reconcile");

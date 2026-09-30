@@ -6,7 +6,6 @@ pub mod api;
 pub mod auth;
 pub mod challenge;
 pub mod message;
-mod node;
 pub mod serve;
 
 #[cfg(test)]
