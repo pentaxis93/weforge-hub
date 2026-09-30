@@ -52,7 +52,7 @@ impl Attempts {
     /// have ended.
     fn prune(&mut self, rows: &[PendingRow], now: Instant) {
         let pending =
-            |generation: &Generation| rows.iter().any(|row| row.pending.generation == *generation);
+            |generation: &Generation| rows.iter().any(|row| row.generation == *generation);
         self.last.retain(|(generation, _)| pending(generation));
         self.cooling
             .retain(|(generation, until)| *until > now && pending(generation));
@@ -72,9 +72,9 @@ impl Attempts {
         let ready = rows.iter().filter(|row| {
             self.cooling
                 .iter()
-                .all(|(generation, _)| *generation != row.pending.generation)
+                .all(|(generation, _)| *generation != row.generation)
         });
-        ready.min_by_key(|row| self.last_attempt(&row.pending.generation))
+        ready.min_by_key(|row| self.last_attempt(&row.generation))
     }
 
     fn started(&mut self, generation: &Generation, at: Instant) {
@@ -130,14 +130,13 @@ impl Registry {
                 wait(options.idle, cancellation);
                 continue;
             };
-            attempts.started(&row.pending.generation, Instant::now());
+            attempts.started(&row.generation, Instant::now());
             match self.reconcile_row(node, row, options.timeout, cancellation) {
                 Ok(outcome) => {
                     if outcome.result == ResultKind::Pending {
-                        attempts.cooling.push((
-                            row.pending.generation.clone(),
-                            deadline_after(options.retry_after),
-                        ));
+                        attempts
+                            .cooling
+                            .push((row.generation.clone(), deadline_after(options.retry_after)));
                     }
                     observe(&outcome);
                 }
@@ -342,14 +341,14 @@ mod tests {
             .pending()
             .expect("pending")
             .iter()
-            .map(|row| row.pending.generation.rid)
+            .map(|row| row.generation.rid)
             .collect();
         let by_arrival: Vec<Rid> = registry
             .ledger
             .pending_by_arrival()
             .expect("pending")
             .iter()
-            .map(|row| row.pending.generation.rid)
+            .map(|row| row.generation.rid)
             .collect();
 
         assert_eq!(by_rid, [first, second]);
@@ -549,7 +548,6 @@ mod tests {
             )
             .expect("add");
         let generation = registry.ledger.pending().expect("pending")[0]
-            .pending
             .generation
             .clone();
         assert!(

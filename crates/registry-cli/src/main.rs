@@ -10,8 +10,9 @@ use std::time::Duration;
 
 use clap::{Parser, Subcommand};
 use registry::{
-    Action, Added, Error, ErrorCode, Imported, NativePolicy, NativeScope, Outcome, ReconcileReport,
-    Registry, Removed, ResultKind, Status, Target, Verification, WorkOptions,
+    Action, Added, DeregistrationCause, Error, ErrorCode, Imported, NativePolicy, NativeScope,
+    Outcome, ReconcileReport, Registration, Registry, Removed, ResultKind, Status, Target,
+    Verification, WorkOptions,
 };
 use registry_cli::audit::{Request, Via};
 use registry_cli::http::serve;
@@ -208,6 +209,23 @@ fn json(value: &impl Serialize) -> Result<String, serde_json::Error> {
     serde_json::to_string(value)
 }
 
+/// An add's `registered` and `added` members.
+fn added_members(added: Added) -> (bool, bool) {
+    match added {
+        Added::Requested => (false, true),
+        Added::AlreadyPending => (false, false),
+        Added::AlreadyRegistered => (true, false),
+    }
+}
+
+/// A remove's `registered` and `removed` members.
+fn removed_members(removed: Removed) -> (bool, bool) {
+    match removed {
+        Removed::Deregistering => (false, true),
+        Removed::NotRegistered => (false, false),
+    }
+}
+
 fn add_failure(rid: Option<&str>, error: &Error) -> AddEnvelope {
     AddEnvelope {
         command: "add",
@@ -296,14 +314,53 @@ fn outcome_json(outcome: &Outcome) -> OutcomeJson {
     }
 }
 
+/// The status members that say what state the registration is in:
+/// `registered`, `added_at` and `pending`.
+fn registration_members(registration: Registration) -> (bool, Option<String>, Option<PendingJson>) {
+    let registered = registration.is_registered();
+    let (added_at, pending) = match registration {
+        Registration::Unregistered => (None, None),
+        Registration::Pending {
+            requested_at,
+            added_at,
+            ..
+        } => (
+            Some(added_at),
+            Some(PendingJson {
+                requested_at,
+                unverified: true,
+            }),
+        ),
+        Registration::Registered {
+            added_at,
+            restore_requested_at,
+        } => (
+            Some(added_at),
+            restore_requested_at.map(|requested_at| PendingJson {
+                requested_at,
+                unverified: false,
+            }),
+        ),
+        Registration::Deregistering {
+            requested_at,
+            cause,
+        } => (
+            None,
+            Some(PendingJson {
+                requested_at,
+                unverified: cause == DeregistrationCause::Rejected,
+            }),
+        ),
+    };
+    (registered, added_at, pending)
+}
+
 fn status_json(status: Status) -> StatusJson {
+    let (registered, added_at, pending) = registration_members(status.registration);
     StatusJson {
-        registered: status.registered,
-        added_at: status.added_at,
-        pending: status.pending.map(|pending| PendingJson {
-            requested_at: pending.requested_at,
-            unverified: pending.unverified,
-        }),
+        registered,
+        added_at,
+        pending,
         seeding: status.seeding.map(|seeding| SeedingJson {
             policy: seeding.policy,
             scope: seeding.scope,
@@ -698,17 +755,11 @@ fn execute_add(
         let signer_id = parse_nid(signer)?;
         let registry = Registry::open(ledger)?;
         let added = registry.add(&parsed_rid, &signer_id, cancel)?;
-        Ok((registry, added))
+        Ok((registry, parsed_rid, added))
     });
     match result {
-        Ok((
-            registry,
-            Added {
-                rid: parsed_rid,
-                registered,
-                added,
-            },
-        )) => {
+        Ok((registry, parsed_rid, added)) => {
+            let (registered, added) = added_members(added);
             let mut envelope = AddEnvelope {
                 command: "add",
                 ok: true,
@@ -786,15 +837,8 @@ fn execute_remove(
         Ok((registry, profile, removed))
     });
     match result {
-        Ok((
-            registry,
-            profile,
-            Removed {
-                registered,
-                removed,
-                ..
-            },
-        )) => {
+        Ok((registry, profile, removed)) => {
+            let (registered, removed) = removed_members(removed);
             let mut envelope = RemoveEnvelope {
                 command: "remove",
                 ok: true,
@@ -1044,12 +1088,94 @@ mod tests {
     }
 
     #[test]
+    fn add_and_remove_outcomes_keep_their_json_members() {
+        assert_eq!(added_members(Added::Requested), (false, true));
+        assert_eq!(added_members(Added::AlreadyPending), (false, false));
+        assert_eq!(added_members(Added::AlreadyRegistered), (true, false));
+        assert_eq!(removed_members(Removed::Deregistering), (false, true));
+        assert_eq!(removed_members(Removed::NotRegistered), (false, false));
+    }
+
+    #[test]
+    fn every_registration_state_keeps_its_status_members() {
+        let nid = Nid::from_str("z6MkrLMdcAhB15W2gjP2KYUrqJjr3VmP3HvpZPw3WcZxUr4t").unwrap();
+        let added = "2020-01-02T03:04:05Z";
+        let requested = "2020-01-03T00:00:00Z";
+        let cases = [
+            (
+                Registration::Unregistered,
+                "\"registered\":false,\"added_at\":null,\"pending\":null".to_owned(),
+            ),
+            (
+                Registration::Pending {
+                    requested_by: nid,
+                    requested_at: requested.to_owned(),
+                    added_at: added.to_owned(),
+                },
+                format!(
+                    "\"registered\":false,\"added_at\":\"{added}\",\"pending\":{{\"requested_at\":\"{requested}\",\"unverified\":true}}"
+                ),
+            ),
+            (
+                Registration::Registered {
+                    added_at: added.to_owned(),
+                    restore_requested_at: None,
+                },
+                format!("\"registered\":true,\"added_at\":\"{added}\",\"pending\":null"),
+            ),
+            (
+                Registration::Registered {
+                    added_at: added.to_owned(),
+                    restore_requested_at: Some(requested.to_owned()),
+                },
+                format!(
+                    "\"registered\":true,\"added_at\":\"{added}\",\"pending\":{{\"requested_at\":\"{requested}\",\"unverified\":false}}"
+                ),
+            ),
+            (
+                Registration::Deregistering {
+                    requested_at: requested.to_owned(),
+                    cause: DeregistrationCause::Removed,
+                },
+                format!(
+                    "\"registered\":false,\"added_at\":null,\"pending\":{{\"requested_at\":\"{requested}\",\"unverified\":false}}"
+                ),
+            ),
+            (
+                Registration::Deregistering {
+                    requested_at: requested.to_owned(),
+                    cause: DeregistrationCause::Rejected,
+                },
+                format!(
+                    "\"registered\":false,\"added_at\":null,\"pending\":{{\"requested_at\":\"{requested}\",\"unverified\":true}}"
+                ),
+            ),
+        ];
+        for (registration, members) in cases {
+            let status = status_json(Status {
+                registration,
+                seeding: None,
+                delegates: Vec::new(),
+                target: None,
+                url: None,
+            });
+            assert_eq!(
+                json(&status).unwrap(),
+                format!(
+                    "{{{members},\"seeding\":null,\"delegates\":[],\"target\":null,\"url\":null}}"
+                )
+            );
+        }
+    }
+
+    #[test]
     fn status_and_outcome_nested_shapes_are_exact() {
         let rid = Rid::from_str("rad:z6k5SHCkrAeE5ZMJiURaLvBkEN3c").unwrap();
         let status = status_json(Status {
-            registered: true,
-            added_at: Some("2020-01-02T03:04:05Z".to_owned()),
-            pending: None,
+            registration: Registration::Registered {
+                added_at: "2020-01-02T03:04:05Z".to_owned(),
+                restore_requested_at: None,
+            },
             seeding: None,
             delegates: Vec::new(),
             target: None,

@@ -33,25 +33,35 @@ the CLI owns JSON envelopes, journaling, and exit statuses.
   canonical `z6Mk…` NID. Every other string, including the bare multibase RID
   and `did:key:` NID that Radicle's own parsers accept, is `invalid-rid` or
   `invalid-nid`.
-- `registered()` returns the RIDs whose registration is complete, in RID
-  order: those with a `repositories` row and no pending add awaiting
-  verification (a pending row with a non-null requester). A pending row with
-  a null requester is restore or re-seed work and does not exclude the
-  repository. It reads through a read-only connection, so it works on a
-  ledger opened with `open_existing` from a read-only directory.
+- `Registration` is the state of a repository's registration, and the only
+  place the library decides it. `Unregistered`: the registry holds nothing for
+  the repository. `Pending`: an add awaits verification; it carries the
+  requester, when the add was requested and when the repository was added.
+  `Registered`: it carries when the repository was added and, while restore
+  or re-seed work is due, when that work was requested. `Deregistering`: the
+  registration has ended and the seed has not finished removing the
+  repository; it carries when the work that ended it was requested and a
+  `DeregistrationCause`, `Removed` when a delegate removed the repository or
+  `Rejected` when its add was rejected. `is_registered()` is true for
+  `Registered` alone. Timestamps are UTC strings, `YYYY-MM-DDTHH:MM:SSZ`.
+- `registered()` returns the registered repositories in RID order: those
+  whose `Registration` is registered. It reads through a read-only
+  connection, so it works on a ledger opened with `open_existing` from a
+  read-only directory.
 - The free function `registered(ledger)` opens the ledger with
   `open_existing` and returns `registered()`, so a missing ledger is
   `ledger-failed` and is never created. Usage statistics read the registry
   through it.
-- `add(rid, signer, cancellation)` and
-  `remove(rid, signer, node, cancellation)` return `Added` and `Removed`,
-  including the RID, whether the repository is registered after the call, and
-  whether the call changed the ledger.
-  They perform only the named ledger operation; the caller decides when to
-  reconcile.
+- `add(rid, signer, cancellation)` returns `Added`: `Requested` when the call
+  recorded a new registration, `AlreadyPending` when this signer's
+  registration already awaits verification, or `AlreadyRegistered`.
+  `remove(rid, signer, node, cancellation)` returns `Removed`: `Deregistering`
+  when the call ended the registration, or `NotRegistered` when the
+  repository was unregistered or already deregistering. Only `Requested` and
+  `Deregistering` change the ledger. Both perform only the named ledger
+  operation; the caller decides when to reconcile.
 - `status(rid, profile, target, public_url, cancellation)` returns `Status`:
-  whether the repository is registered, its `added_at`, optional
-  `PendingStatus`, optional `SeedingStatus`,
+  the repository's `Registration`, optional `SeedingStatus`,
   `DelegateStatus` entries with branch tips, optional `TargetStatus`, and an
   optional public URL. `SeedingStatus` holds a `NativePolicy` (`Allow` or
   `Block`) and a `NativeScope` (`All` or `Followed`); `TargetStatus` holds a

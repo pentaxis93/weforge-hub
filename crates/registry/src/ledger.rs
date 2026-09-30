@@ -4,31 +4,20 @@ use seed_radicle::{Nid, Rid, Scope, SeedPolicy, SeedingPolicy};
 use sqlite::{Connection, OpenFlags, State};
 use time::OffsetDateTime;
 
-use crate::{Error, Generation, Pending, parse_nid, parse_rid};
+use crate::model::{parse_timestamp, timestamp_format};
+use crate::{Added, Error, Generation, Registration, Removed, parse_nid, parse_rid};
 
 const SCHEMA_VERSION: i64 = 1;
 
 #[derive(Clone, Debug)]
 pub(crate) struct PendingRow {
-    pub(crate) pending: Pending,
-    /// Whether the RID has a `repositories` row.
-    pub(crate) recorded: bool,
+    /// The pending work itself, which a settlement must match.
+    pub(crate) generation: Generation,
+    /// The state the repository is in while this work is due.
+    pub(crate) registration: Registration,
 }
 
-type Entry = (Option<(Rid, String)>, Option<Pending>);
 type ImportSets = (Vec<Rid>, Vec<Rid>, Vec<Rid>);
-
-/// What an add found and did.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum AddOutcome {
-    /// The add recorded a new registration, pending verification.
-    Added,
-    /// The registration is already complete; nothing changed.
-    Registered,
-    /// This signer's registration is still pending verification; nothing
-    /// changed.
-    Pending,
-}
 
 #[derive(Debug)]
 pub(crate) struct Ledger {
@@ -37,6 +26,27 @@ pub(crate) struct Ledger {
 
 pub(crate) struct LedgerTx<'connection> {
     connection: &'connection Connection,
+}
+
+/// Whether a remove has a registration to end: `Ok(false)` when the
+/// repository is unregistered or already deregistering.
+pub(crate) fn removable(registration: &Registration) -> Result<bool, Error> {
+    match registration {
+        Registration::Unregistered | Registration::Deregistering { .. } => Ok(false),
+        Registration::Pending { .. } => Err(Error::UnverifiedAdd(
+            "repository add is not yet verified".to_owned(),
+        )),
+        Registration::Registered {
+            restore_requested_at: Some(_),
+            ..
+        } => Err(Error::ReconciliationPending(
+            "repository has unfinished reconciliation".to_owned(),
+        )),
+        Registration::Registered {
+            restore_requested_at: None,
+            ..
+        } => Ok(true),
+    }
 }
 
 fn ledger_error(action: &str, error: impl std::fmt::Display) -> Error {
@@ -49,18 +59,6 @@ fn ledger_error(action: &str, error: impl std::fmt::Display) -> Error {
     } else {
         Error::LedgerFailed(message)
     }
-}
-
-fn timestamp_format() -> Result<time::format_description::OwnedFormatItem, Error> {
-    time::format_description::parse_owned::<2>("[year]-[month]-[day]T[hour]:[minute]:[second]Z")
-        .map_err(|error| Error::OperationFailed(error.to_string()))
-}
-
-fn parse_timestamp(value: &str) -> Result<i64, Error> {
-    let format = timestamp_format()?;
-    time::PrimitiveDateTime::parse(value, &format)
-        .map(|value| value.assume_utc().unix_timestamp())
-        .map_err(|_| Error::CorruptState("ledger contains an invalid UTC timestamp".to_owned()))
 }
 
 fn advance_timestamp(value: &str) -> Result<String, Error> {
@@ -202,7 +200,7 @@ fn parse_pending(
     rid: &str,
     requested_by: Option<String>,
     requested_at: String,
-) -> Result<Pending, Error> {
+) -> Result<Generation, Error> {
     let rid = parse_rid(rid)
         .map_err(|_| Error::CorruptState("ledger contains an invalid pending RID".to_owned()))?;
     let requested_by = requested_by
@@ -212,15 +210,12 @@ fn parse_pending(
             })
         })
         .transpose()?;
-    let requested_at_unix = parse_timestamp(&requested_at)?;
-    Ok(Pending::new(
-        Generation {
-            rid,
-            requested_by,
-            requested_at,
-        },
-        requested_at_unix,
-    ))
+    parse_timestamp(&requested_at)?;
+    Ok(Generation {
+        rid,
+        requested_by,
+        requested_at,
+    })
 }
 
 impl Ledger {
@@ -333,26 +328,24 @@ impl Ledger {
         }
     }
 
-    pub(crate) fn add(&self, rid: &Rid, signer: &Nid, now: &str) -> Result<AddOutcome, Error> {
+    pub(crate) fn add(&self, rid: &Rid, signer: &Nid, now: &str) -> Result<Added, Error> {
         parse_timestamp(now)
             .map_err(|_| Error::OperationFailed("invalid current time".to_owned()))?;
         self.immediate("add repository to", |tx| {
             let previous = tx.pending(rid)?;
-            if tx.repository(rid)?.is_some() {
-                let requester = previous
-                    .as_ref()
-                    .and_then(|pending| pending.generation.requested_by.as_ref());
-                return match requester {
-                    Some(requester) if requester != signer => Err(Error::UnverifiedAdd(
+            let added_at = tx.repository(rid)?.map(|(_, added_at)| added_at);
+            match Registration::from_rows(added_at, previous.clone()) {
+                Registration::Pending { requested_by, .. } if requested_by != *signer => {
+                    return Err(Error::UnverifiedAdd(
                         "another signer's add of this repository is not yet verified".to_owned(),
-                    )),
-                    Some(_) => Ok(AddOutcome::Pending),
-                    None => Ok(AddOutcome::Registered),
-                };
+                    ));
+                }
+                Registration::Pending { .. } => return Ok(Added::AlreadyPending),
+                Registration::Registered { .. } => return Ok(Added::AlreadyRegistered),
+                Registration::Unregistered | Registration::Deregistering { .. } => {}
             }
             let requested_at = if previous.as_ref().is_some_and(|pending| {
-                pending.generation.requested_by.as_ref() == Some(signer)
-                    && pending.generation.requested_at == now
+                pending.requested_by.as_ref() == Some(signer) && pending.requested_at == now
             }) {
                 advance_timestamp(now)?
             } else {
@@ -383,7 +376,7 @@ impl Ledger {
                 .and_then(|()| pending.bind((3, requested_at.as_str())))
                 .and_then(|()| pending.next().map(|_| ()))
                 .map_err(|error| ledger_error("add repository to", error))?;
-            Ok(AddOutcome::Added)
+            Ok(Added::Requested)
         })
     }
 
@@ -415,7 +408,7 @@ impl Ledger {
             let rid: String = statement
                 .read(0)
                 .map_err(|error| ledger_error("read", error))?;
-            let pending = parse_pending(
+            let generation = parse_pending(
                 &rid,
                 statement
                     .read(1)
@@ -430,34 +423,32 @@ impl Ledger {
             let added_at: Option<String> = statement
                 .read(4)
                 .map_err(|error| ledger_error("read", error))?;
-            let recorded = match (repository_rid, added_at) {
-                (Some(rid), Some(added_at)) => {
-                    parse_repository(&rid, added_at)?;
-                    true
-                }
-                (None, None) => false,
+            let added_at = match (repository_rid, added_at) {
+                (Some(rid), Some(added_at)) => Some(parse_repository(&rid, added_at)?.1),
+                (None, None) => None,
                 _ => {
                     return Err(Error::CorruptState(
                         "ledger join is inconsistent".to_owned(),
                     ));
                 }
             };
-            rows.push(PendingRow { pending, recorded });
+            let registration = Registration::from_rows(added_at, Some(generation.clone()));
+            rows.push(PendingRow {
+                generation,
+                registration,
+            });
         }
         Ok(rows)
     }
 
-    /// Repositories whose registration is complete, in RID order: a
-    /// `repositories` row with no pending add awaiting verification. A
-    /// pending row without a requester is restore or re-seed work for a
-    /// repository that stays registered.
+    /// The registered repositories, in RID order: those whose
+    /// [`Registration`] is registered.
     pub(crate) fn registered(&self) -> Result<Vec<Rid>, Error> {
         let connection = self.connection(true)?;
         let mut statement = connection
             .prepare(
-                "SELECT r.rid, r.added_at FROM repositories r \
-                 LEFT JOIN pending p ON p.rid = r.rid \
-                 WHERE p.requested_by IS NULL ORDER BY r.rid",
+                "SELECT r.rid, r.added_at, p.rid, p.requested_by, p.requested_at \
+                 FROM repositories r LEFT JOIN pending p ON p.rid = r.rid ORDER BY r.rid",
             )
             .map_err(|error| ledger_error("read", error))?;
         let mut rids = Vec::new();
@@ -469,43 +460,55 @@ impl Ledger {
             let rid: String = statement
                 .read(0)
                 .map_err(|error| ledger_error("read", error))?;
-            let (rid, _) = parse_repository(
+            let (rid, added_at) = parse_repository(
                 &rid,
                 statement
                     .read(1)
                     .map_err(|error| ledger_error("read", error))?,
             )?;
-            rids.push(rid);
+            let pending_rid: Option<String> = statement
+                .read(2)
+                .map_err(|error| ledger_error("read", error))?;
+            let requested_by: Option<String> = statement
+                .read(3)
+                .map_err(|error| ledger_error("read", error))?;
+            let requested_at: Option<String> = statement
+                .read(4)
+                .map_err(|error| ledger_error("read", error))?;
+            let pending = match (pending_rid, requested_at) {
+                (Some(pending_rid), Some(requested_at)) => {
+                    Some(parse_pending(&pending_rid, requested_by, requested_at)?)
+                }
+                (None, None) => None,
+                _ => {
+                    return Err(Error::CorruptState(
+                        "ledger join is inconsistent".to_owned(),
+                    ));
+                }
+            };
+            if Registration::from_rows(Some(added_at), pending).is_registered() {
+                rids.push(rid);
+            }
         }
         rids.sort();
         Ok(rids)
     }
 
-    pub(crate) fn entry(&self, rid: &Rid) -> Result<Entry, Error> {
+    /// The state of one repository's registration, read without writing.
+    pub(crate) fn registration(&self, rid: &Rid) -> Result<Registration, Error> {
         let connection = self.connection(true)?;
         let tx = LedgerTx {
             connection: &connection,
         };
-        Ok((tx.repository(rid)?, tx.pending(rid)?))
+        tx.registration(rid)
     }
 
-    pub(crate) fn mark_remove(&self, rid: &Rid, requested_at: &str) -> Result<bool, Error> {
+    pub(crate) fn mark_remove(&self, rid: &Rid, requested_at: &str) -> Result<Removed, Error> {
         parse_timestamp(requested_at)
             .map_err(|_| Error::OperationFailed("invalid current time".to_owned()))?;
         self.immediate("remove repository from", |tx| {
-            if tx.repository(rid)?.is_none() {
-                return Ok(false);
-            }
-            if let Some(pending) = tx.pending(rid)? {
-                return if pending.generation.requested_by.is_some() {
-                    Err(Error::UnverifiedAdd(
-                        "repository add is not yet verified".to_owned(),
-                    ))
-                } else {
-                    Err(Error::ReconciliationPending(
-                        "repository has unfinished reconciliation".to_owned(),
-                    ))
-                };
+            if !removable(&tx.registration(rid)?)? {
+                return Ok(Removed::NotRegistered);
             }
             let rid_text = rid.to_string();
             let mut delete = tx
@@ -525,7 +528,7 @@ impl Ledger {
                 .and_then(|()| insert.bind((2, requested_at)))
                 .and_then(|()| insert.next().map(|_| ()))
                 .map_err(|error| ledger_error("remove repository from", error))?;
-            Ok(true)
+            Ok(Removed::Deregistering)
         })
     }
 
@@ -641,7 +644,7 @@ impl Ledger {
     pub(crate) fn begin_rejection(&self, generation: &Generation) -> Result<bool, Error> {
         self.immediate("reject repository in", |tx| {
             let current = tx.pending(&generation.rid)?;
-            if current.as_ref().map(|row| &row.generation) != Some(generation) {
+            if current.as_ref() != Some(generation) {
                 return Ok(false);
             }
             let _ = tx.repository(&generation.rid)?;
@@ -660,6 +663,11 @@ impl Ledger {
 }
 
 impl LedgerTx<'_> {
+    fn registration(&self, rid: &Rid) -> Result<Registration, Error> {
+        let added_at = self.repository(rid)?.map(|(_, added_at)| added_at);
+        Ok(Registration::from_rows(added_at, self.pending(rid)?))
+    }
+
     fn repository(&self, rid: &Rid) -> Result<Option<(Rid, String)>, Error> {
         let mut statement = self
             .connection
@@ -688,7 +696,7 @@ impl LedgerTx<'_> {
         .map(Some)
     }
 
-    fn pending(&self, rid: &Rid) -> Result<Option<Pending>, Error> {
+    fn pending(&self, rid: &Rid) -> Result<Option<Generation>, Error> {
         let mut statement = self
             .connection
             .prepare("SELECT rid, requested_by, requested_at FROM pending WHERE rid = ?")
@@ -731,10 +739,10 @@ mod tests {
     use seed_radicle::{Nid, Rid};
     use sqlite::State;
 
-    use crate::ErrorCode;
     use crate::fixture::{OTHER, ledger_rows, ledger_sql};
+    use crate::{Added, DeregistrationCause, ErrorCode, Registration, Removed};
 
-    use super::{AddOutcome, Ledger};
+    use super::Ledger;
 
     static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
     const RID: &str = "rad:z6k5SHCkrAeE5ZMJiURaLvBkEN3c";
@@ -810,7 +818,7 @@ mod tests {
         let ledger = Ledger::open(&path).unwrap();
         let rid = Rid::from_str(RID).unwrap();
         let nid = Nid::from_str(NID).unwrap();
-        assert_eq!(ledger.add(&rid, &nid, NOW).unwrap(), AddOutcome::Added);
+        assert_eq!(ledger.add(&rid, &nid, NOW).unwrap(), Added::Requested);
         ledger_sql(
             &path,
             "UPDATE pending SET requested_at = '2020-01-02T03:04:05Z'",
@@ -819,7 +827,7 @@ mod tests {
 
         assert_eq!(
             ledger.add(&rid, &nid, "2026-09-24T12:00:09Z").unwrap(),
-            AddOutcome::Pending
+            Added::AlreadyPending
         );
         assert_eq!(ledger_rows(&path), before);
 
@@ -828,7 +836,7 @@ mod tests {
         let other = Nid::from_str(OTHER).unwrap();
         assert_eq!(
             ledger.add(&rid, &other, "2026-09-24T12:00:09Z").unwrap(),
-            AddOutcome::Registered
+            Added::AlreadyRegistered
         );
         assert_eq!(ledger_rows(&path), before);
 
@@ -836,7 +844,7 @@ mod tests {
         let before = ledger_rows(&path);
         assert_eq!(
             ledger.add(&rid, &other, "2026-09-24T12:00:09Z").unwrap(),
-            AddOutcome::Registered
+            Added::AlreadyRegistered
         );
         assert_eq!(ledger_rows(&path), before);
         fs::remove_dir_all(directory).unwrap();
@@ -852,7 +860,7 @@ mod tests {
             ledger
                 .add(&rid, &Nid::from_str(OTHER).unwrap(), NOW)
                 .unwrap(),
-            AddOutcome::Added
+            Added::Requested
         );
         let before = ledger_rows(&path);
 
@@ -864,6 +872,115 @@ mod tests {
         assert!(refused.retryable());
         assert_eq!(ledger_rows(&path), before);
         fs::remove_dir_all(directory).unwrap();
+    }
+
+    /// SQL that puts `RID` in each registration state, as seen by the
+    /// signer `NID`, with a name for the state.
+    fn states() -> [(&'static str, String); 7] {
+        let repository = format!("INSERT INTO repositories VALUES ('{RID}', '{NOW}')");
+        let pending =
+            |requester: &str| format!("INSERT INTO pending VALUES ('{RID}', {requester}, '{NOW}')");
+        let signer = format!("'{NID}'");
+        let other = format!("'{OTHER}'");
+        [
+            ("unregistered", "SELECT 1".to_owned()),
+            (
+                "pending, this signer",
+                format!("{repository}; {}", pending(&signer)),
+            ),
+            (
+                "pending, another signer",
+                format!("{repository}; {}", pending(&other)),
+            ),
+            ("registered", repository.clone()),
+            (
+                "registered, restore due",
+                format!("{repository}; {}", pending("NULL")),
+            ),
+            ("deregistering after a removal", pending("NULL")),
+            ("deregistering after a rejection", pending(&other)),
+        ]
+    }
+
+    #[test]
+    fn add_answers_every_registration_state() {
+        let expected = [
+            Ok(Added::Requested),
+            Ok(Added::AlreadyPending),
+            Err(ErrorCode::UnverifiedAdd),
+            Ok(Added::AlreadyRegistered),
+            Ok(Added::AlreadyRegistered),
+            Ok(Added::Requested),
+            Ok(Added::Requested),
+        ];
+        let later = "2026-09-24T12:00:09Z";
+        for ((name, sql), expected) in states().into_iter().zip(expected) {
+            let directory = temp("add-states");
+            let path = directory.join("ledger.sqlite3");
+            let ledger = Ledger::open(&path).unwrap();
+            ledger_sql(&path, &sql);
+            let before = ledger_rows(&path);
+
+            let answer = ledger
+                .add(
+                    &Rid::from_str(RID).unwrap(),
+                    &Nid::from_str(NID).unwrap(),
+                    later,
+                )
+                .map_err(|error| error.code());
+
+            assert_eq!(answer, expected, "{name}");
+            if answer == Ok(Added::Requested) {
+                assert_eq!(
+                    ledger_rows(&path),
+                    (
+                        vec![(RID.to_owned(), later.to_owned())],
+                        vec![(RID.to_owned(), Some(NID.to_owned()), later.to_owned())]
+                    ),
+                    "{name}"
+                );
+            } else {
+                assert_eq!(ledger_rows(&path), before, "{name}");
+            }
+            fs::remove_dir_all(directory).unwrap();
+        }
+    }
+
+    #[test]
+    fn mark_remove_answers_every_registration_state() {
+        let expected = [
+            Ok(Removed::NotRegistered),
+            Err(ErrorCode::UnverifiedAdd),
+            Err(ErrorCode::UnverifiedAdd),
+            Ok(Removed::Deregistering),
+            Err(ErrorCode::ReconciliationPending),
+            Ok(Removed::NotRegistered),
+            Ok(Removed::NotRegistered),
+        ];
+        let later = "2026-09-24T12:00:09Z";
+        for ((name, sql), expected) in states().into_iter().zip(expected) {
+            let directory = temp("remove-states");
+            let path = directory.join("ledger.sqlite3");
+            let ledger = Ledger::open(&path).unwrap();
+            ledger_sql(&path, &sql);
+            let before = ledger_rows(&path);
+
+            let answer = ledger
+                .mark_remove(&Rid::from_str(RID).unwrap(), later)
+                .map_err(|error| error.code());
+
+            assert_eq!(answer, expected, "{name}");
+            if answer == Ok(Removed::Deregistering) {
+                assert_eq!(
+                    ledger_rows(&path),
+                    (Vec::new(), vec![(RID.to_owned(), None, later.to_owned())]),
+                    "{name}"
+                );
+            } else {
+                assert_eq!(ledger_rows(&path), before, "{name}");
+            }
+            fs::remove_dir_all(directory).unwrap();
+        }
     }
 
     #[test]
@@ -905,7 +1022,63 @@ mod tests {
     }
 
     #[test]
-    fn registered_lists_recorded_repositories_without_an_unverified_add() {
+    fn pending_rows_carry_the_state_of_their_repository() {
+        let directory = temp("pending-states");
+        let path = directory.join("ledger.sqlite3");
+        let ledger = Ledger::open(&path).unwrap();
+        let removing = "rad:z2ugHAgrDmhTWVuS5FjpFfWYGHDcb";
+        let restoring = "rad:z3gqcJUoA1n9HaHKufZs5FCSGazv5";
+        let unverified = "rad:z4V1sjrXqjvFdnCUbxPFqd5p4DtH9";
+        let rejecting = "rad:z6k5SHCkrAeE5ZMJiURaLvBkEN3c";
+        let added = "2026-09-20T08:00:00Z";
+        ledger_sql(
+            &path,
+            &format!(
+                "INSERT INTO repositories VALUES ('{restoring}', '{added}'), \
+                 ('{unverified}', '{added}'); \
+                 INSERT INTO pending VALUES ('{removing}', NULL, '{NOW}'), \
+                 ('{restoring}', NULL, '{NOW}'), ('{unverified}', '{NID}', '{NOW}'), \
+                 ('{rejecting}', '{NID}', '{NOW}')"
+            ),
+        );
+
+        let rows = ledger.pending().unwrap();
+
+        assert_eq!(
+            rows.iter()
+                .map(|row| row.generation.rid.to_string())
+                .collect::<Vec<_>>(),
+            [removing, restoring, unverified, rejecting]
+        );
+        assert_eq!(
+            rows.into_iter()
+                .map(|row| row.registration)
+                .collect::<Vec<_>>(),
+            [
+                Registration::Deregistering {
+                    requested_at: NOW.to_owned(),
+                    cause: DeregistrationCause::Removed,
+                },
+                Registration::Registered {
+                    added_at: added.to_owned(),
+                    restore_requested_at: Some(NOW.to_owned()),
+                },
+                Registration::Pending {
+                    requested_by: Nid::from_str(NID).unwrap(),
+                    requested_at: NOW.to_owned(),
+                    added_at: added.to_owned(),
+                },
+                Registration::Deregistering {
+                    requested_at: NOW.to_owned(),
+                    cause: DeregistrationCause::Rejected,
+                },
+            ]
+        );
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn registered_keeps_the_registered_repositories_of_a_ledger_in_every_state() {
         let directory = temp("registered");
         let path = directory.join("ledger.sqlite3");
         let ledger = Ledger::open(&path).unwrap();
@@ -913,13 +1086,15 @@ mod tests {
         let restoring = "rad:z3gqcJUoA1n9HaHKufZs5FCSGazv5";
         let unverified = "rad:z4V1sjrXqjvFdnCUbxPFqd5p4DtH9";
         let removing = "rad:z2ugHAgrDmhTWVuS5FjpFfWYGHDcb";
+        let rejecting = "rad:z3W5xAVWJ9Gc4LbN16mE3tjWX92t2";
         ledger_sql(
             &path,
             &format!(
                 "INSERT INTO repositories VALUES ('{settled}', '{NOW}'), ('{restoring}', '{NOW}'), \
                  ('{unverified}', '{NOW}'); \
                  INSERT INTO pending VALUES ('{restoring}', NULL, '{NOW}'), \
-                 ('{unverified}', '{NID}', '{NOW}'), ('{removing}', NULL, '{NOW}')"
+                 ('{unverified}', '{NID}', '{NOW}'), ('{removing}', NULL, '{NOW}'), \
+                 ('{rejecting}', '{NID}', '{NOW}')"
             ),
         );
         let before = ledger_rows(&path);
@@ -931,7 +1106,48 @@ mod tests {
 
         assert_eq!(ledger.registered().unwrap(), expected);
         assert_eq!(ledger_rows(&path), before);
+        for (rid, registered) in [
+            (settled, true),
+            (restoring, true),
+            (unverified, false),
+            (removing, false),
+            (rejecting, false),
+            ("rad:z42hL2jL4XNk6K8oHQaSWfMgCL7ji", false),
+        ] {
+            assert_eq!(
+                ledger
+                    .registration(&Rid::from_str(rid).unwrap())
+                    .unwrap()
+                    .is_registered(),
+                registered,
+                "{rid}"
+            );
+        }
         fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn registered_refuses_a_corrupt_pending_row_of_a_recorded_repository() {
+        for requester in ["'did:key:not-a-nid'", "NULL"] {
+            let directory = temp("registered-corrupt-pending");
+            let path = directory.join("ledger.sqlite3");
+            let ledger = Ledger::open(&path).unwrap();
+            let requested_at = if requester == "NULL" { "soon" } else { NOW };
+            ledger_sql(
+                &path,
+                &format!(
+                    "INSERT INTO repositories VALUES ('{RID}', '{NOW}'); \
+                     INSERT INTO pending VALUES ('{RID}', {requester}, '{requested_at}')"
+                ),
+            );
+
+            assert_eq!(
+                ledger.registered().unwrap_err().code(),
+                ErrorCode::CorruptState,
+                "{requester}"
+            );
+            fs::remove_dir_all(directory).unwrap();
+        }
     }
 
     #[test]
@@ -972,12 +1188,12 @@ mod tests {
         let rid = Rid::from_str(RID).unwrap();
         let nid = Nid::from_str(NID).unwrap();
 
-        assert_eq!(ledger.add(&rid, &nid, NOW).unwrap(), AddOutcome::Added);
-        assert_eq!(ledger.add(&rid, &nid, NOW).unwrap(), AddOutcome::Pending);
-        let first = ledger.pending().unwrap().remove(0).pending.generation;
+        assert_eq!(ledger.add(&rid, &nid, NOW).unwrap(), Added::Requested);
+        assert_eq!(ledger.add(&rid, &nid, NOW).unwrap(), Added::AlreadyPending);
+        let first = ledger.pending().unwrap().remove(0).generation;
         assert!(ledger.begin_rejection(&first).unwrap());
-        assert_eq!(ledger.add(&rid, &nid, NOW).unwrap(), AddOutcome::Added);
-        let second = ledger.pending().unwrap().remove(0).pending.generation;
+        assert_eq!(ledger.add(&rid, &nid, NOW).unwrap(), Added::Requested);
+        let second = ledger.pending().unwrap().remove(0).generation;
 
         assert_eq!(second.requested_at, "2026-09-24T12:00:01Z");
         assert!(!ledger.settle(&first).unwrap());

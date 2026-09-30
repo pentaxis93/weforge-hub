@@ -8,6 +8,22 @@ use crate::Error;
 
 const EXPIRED_AFTER_SECONDS: i64 = 7 * 24 * 60 * 60;
 
+/// The ledger's timestamp format, `YYYY-MM-DDTHH:MM:SSZ`.
+pub(crate) fn timestamp_format() -> Result<time::format_description::OwnedFormatItem, Error> {
+    time::format_description::parse_owned::<2>("[year]-[month]-[day]T[hour]:[minute]:[second]Z")
+        .map_err(|error| Error::OperationFailed(error.to_string()))
+}
+
+/// The Unix time of a ledger timestamp, `YYYY-MM-DDTHH:MM:SSZ`.
+pub(crate) fn parse_timestamp(value: &str) -> Result<i64, Error> {
+    let format = timestamp_format()?;
+    time::PrimitiveDateTime::parse(value, &format)
+        .map(|value| value.assume_utc().unix_timestamp())
+        .map_err(|_| Error::CorruptState("ledger contains an invalid UTC timestamp".to_owned()))
+}
+
+/// One piece of pending work: the `pending` row a settlement must match
+/// exactly.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Generation {
     pub(crate) rid: Rid,
@@ -15,30 +31,112 @@ pub(crate) struct Generation {
     pub(crate) requested_at: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Pending {
-    pub(crate) generation: Generation,
-    requested_at_unix: i64,
+/// Why a repository is being deregistered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeregistrationCause {
+    /// A delegate removed the repository.
+    Removed,
+    /// The repository's add was rejected: it went unverified for seven days,
+    /// its requester was not a delegate, or the repository was not public.
+    Rejected,
 }
 
-impl Pending {
-    #[cfg(test)]
-    pub(crate) fn for_test(rid: Rid, requested_by: Option<Nid>, requested_at_unix: i64) -> Self {
-        Self {
-            generation: Generation {
-                rid,
+/// The state of a repository's registration. Every timestamp is UTC, as
+/// `YYYY-MM-DDTHH:MM:SSZ`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Registration {
+    /// The registry holds nothing for the repository.
+    Unregistered,
+    /// A delegate asked for the repository to be registered and the seed has
+    /// not yet verified the request. `requested_by` is that delegate and
+    /// `requested_at` is when they asked. `added_at` is when the repository
+    /// was recorded: the same time, or a second earlier when the delegate
+    /// adds again within the second of their previous request.
+    Pending {
+        requested_by: Nid,
+        requested_at: String,
+        added_at: String,
+    },
+    /// The repository is registered. `restore_requested_at` is set while the
+    /// seed still has to restore its policy and storage, which does not make
+    /// the repository any less registered.
+    Registered {
+        added_at: String,
+        restore_requested_at: Option<String>,
+    },
+    /// The registration has ended and the seed has not yet finished removing
+    /// the repository. `requested_at` is when the work that ended it was
+    /// requested: the removal, or the add that was rejected.
+    Deregistering {
+        requested_at: String,
+        cause: DeregistrationCause,
+    },
+}
+
+impl Registration {
+    /// The state a repository's two ledger rows put it in: `added_at` from
+    /// its `repositories` row and `pending` from its `pending` row. This is
+    /// the only place that reads whether each row exists and whether the
+    /// pending row names a requester.
+    pub(crate) fn from_rows(added_at: Option<String>, pending: Option<Generation>) -> Self {
+        let pending = pending.map(|pending| (pending.requested_by, pending.requested_at));
+        match (added_at, pending) {
+            (None, None) => Self::Unregistered,
+            (Some(added_at), Some((Some(requested_by), requested_at))) => Self::Pending {
                 requested_by,
-                requested_at: String::new(),
+                requested_at,
+                added_at,
             },
-            requested_at_unix,
+            (Some(added_at), None) => Self::Registered {
+                added_at,
+                restore_requested_at: None,
+            },
+            (Some(added_at), Some((None, requested_at))) => Self::Registered {
+                added_at,
+                restore_requested_at: Some(requested_at),
+            },
+            (None, Some((None, requested_at))) => Self::Deregistering {
+                requested_at,
+                cause: DeregistrationCause::Removed,
+            },
+            (None, Some((Some(_), requested_at))) => Self::Deregistering {
+                requested_at,
+                cause: DeregistrationCause::Rejected,
+            },
         }
     }
 
-    pub(crate) fn new(generation: Generation, requested_at_unix: i64) -> Self {
-        Self {
-            generation,
-            requested_at_unix,
-        }
+    /// Whether the repository is registered. A registration that is pending
+    /// verification is not yet registered, and restore work does not make a
+    /// registered repository any less so.
+    #[must_use]
+    pub fn is_registered(&self) -> bool {
+        matches!(self, Self::Registered { .. })
+    }
+
+    /// The work the seed owes this repository at `now_unix`, or `None` when
+    /// none is due.
+    pub(crate) fn step(&self, now_unix: i64) -> Result<Option<Step>, Error> {
+        Ok(match self {
+            Self::Unregistered
+            | Self::Registered {
+                restore_requested_at: None,
+                ..
+            } => None,
+            Self::Registered {
+                restore_requested_at: Some(_),
+                ..
+            } => Some(Step::Restore),
+            Self::Deregistering { .. } => Some(Step::Remove),
+            Self::Pending { requested_at, .. } => {
+                let age = now_unix.saturating_sub(parse_timestamp(requested_at)?);
+                Some(if age >= EXPIRED_AFTER_SECONDS {
+                    Step::Expire
+                } else {
+                    Step::VerifyAdd
+                })
+            }
+        })
     }
 }
 
@@ -48,19 +146,6 @@ pub(crate) enum Step {
     Expire,
     Restore,
     Remove,
-}
-
-#[must_use]
-pub(crate) fn plan(pending: &Pending, recorded: bool, now_unix: i64) -> Step {
-    if !recorded {
-        Step::Remove
-    } else if pending.generation.requested_by.is_none() {
-        Step::Restore
-    } else if now_unix.saturating_sub(pending.requested_at_unix) >= EXPIRED_AFTER_SECONDS {
-        Step::Expire
-    } else {
-        Step::VerifyAdd
-    }
 }
 
 /// Parse a repository ID given in its canonical `rad:z…` form.

@@ -16,8 +16,8 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use registry::{
-    Error, ErrorCode, ExplorerUrl, Host, NativePolicy, NativeScope, PublicUrl, Registry, Status,
-    Target, Verification, parse_rid,
+    Added, DeregistrationCause, Error, ErrorCode, ExplorerUrl, Host, NativePolicy, NativeScope,
+    PublicUrl, Registration, Registry, Removed, Status, Target, Verification, parse_rid,
 };
 use seed_radicle::{CancellationToken, Nid, Profile, Rid};
 use serde::{Deserialize, Serialize};
@@ -417,6 +417,37 @@ struct RemovedJson {
     removed: bool,
 }
 
+impl AddedJson {
+    fn new(rid: &Rid, signer: &Nid, added: Added) -> Self {
+        let (registered, added) = match added {
+            Added::Requested => (false, true),
+            Added::AlreadyPending => (false, false),
+            Added::AlreadyRegistered => (true, false),
+        };
+        Self {
+            rid: rid.to_string(),
+            signer: signer.to_string(),
+            registered,
+            added,
+        }
+    }
+}
+
+impl RemovedJson {
+    fn new(rid: &Rid, signer: &Nid, removed: Removed) -> Self {
+        let (registered, removed) = match removed {
+            Removed::Deregistering => (false, true),
+            Removed::NotRegistered => (false, false),
+        };
+        Self {
+            rid: rid.to_string(),
+            signer: signer.to_string(),
+            registered,
+            removed,
+        }
+    }
+}
+
 /// The client address Caddy recorded. Caddy replaces any client-supplied
 /// `X-Forwarded-For`, so exactly one address is expected; anything else is
 /// not recorded.
@@ -547,15 +578,7 @@ async fn apply(
                 Registry::open_existing(&config.ledger)?.add(&rid, &nid, cancellation)
             })
             .await?;
-            Ok(ok(
-                StatusCode::OK,
-                AddedJson {
-                    rid: added.rid.to_string(),
-                    signer: nid.to_string(),
-                    registered: added.registered,
-                    added: added.added,
-                },
-            ))
+            Ok(ok(StatusCode::OK, AddedJson::new(&rid, &nid, added)))
         }
         Action::Remove => {
             let removed = blocking(permit, move |cancellation| {
@@ -564,15 +587,7 @@ async fn apply(
                 registry.remove(&rid, &nid, &ReadOnlyNode(&profile), cancellation)
             })
             .await?;
-            Ok(ok(
-                StatusCode::OK,
-                RemovedJson {
-                    rid: removed.rid.to_string(),
-                    signer: nid.to_string(),
-                    registered: removed.registered,
-                    removed: removed.removed,
-                },
-            ))
+            Ok(ok(StatusCode::OK, RemovedJson::new(&rid, &nid, removed)))
         }
     }
 }
@@ -622,14 +637,53 @@ struct TargetJson {
     error_code: Option<ErrorCode>,
 }
 
+/// The status members that say what state the registration is in:
+/// `registered`, `added_at` and `pending`.
+fn registration_members(registration: Registration) -> (bool, Option<String>, Option<PendingJson>) {
+    let registered = registration.is_registered();
+    let (added_at, pending) = match registration {
+        Registration::Unregistered => (None, None),
+        Registration::Pending {
+            requested_at,
+            added_at,
+            ..
+        } => (
+            Some(added_at),
+            Some(PendingJson {
+                requested_at,
+                unverified: true,
+            }),
+        ),
+        Registration::Registered {
+            added_at,
+            restore_requested_at,
+        } => (
+            Some(added_at),
+            restore_requested_at.map(|requested_at| PendingJson {
+                requested_at,
+                unverified: false,
+            }),
+        ),
+        Registration::Deregistering {
+            requested_at,
+            cause,
+        } => (
+            None,
+            Some(PendingJson {
+                requested_at,
+                unverified: cause == DeregistrationCause::Rejected,
+            }),
+        ),
+    };
+    (registered, added_at, pending)
+}
+
 fn status_json(status: Status) -> StatusJson {
+    let (registered, added_at, pending) = registration_members(status.registration);
     StatusJson {
-        registered: status.registered,
-        added_at: status.added_at,
-        pending: status.pending.map(|pending| PendingJson {
-            requested_at: pending.requested_at,
-            unverified: pending.unverified,
-        }),
+        registered,
+        added_at,
+        pending,
         seeding: status.seeding.map(|seeding| SeedingJson {
             policy: seeding.policy,
             scope: seeding.scope,
@@ -662,14 +716,16 @@ mod tests {
     use axum::Router;
     use axum::body::Body;
     use axum::http::{HeaderMap, Method, Request, StatusCode};
-    use registry::{ExplorerUrl, Host, Registry};
+    use registry::{
+        Added, DeregistrationCause, ExplorerUrl, Host, Registration, Registry, Removed, Status,
+    };
     use seed_radicle::{CancellationToken, Nid, Rid};
     use serde_json::{Value, json};
     use tower::ServiceExt as _;
 
     use ssh_key::PrivateKey;
 
-    use super::{AuditSink, Config, Limits, router};
+    use super::{AddedJson, AuditSink, Config, Limits, RemovedJson, router, status_json};
     use crate::http::message::{Action, Authorization, Challenge, signed_text};
     use crate::http::testing::{Site, key, nid, sign};
 
@@ -1027,6 +1083,103 @@ mod tests {
             true,
         );
         assert!(!harness.site.ledger.exists());
+    }
+
+    #[test]
+    fn add_and_remove_outcomes_keep_their_json_members() {
+        let rid = Rid::from_str(RID).expect("RID");
+        let signer = Nid::from_str(NID).expect("NID");
+        let added = |outcome| serde_json::to_value(AddedJson::new(&rid, &signer, outcome)).ok();
+        let removed = |outcome| serde_json::to_value(RemovedJson::new(&rid, &signer, outcome)).ok();
+
+        assert_eq!(
+            added(Added::Requested),
+            Some(json!({"rid": RID, "signer": NID, "registered": false, "added": true}))
+        );
+        assert_eq!(
+            added(Added::AlreadyPending),
+            Some(json!({"rid": RID, "signer": NID, "registered": false, "added": false}))
+        );
+        assert_eq!(
+            added(Added::AlreadyRegistered),
+            Some(json!({"rid": RID, "signer": NID, "registered": true, "added": false}))
+        );
+        assert_eq!(
+            removed(Removed::Deregistering),
+            Some(json!({"rid": RID, "signer": NID, "registered": false, "removed": true}))
+        );
+        assert_eq!(
+            removed(Removed::NotRegistered),
+            Some(json!({"rid": RID, "signer": NID, "registered": false, "removed": false}))
+        );
+    }
+
+    #[test]
+    fn every_registration_state_keeps_its_status_members() {
+        let nid = Nid::from_str("z6MkrLMdcAhB15W2gjP2KYUrqJjr3VmP3HvpZPw3WcZxUr4t").expect("NID");
+        let added = "2020-01-02T03:04:05Z";
+        let requested = "2020-01-03T00:00:00Z";
+        let cases = [
+            (
+                Registration::Unregistered,
+                json!({"registered": false, "added_at": null, "pending": null}),
+            ),
+            (
+                Registration::Pending {
+                    requested_by: nid,
+                    requested_at: requested.to_owned(),
+                    added_at: added.to_owned(),
+                },
+                json!({"registered": false, "added_at": added,
+                    "pending": {"requested_at": requested, "unverified": true}}),
+            ),
+            (
+                Registration::Registered {
+                    added_at: added.to_owned(),
+                    restore_requested_at: None,
+                },
+                json!({"registered": true, "added_at": added, "pending": null}),
+            ),
+            (
+                Registration::Registered {
+                    added_at: added.to_owned(),
+                    restore_requested_at: Some(requested.to_owned()),
+                },
+                json!({"registered": true, "added_at": added,
+                    "pending": {"requested_at": requested, "unverified": false}}),
+            ),
+            (
+                Registration::Deregistering {
+                    requested_at: requested.to_owned(),
+                    cause: DeregistrationCause::Removed,
+                },
+                json!({"registered": false, "added_at": null,
+                    "pending": {"requested_at": requested, "unverified": false}}),
+            ),
+            (
+                Registration::Deregistering {
+                    requested_at: requested.to_owned(),
+                    cause: DeregistrationCause::Rejected,
+                },
+                json!({"registered": false, "added_at": null,
+                    "pending": {"requested_at": requested, "unverified": true}}),
+            ),
+        ];
+        for (registration, expected) in cases {
+            let name = format!("{registration:?}");
+            let status = status_json(Status {
+                registration,
+                seeding: None,
+                delegates: Vec::new(),
+                target: None,
+                url: None,
+            });
+            let mut body = serde_json::to_value(status).expect("status JSON");
+            for member in ["seeding", "delegates", "target", "url"] {
+                body.as_object_mut().expect("status object").remove(member);
+            }
+            assert_eq!(body, expected, "{name}");
+        }
     }
 
     #[test]

@@ -5,7 +5,7 @@ use time::OffsetDateTime;
 
 use crate::ledger::PendingRow;
 use crate::operations::acquire_lock;
-use crate::{Error, Generation, Node, Registry, Step, plan};
+use crate::{Error, Generation, Node, Registry, Step};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
@@ -256,7 +256,9 @@ impl Registry {
     }
 
     /// Plan and execute one pending row. Non-stopping failures become a
-    /// pending outcome; only stopping failures (see [`is_stopping`]) are `Err`.
+    /// pending outcome; only stopping failures (see [`is_stopping`]) are `Err`,
+    /// as is `corrupt-state` for a row whose registration has no work due,
+    /// which no row the ledger reads can be.
     pub(crate) fn reconcile_row<N: Node>(
         &self,
         node: &N,
@@ -264,12 +266,11 @@ impl Registry {
         timeout: Duration,
         cancellation: &CancellationToken,
     ) -> Result<Outcome, Error> {
-        let generation = &row.pending.generation;
-        let step = plan(
-            &row.pending,
-            row.recorded,
-            OffsetDateTime::now_utc().unix_timestamp(),
-        );
+        let generation = &row.generation;
+        let step = row
+            .registration
+            .step(OffsetDateTime::now_utc().unix_timestamp())?
+            .ok_or_else(|| Error::CorruptState("pending row has no work due".to_owned()))?;
         let action = match step {
             Step::VerifyAdd | Step::Expire => Action::Add,
             Step::Restore => Action::Restore,
@@ -425,8 +426,11 @@ mod tests {
     };
 
     use crate::fixture::{ledger_rows, ledger_sql};
-    use crate::ledger::{AddOutcome, now_timestamp};
-    use crate::{Action, Error, ErrorCode, Node, Outcome, Registry, ResultKind, Totals};
+    use crate::ledger::now_timestamp;
+    use crate::{
+        Action, Added, Error, ErrorCode, Node, Outcome, Registration, Registry, Removed,
+        ResultKind, Totals,
+    };
 
     static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
     const RID1: &str = "rad:z3gqcJUoA1n9HaHKufZs5FCSGazv5";
@@ -742,7 +746,7 @@ mod tests {
             .pending()
             .unwrap()
             .into_iter()
-            .map(|row| row.pending.generation)
+            .map(|row| row.generation)
         {
             assert!(registry.ledger.begin_rejection(&generation).unwrap());
         }
@@ -863,20 +867,24 @@ mod tests {
         assert_eq!(report.outcomes[1].result, ResultKind::Verified);
         let pending = registry.ledger.pending().unwrap();
         assert_eq!(pending.len(), 1);
-        assert_eq!(pending[0].pending.generation.rid, first);
-        assert!(pending[0].recorded);
+        assert_eq!(pending[0].generation.rid, first);
+        assert!(matches!(
+            pending[0].registration,
+            Registration::Pending { .. }
+        ));
 
         assert!(
             registry
                 .ledger
-                .begin_rejection(&pending[0].pending.generation)
+                .begin_rejection(&pending[0].generation)
                 .unwrap()
         );
-        assert!(
+        assert_eq!(
             registry
                 .ledger
                 .mark_remove(&second, &now_timestamp().unwrap())
-                .unwrap()
+                .unwrap(),
+            Removed::Deregistering
         );
         let node = UnsafeRemovalNode {
             unseeded: Mutex::new(Vec::new()),
@@ -915,7 +923,7 @@ mod tests {
         assert_eq!(*node.unseeded.lock().unwrap(), [first, second]);
         let pending = registry.ledger.pending().unwrap();
         assert_eq!(pending.len(), 1);
-        assert_eq!(pending[0].pending.generation.rid, second);
+        assert_eq!(pending[0].generation.rid, second);
         fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 
@@ -1060,7 +1068,7 @@ mod tests {
 
     fn settle_all(registry: &Registry) {
         for row in registry.ledger.pending().unwrap() {
-            assert!(registry.ledger.settle(&row.pending.generation).unwrap());
+            assert!(registry.ledger.settle(&row.generation).unwrap());
         }
     }
 
@@ -1237,22 +1245,21 @@ mod tests {
         let cancel = CancellationToken::new();
         registry.add(&rid(RID2), &nid(), &cancel).unwrap();
         settle_all(&registry);
-        assert!(
+        assert_eq!(
             registry
                 .ledger
                 .mark_remove(&rid(RID2), &now_timestamp().unwrap())
-                .unwrap()
+                .unwrap(),
+            Removed::Deregistering
         );
         let ledger = path.clone();
         let mut node = RecordingNode::new(&[NID]);
         node.hook = Some(Box::new(move |step, rid| {
             if step == "unseed" {
                 let readd = Registry::open(&ledger).unwrap();
-                assert!(
-                    readd
-                        .add(rid, &nid(), &CancellationToken::new())
-                        .unwrap()
-                        .added
+                assert_eq!(
+                    readd.add(rid, &nid(), &CancellationToken::new()).unwrap(),
+                    Added::Requested
                 );
             }
         }));
@@ -1286,7 +1293,7 @@ mod tests {
         let now = now_timestamp().unwrap();
         assert_eq!(
             registry.ledger.add(&rid(RID2), &nid(), &now).unwrap(),
-            AddOutcome::Added
+            Added::Requested
         );
         let ledger = path.clone();
         let readd_at = now.clone();
@@ -1296,7 +1303,7 @@ mod tests {
                 let readd = Registry::open(&ledger).unwrap();
                 assert_eq!(
                     readd.ledger.add(rid, &nid(), &readd_at).unwrap(),
-                    AddOutcome::Added
+                    Added::Requested
                 );
             }
         }));
@@ -1470,10 +1477,7 @@ mod tests {
         let cancel = CancellationToken::new();
         registry.add(&rid(RID1), &nid(), &cancel).unwrap();
         registry.add(&rid(RID2), &nid(), &cancel).unwrap();
-        let removal = registry.ledger.pending().unwrap()[1]
-            .pending
-            .generation
-            .clone();
+        let removal = registry.ledger.pending().unwrap()[1].generation.clone();
         assert!(registry.ledger.begin_rejection(&removal).unwrap());
         let node = BudgetNode {
             budgets: Mutex::new(Vec::new()),

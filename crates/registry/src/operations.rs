@@ -12,25 +12,30 @@ use seed_radicle::{
 };
 use serde::Serialize;
 
-use crate::Error;
-use crate::ledger::{AddOutcome, Ledger, now_timestamp};
+use crate::ledger::{Ledger, now_timestamp, removable};
+use crate::{Error, Registration};
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Added {
-    pub rid: Rid,
-    /// Whether the repository's registration is complete: a `repositories` row
-    /// and no add awaiting verification.
-    pub registered: bool,
-    pub added: bool,
+/// What an add found and did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Added {
+    /// This call recorded a new registration, which now awaits verification.
+    Requested,
+    /// This signer's registration already awaits verification; nothing
+    /// changed.
+    AlreadyPending,
+    /// The repository is already registered; nothing changed.
+    AlreadyRegistered,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Removed {
-    pub rid: Rid,
-    /// Whether the repository's registration is complete: a `repositories` row
-    /// and no add awaiting verification.
-    pub registered: bool,
-    pub removed: bool,
+/// What a remove found and did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Removed {
+    /// This call ended the registration; the seed now has the repository to
+    /// remove.
+    Deregistering,
+    /// The repository was unregistered or already deregistering; nothing
+    /// changed.
+    NotRegistered,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -38,12 +43,6 @@ pub struct Imported {
     pub imported: Vec<Rid>,
     pub skipped: Vec<Rid>,
     pub pending: Vec<Rid>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PendingStatus {
-    pub requested_at: String,
-    pub unverified: bool,
 }
 
 /// An explicit native seed policy, serialized as `allow` or `block`.
@@ -93,11 +92,7 @@ pub struct TargetStatus {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Status {
-    /// Whether the repository's registration is complete: a `repositories` row
-    /// and no add awaiting verification.
-    pub registered: bool,
-    pub added_at: Option<String>,
-    pub pending: Option<PendingStatus>,
+    pub registration: Registration,
     pub seeding: Option<SeedingStatus>,
     pub delegates: Vec<DelegateStatus>,
     pub target: Option<TargetStatus>,
@@ -269,9 +264,9 @@ impl Registry {
         })
     }
 
-    /// The repositories whose registration is complete, in RID order: a
-    /// `repositories` row with no add awaiting verification. Reads through a read-only
-    /// connection and never writes.
+    /// The registered repositories, in RID order: those whose
+    /// [`Registration`] is registered. Reads through a read-only connection
+    /// and never writes.
     ///
     /// # Errors
     ///
@@ -322,12 +317,12 @@ impl Registry {
 
     /// Record a delegate's request that a repository belong to `WeForge`.
     ///
-    /// A new registration answers `registered: false`, `added: true`. Adding a
-    /// repository whose registration is complete changes nothing and answers
-    /// `registered: true`; a repeat by the signer whose add is pending changes
-    /// nothing and answers `registered: false`. Another signer's add while one
-    /// is unverified is refused, because reconciliation verifies only the
-    /// first signer.
+    /// A new registration is [`Added::Requested`]. Adding a registered
+    /// repository changes nothing and is [`Added::AlreadyRegistered`]; a
+    /// repeat by the signer whose add is pending changes nothing and is
+    /// [`Added::AlreadyPending`]. Another signer's add while one is
+    /// unverified is refused, because reconciliation verifies only the first
+    /// signer.
     ///
     /// # Errors
     ///
@@ -343,15 +338,14 @@ impl Registry {
         if cancellation.is_cancelled() {
             return Err(interrupted());
         }
-        let outcome = self.ledger.add(rid, signer, &now_timestamp()?)?;
-        Ok(Added {
-            rid: *rid,
-            registered: outcome == AddOutcome::Registered,
-            added: outcome == AddOutcome::Added,
-        })
+        self.ledger.add(rid, signer, &now_timestamp()?)
     }
 
     /// Authorize and durably mark removal using the node's local identity.
+    ///
+    /// Removing a registered repository is [`Removed::Deregistering`]. A
+    /// repository that is unregistered or already deregistering changes
+    /// nothing, makes no node call and is [`Removed::NotRegistered`].
     ///
     /// # Errors
     ///
@@ -367,24 +361,8 @@ impl Registry {
         if cancellation.is_cancelled() {
             return Err(interrupted());
         }
-        let (repository, pending) = self.ledger.entry(rid)?;
-        if repository.is_none() {
-            return Ok(Removed {
-                rid: *rid,
-                registered: false,
-                removed: false,
-            });
-        }
-        if let Some(pending) = pending {
-            return if pending.generation.requested_by.is_some() {
-                Err(Error::UnverifiedAdd(
-                    "repository add is not yet verified".to_owned(),
-                ))
-            } else {
-                Err(Error::ReconciliationPending(
-                    "repository has unfinished reconciliation".to_owned(),
-                ))
-            };
+        if !removable(&self.ledger.registration(rid)?)? {
+            return Ok(Removed::NotRegistered);
         }
         if cancellation.is_cancelled() {
             return Err(interrupted());
@@ -403,12 +381,7 @@ impl Registry {
         if cancellation.is_cancelled() {
             return Err(interrupted());
         }
-        let removed = self.ledger.mark_remove(rid, &now_timestamp()?)?;
-        Ok(Removed {
-            rid: *rid,
-            registered: false,
-            removed,
-        })
+        self.ledger.mark_remove(rid, &now_timestamp()?)
     }
 
     /// Import every explicit native allow policy under the reconcile lock.
@@ -483,7 +456,7 @@ impl Registry {
                 "target RID does not match status RID".to_owned(),
             ));
         }
-        let (repository, pending) = self.ledger.entry(rid)?;
+        let registration = self.ledger.registration(rid)?;
         if !profile.home().is_dir() {
             return Err(Error::RadicleCommandFailed(format!(
                 "Radicle home is not a directory: {}",
@@ -531,17 +504,8 @@ impl Registry {
                 ))
             })
             .transpose()?;
-        let registered = repository.is_some()
-            && pending
-                .as_ref()
-                .is_none_or(|pending| pending.generation.requested_by.is_none());
         Ok(Status {
-            registered,
-            added_at: repository.map(|(_, added_at)| added_at),
-            pending: pending.map(|pending| PendingStatus {
-                requested_at: pending.generation.requested_at,
-                unverified: pending.generation.requested_by.is_some(),
-            }),
+            registration,
             seeding,
             delegates,
             target,
@@ -566,10 +530,12 @@ mod tests {
     };
 
     use crate::fixture::{CREATOR, Graph, OTHER, ledger_rows, ledger_sql, temp_dir};
-    use crate::{Error, ErrorCode, ExplorerUrl, Host, PublicUrl};
+    use crate::{
+        DeregistrationCause, Error, ErrorCode, ExplorerUrl, Host, PublicUrl, Registration,
+    };
 
     use super::{
-        DelegateStatus, NativePolicy, NativeScope, Node, PendingStatus, Registry, SeedingStatus,
+        Added, DelegateStatus, NativePolicy, NativeScope, Node, Registry, Removed, SeedingStatus,
         TargetStatus, Verification, target_status,
     };
 
@@ -651,13 +617,7 @@ mod tests {
         let registry = Registry::open(directory.join("ledger.sqlite3")).unwrap();
         let nid = Nid::from_str(CREATOR).unwrap();
         registry.add(rid, &nid, &CancellationToken::new()).unwrap();
-        let generation = registry
-            .ledger
-            .pending()
-            .unwrap()
-            .remove(0)
-            .pending
-            .generation;
+        let generation = registry.ledger.pending().unwrap().remove(0).generation;
         assert!(registry.ledger.settle(&generation).unwrap());
         registry
     }
@@ -701,8 +661,7 @@ mod tests {
         let repeated = registry
             .add(&rid, &Nid::from_str(OTHER).unwrap(), &cancel)
             .unwrap();
-        assert!(!repeated.registered);
-        assert!(!repeated.added);
+        assert_eq!(repeated, Added::AlreadyPending);
         assert_eq!(ledger_rows(&ledger), before);
         fs::remove_dir_all(directory).unwrap();
     }
@@ -716,22 +675,16 @@ mod tests {
         let cancel = CancellationToken::new();
 
         let first = registry.add(&rid, &creator, &cancel).unwrap();
-        assert_eq!((first.registered, first.added), (false, true));
+        assert_eq!(first, Added::Requested);
         let repeated = registry.add(&rid, &creator, &cancel).unwrap();
-        assert_eq!((repeated.registered, repeated.added), (false, false));
+        assert_eq!(repeated, Added::AlreadyPending);
 
-        let generation = registry
-            .ledger
-            .pending()
-            .unwrap()
-            .remove(0)
-            .pending
-            .generation;
+        let generation = registry.ledger.pending().unwrap().remove(0).generation;
         assert!(registry.ledger.settle(&generation).unwrap());
         let other = registry
             .add(&rid, &Nid::from_str(OTHER).unwrap(), &cancel)
             .unwrap();
-        assert_eq!((other.registered, other.added), (true, false));
+        assert_eq!(other, Added::AlreadyRegistered);
         fs::remove_dir_all(directory).unwrap();
     }
 
@@ -746,38 +699,66 @@ mod tests {
             .unwrap();
 
         let pending = status_of(&registry, &graph, None).unwrap();
-        assert!(!pending.registered);
-        assert!(pending.added_at.is_some());
-        assert!(
-            pending
-                .pending
-                .as_ref()
-                .is_some_and(|pending| pending.unverified)
-        );
+        assert!(matches!(
+            pending.registration,
+            Registration::Pending { requested_by, .. } if requested_by == nid
+        ));
 
-        let generation = registry
-            .ledger
-            .pending()
-            .unwrap()
-            .remove(0)
-            .pending
-            .generation;
+        let generation = registry.ledger.pending().unwrap().remove(0).generation;
         assert!(registry.ledger.settle(&generation).unwrap());
         let complete = status_of(&registry, &graph, None).unwrap();
-        assert!(complete.registered);
-        assert_eq!(complete.pending, None);
+        assert!(matches!(
+            complete.registration,
+            Registration::Registered {
+                restore_requested_at: None,
+                ..
+            }
+        ));
 
         registry
             .ledger
             .mark_restore(&crate::ledger::now_timestamp().unwrap())
             .unwrap();
         let restoring = status_of(&registry, &graph, None).unwrap();
-        assert!(restoring.registered);
-        assert!(
-            restoring
-                .pending
-                .as_ref()
-                .is_some_and(|pending| !pending.unverified)
+        assert!(matches!(
+            restoring.registration,
+            Registration::Registered {
+                restore_requested_at: Some(_),
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn status_reports_a_repository_that_is_deregistering_with_its_cause() {
+        let graph = Graph::new("status-deregistering");
+        let ledger = graph.root.join("ledger.sqlite3");
+        let registry = Registry::open(&ledger).unwrap();
+        let requested_at = "2026-09-24T12:00:00Z";
+        let rid = graph.rid;
+
+        ledger_sql(
+            &ledger,
+            &format!("INSERT INTO pending VALUES ('{rid}', NULL, '{requested_at}')"),
+        );
+        assert_eq!(
+            status_of(&registry, &graph, None).unwrap().registration,
+            Registration::Deregistering {
+                requested_at: requested_at.to_owned(),
+                cause: DeregistrationCause::Removed,
+            }
+        );
+
+        ledger_sql(
+            &ledger,
+            &format!("UPDATE pending SET requested_by = '{CREATOR}'"),
+        );
+        assert_eq!(
+            status_of(&registry, &graph, None).unwrap().registration,
+            Registration::Deregistering {
+                requested_at: requested_at.to_owned(),
+                cause: DeregistrationCause::Rejected,
+            }
         );
     }
 
@@ -798,11 +779,42 @@ mod tests {
             )
             .unwrap();
 
-        assert!(!removed.registered);
-        assert!(!removed.removed);
+        assert_eq!(removed, Removed::NotRegistered);
         assert_eq!(node.reads(), 0);
         assert_eq!(ledger_rows(&ledger), (Vec::new(), Vec::new()));
         fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn remove_of_a_deregistering_rid_succeeds_without_native_work() {
+        let rid = Rid::from_str(RID).unwrap();
+        for requester in ["NULL".to_owned(), format!("'{OTHER}'")] {
+            let directory = temp_dir("remove-deregistering");
+            let ledger = directory.join("ledger.sqlite3");
+            let registry = Registry::open(&ledger).unwrap();
+            ledger_sql(
+                &ledger,
+                &format!(
+                    "INSERT INTO pending VALUES ('{RID}', {requester}, '2026-09-24T12:00:00Z')"
+                ),
+            );
+            let before = ledger_rows(&ledger);
+            let node = IdentityNode::new(None);
+
+            let removed = registry
+                .remove(
+                    &rid,
+                    &Nid::from_str(CREATOR).unwrap(),
+                    &node,
+                    &CancellationToken::new(),
+                )
+                .unwrap();
+
+            assert_eq!(removed, Removed::NotRegistered, "{requester}");
+            assert_eq!(node.reads(), 0);
+            assert_eq!(ledger_rows(&ledger), before);
+            fs::remove_dir_all(directory).unwrap();
+        }
     }
 
     #[test]
@@ -845,8 +857,7 @@ mod tests {
             .remove(&rid, &nid, &node, &CancellationToken::new())
             .unwrap();
 
-        assert!(removed.removed);
-        assert!(!removed.registered);
+        assert_eq!(removed, Removed::Deregistering);
         assert_eq!(node.reads(), 1);
         let (repositories, pending) = ledger_rows(&ledger);
         assert!(repositories.is_empty());
@@ -918,14 +929,13 @@ mod tests {
 
         let status = status_of(&registry, &graph, None).unwrap();
 
-        assert!(!status.registered);
-        assert_eq!(status.added_at.as_ref(), Some(&repositories[0].1));
         assert_eq!(
-            status.pending,
-            Some(PendingStatus {
+            status.registration,
+            Registration::Pending {
+                requested_by: nid,
                 requested_at: pending[0].2.clone(),
-                unverified: true,
-            })
+                added_at: repositories[0].1.clone(),
+            }
         );
         assert_eq!(
             status.seeding,
@@ -996,8 +1006,7 @@ mod tests {
 
         let unloadable = status_of(&registry, &graph, None).unwrap();
         assert!(unloadable.delegates.is_empty());
-        assert!(!unloadable.registered);
-        assert_eq!(unloadable.pending, None);
+        assert_eq!(unloadable.registration, Registration::Unregistered);
 
         fs::remove_dir_all(&graph.storage).unwrap();
         let missing = status_of(&registry, &graph, None).unwrap();

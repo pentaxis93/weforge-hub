@@ -14,11 +14,13 @@ mod reconciler;
 mod worker;
 
 pub use error::{Error, ErrorCode};
-pub use model::{ExplorerUrl, Host, PublicUrl, Target, parse_nid, parse_rid};
-pub(crate) use model::{Generation, Pending, Step, plan};
+pub use model::{
+    DeregistrationCause, ExplorerUrl, Host, PublicUrl, Registration, Target, parse_nid, parse_rid,
+};
+pub(crate) use model::{Generation, Step};
 pub use operations::{
-    Added, DelegateStatus, Imported, NativePolicy, NativeScope, Node, PendingStatus, Registry,
-    Removed, SeedingStatus, Status, TargetStatus, Verification,
+    Added, DelegateStatus, Imported, NativePolicy, NativeScope, Node, Registry, Removed,
+    SeedingStatus, Status, TargetStatus, Verification,
 };
 pub use reconciler::{Action, Outcome, ReconcileReport, ResultKind, Totals};
 pub use worker::WorkOptions;
@@ -27,8 +29,8 @@ use std::path::Path;
 
 use seed_radicle::Rid;
 
-/// The repositories whose registration is complete, in RID order: the
-/// registry's read-only query for readers such as usage statistics.
+/// The registered repositories, in RID order: the registry's read-only query
+/// for readers such as usage statistics.
 ///
 /// # Errors
 ///
@@ -44,9 +46,10 @@ mod tests {
     use std::str::FromStr as _;
 
     use super::{
-        Error, ErrorCode, ExplorerUrl, Host, Pending, PublicUrl, Step, Target, parse_nid,
-        parse_rid, plan,
+        DeregistrationCause, Error, ErrorCode, ExplorerUrl, Generation, Host, PublicUrl,
+        Registration, Step, Target, parse_nid, parse_rid,
     };
+    use crate::model::parse_timestamp;
     use seed_radicle::{Nid, Rid};
 
     const RID: &str = "rad:z6k5SHCkrAeE5ZMJiURaLvBkEN3c";
@@ -328,19 +331,114 @@ mod tests {
         }
     }
 
-    #[test]
-    fn plan_covers_every_pending_and_ledger_state() {
-        let rid = Rid::from_str(RID).unwrap();
-        let nid = Nid::from_str(NID).unwrap();
-        let fresh = Pending::for_test(rid, Some(nid), 900);
-        let expired = Pending::for_test(rid, Some(nid), 100);
-        let restore = Pending::for_test(rid, None, 900);
+    const ADDED: &str = "2026-09-24T12:00:00Z";
+    const REQUESTED: &str = "2026-09-25T08:30:00Z";
 
-        assert_eq!(plan(&fresh, true, 1_000), Step::VerifyAdd);
-        assert_eq!(plan(&expired, true, 604_900), Step::Expire);
-        assert_eq!(plan(&restore, true, 1_000), Step::Restore);
-        assert_eq!(plan(&fresh, false, 1_000), Step::Remove);
-        assert_eq!(plan(&restore, false, 1_000), Step::Remove);
+    fn pending_row(requested_by: Option<Nid>) -> Generation {
+        Generation {
+            rid: Rid::from_str(RID).unwrap(),
+            requested_by,
+            requested_at: REQUESTED.to_owned(),
+        }
+    }
+
+    /// Every combination of the two ledger rows, with the state it is.
+    fn every_state() -> [Registration; 6] {
+        let nid = Nid::from_str(NID).unwrap();
+        let added = || Some(ADDED.to_owned());
+        [
+            Registration::from_rows(None, None),
+            Registration::from_rows(added(), Some(pending_row(Some(nid)))),
+            Registration::from_rows(added(), None),
+            Registration::from_rows(added(), Some(pending_row(None))),
+            Registration::from_rows(None, Some(pending_row(None))),
+            Registration::from_rows(None, Some(pending_row(Some(nid)))),
+        ]
+    }
+
+    #[test]
+    fn registration_names_every_combination_of_the_two_ledger_rows() {
+        let expected = [
+            Registration::Unregistered,
+            Registration::Pending {
+                requested_by: Nid::from_str(NID).unwrap(),
+                requested_at: REQUESTED.to_owned(),
+                added_at: ADDED.to_owned(),
+            },
+            Registration::Registered {
+                added_at: ADDED.to_owned(),
+                restore_requested_at: None,
+            },
+            Registration::Registered {
+                added_at: ADDED.to_owned(),
+                restore_requested_at: Some(REQUESTED.to_owned()),
+            },
+            Registration::Deregistering {
+                requested_at: REQUESTED.to_owned(),
+                cause: DeregistrationCause::Removed,
+            },
+            Registration::Deregistering {
+                requested_at: REQUESTED.to_owned(),
+                cause: DeregistrationCause::Rejected,
+            },
+        ];
+
+        assert_eq!(every_state(), expected);
+        assert_eq!(
+            every_state().map(|state| state.is_registered()),
+            [false, false, true, true, false, false]
+        );
+    }
+
+    #[test]
+    fn step_is_the_work_due_in_every_state() {
+        let now = parse_timestamp(REQUESTED).unwrap() + 60;
+
+        assert_eq!(
+            every_state().map(|state| state.step(now).unwrap()),
+            [
+                None,
+                Some(Step::VerifyAdd),
+                None,
+                Some(Step::Restore),
+                Some(Step::Remove),
+                Some(Step::Remove),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_pending_add_expires_seven_days_after_its_request() {
+        let [_, pending, ..] = every_state();
+        let requested = parse_timestamp(REQUESTED).unwrap();
+        let week = 7 * 24 * 60 * 60;
+
+        assert_eq!(
+            pending.step(requested + week - 1).unwrap(),
+            Some(Step::VerifyAdd)
+        );
+        assert_eq!(pending.step(requested + week).unwrap(), Some(Step::Expire));
+        assert_eq!(
+            pending.step(requested - 3600).unwrap(),
+            Some(Step::VerifyAdd),
+            "a clock behind the request"
+        );
+        assert_eq!(pending.step(i64::MAX).unwrap(), Some(Step::Expire));
+        assert_eq!(pending.step(i64::MIN).unwrap(), Some(Step::VerifyAdd));
+    }
+
+    #[test]
+    fn a_pending_add_with_an_unreadable_request_time_is_corrupt() {
+        let pending = Registration::Pending {
+            requested_by: Nid::from_str(NID).unwrap(),
+            requested_at: "yesterday".to_owned(),
+            added_at: ADDED.to_owned(),
+        };
+
+        assert_eq!(
+            pending.step(0).map_err(|error| error.code()),
+            Err(ErrorCode::CorruptState)
+        );
     }
 
     #[test]
