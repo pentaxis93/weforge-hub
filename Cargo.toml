@@ -1,5 +1,6 @@
 [workspace]
 members = [
+    "crates/registry",
     "crates/seed-radicle",
     "crates/status-bridge",
     "crates/test-fixture",
