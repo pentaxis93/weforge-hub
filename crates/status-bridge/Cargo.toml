@@ -1,0 +1,23 @@
+[package]
+name = "status-bridge"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "radicle-status-bridge"
+path = "src/main.rs"
+
+[[bin]]
+name = "status-bridge-test-probe"
+path = "src/bin/status-bridge-test-probe.rs"
+test = false
+bench = false
+
+[dependencies]
+serde_json.workspace = true
+
+[lints]
+workspace = true

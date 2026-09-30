@@ -1,6 +1,7 @@
 [workspace]
 members = [
     "crates/test-fixture",
+    "crates/status-bridge",
 ]
 resolver = "3"
 

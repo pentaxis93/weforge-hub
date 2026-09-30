@@ -1,0 +1,33 @@
+[Unit]
+Description=Example Radicle node
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+User=radicle-node-example
+Group=radicle-node-example
+Environment=RAD_HOME=/srv/radicle-example
+Environment=RAD_PASSPHRASE=
+Environment=PATH=/opt/radicle/bin:/usr/bin
+ExecStart=/opt/radicle/bin/radicle-node --listen 0.0.0.0:8776 --force
+# The node directory has an inherited read ACL for HTTPD data. Strip that ACL
+# from each newly created administrative socket and restore its private mode.
+ExecStartPost=/bin/sh -c 'for attempt in $(seq 1 50); do if [ -S /srv/radicle-example/node/control.sock ]; then exec /usr/bin/setfacl -b /srv/radicle-example/node/control.sock; fi; sleep 0.1; done; exit 1'
+ExecStartPost=/usr/bin/chmod 0600 /srv/radicle-example/node/control.sock
+Restart=on-failure
+RestartSec=5
+UMask=0027
+LimitNOFILE=65536
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/srv/radicle-example
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+
+[Install]
+WantedBy=multi-user.target

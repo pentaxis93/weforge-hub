@@ -1,0 +1,15 @@
+[Unit]
+Description=Read-only Radicle node status socket
+
+[Socket]
+ListenStream=/run/radicle-status-example/control.sock
+SocketUser=radicle-http-example
+SocketGroup=radicle-http-example
+SocketMode=0600
+DirectoryMode=0755
+Accept=yes
+MaxConnections=32
+TriggerLimitIntervalSec=0
+
+[Install]
+WantedBy=sockets.target
