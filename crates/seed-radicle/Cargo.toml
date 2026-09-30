@@ -1,0 +1,19 @@
+[package]
+name = "weforge-seed-radicle"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+git2.workspace = true
+radicle.workspace = true
+rustix.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+weforge-test-fixture.workspace = true
+
+[lints]
+workspace = true
