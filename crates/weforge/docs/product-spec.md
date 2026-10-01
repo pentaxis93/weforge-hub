@@ -211,7 +211,7 @@ Exact progress wording and prompt details are illustrative.
 
 Public setup uses the WeForge seed's registry, the defined interface for adding
 and removing individual repositories and reading their status. Its contract is
-`weforge-seed-tools` `contracts/registry.md` (revision `55257d2`).
+this repository's `contracts/registry.md` at revision `55257d2`.
 The seed verifies its copy against the recorded initial commit before the CLI
 reports public readiness. Radicle handles repository transfer and native
 authorization; the creator's node must be able to connect to the seed.

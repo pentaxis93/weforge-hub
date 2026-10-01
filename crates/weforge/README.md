@@ -65,52 +65,66 @@ been made yet. The current code is not a published release.
 
 ## Build
 
-Rust 1.98.0 is pinned by `rust-toolchain.toml`. From this repository:
+`weforge` is one package in the [WeForge workspace](../../README.md), and Rust
+1.98.0 is pinned by the workspace's
+[`rust-toolchain.toml`](../../rust-toolchain.toml). From the repository root:
 
 ```sh
-cargo build
-cargo test
+export CARGO_BUILD_JOBS=2
+cargo build -p weforge
+cargo test -p weforge
 ```
 
 The executable is written to `target/debug/weforge`. For a release-mode local
-build, use `cargo build --release` and `target/release/weforge`.
+build, use `cargo build --release -p weforge` and `target/release/weforge`.
 
 ## Use
+
+Run the tool example from the repository root.
 
 Install or repair the tools WeForge uses:
 
 ```sh
-cargo run -- tools --json
+cargo run -p weforge -- tools --json
 ```
+
+For the creation and resume examples, assume the workspace clone is named
+`weforge` and run from its parent directory; `my-project` will be created
+beside it.
 
 Create a private project interactively:
 
 ```sh
-cargo run -- new my-project --private
+cargo run --manifest-path weforge/crates/weforge/Cargo.toml -- \
+  new my-project --private
 ```
 
 For noninteractive use, provide an alias when no Radicle identity exists and
 request JSON output if useful:
 
 ```sh
-cargo run -- new my-project --private --alias alice --json
+cargo run --manifest-path weforge/crates/weforge/Cargo.toml -- \
+  new my-project --private --alias alice --json
 ```
 
 Resume the same setup either from its parent directory or from inside the
 created repository:
 
 ```sh
-cargo run -- new my-project
+cargo run --manifest-path weforge/crates/weforge/Cargo.toml -- new my-project
 cd my-project
-cargo run --manifest-path ../Cargo.toml -- init
+cargo run --manifest-path ../weforge/crates/weforge/Cargo.toml -- init
 ```
 
 Adopt an existing Git project while preserving its current files, history,
-branch, remotes, upstream, push defaults and staging:
+branch, remotes, upstream, push defaults and staging.
+
+The adoption examples assume `existing-project` and the workspace clone
+`weforge` are sibling directories. From their parent directory:
 
 ```sh
 cd existing-project
-cargo run --manifest-path ../weforge-cli/Cargo.toml -- \
+cargo run --manifest-path ../weforge/crates/weforge/Cargo.toml -- \
   init --private --alias alice
 ```
 
@@ -145,11 +159,12 @@ commit, after which `weforge init` resumes the recorded setup.
 ### Public setup and removal
 
 To adopt publicly, use `--public` or accept the default Public choice. The
-production registry endpoint and seed node are built in:
+production registry endpoint and seed node are built in. From the same parent
+directory as the private adoption example:
 
 ```sh
 cd existing-project
-cargo run --manifest-path ../weforge-cli/Cargo.toml -- init --public --alias alice
+cargo run --manifest-path ../weforge/crates/weforge/Cargo.toml -- init --public --alias alice
 ```
 
 Public adoption saves its setup record before it changes the checkout, then
@@ -178,7 +193,8 @@ only for a registry URL with the literal `http://127.0.0.1` host. The effective
 registry binding is journaled so an unfinished setup cannot switch endpoints
 on resume. See [testing](docs/testing.md) for the loopback native setup.
 
-Run `cargo run -- new --help` or `cargo run -- init --help` for the supported
+Run `cargo run -p weforge -- new --help` or
+`cargo run -p weforge -- init --help` for the supported
 overrides, including external prerequisite/node management, key protection,
 manual commits, startup registration, and occupied scaffold paths. Generated
 projects include `CONTRIBUTING.md` and the `weforge-radicle` workflow skill.

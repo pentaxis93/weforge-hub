@@ -17,6 +17,10 @@ const EXPECTED_RUSTC: &str = "rustc 1.98.0 ";
 const INSTALLED_UNIT_DIR: &str = "/etc/systemd/system";
 const INSTALLED_RAD: &str = "/opt/radicle/bin/rad";
 const INSTALLED_STATUS_BRIDGE: &str = "/usr/local/libexec/weforge-seed/radicle-status-bridge";
+/// The packages qualification builds and tests: the seed's programs and the
+/// code they use. Qualification is a claim about the binaries installed on
+/// the seed; the `weforge` client has its own native suites and release.
+const QUALIFIED_PACKAGES: [&str; 3] = ["--workspace", "--exclude", "weforge"];
 
 #[derive(Debug, PartialEq, Eq)]
 struct QualificationArguments {
@@ -323,7 +327,8 @@ fn cargo() -> OsString {
 fn build_release(root: &Path) -> Result<(), String> {
     let output = command_output(
         Command::new(cargo())
-            .args(["build", "--locked", "--offline", "--release", "--workspace"])
+            .args(["build", "--locked", "--offline", "--release"])
+            .args(QUALIFIED_PACKAGES)
             .current_dir(root),
         Duration::from_mins(60),
     )?;
@@ -386,14 +391,9 @@ fn run_tests(
 ) -> Result<(TestTotals, Output), String> {
     let mut command = Command::new(cargo());
     command
-        .args([
-            "test",
-            "--locked",
-            "--offline",
-            "--workspace",
-            "--",
-            "--include-ignored",
-        ])
+        .args(["test", "--locked", "--offline"])
+        .args(QUALIFIED_PACKAGES)
+        .args(["--", "--include-ignored"])
         .current_dir(root)
         .env("WEFORGE_RAD_BIN", &arguments.rad_bin)
         .env("WEFORGE_HTTPD_BIN", &arguments.httpd_bin)
@@ -621,9 +621,48 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     use super::{
-        parse_arguments, parse_exec_start, parse_test_summaries, select_version_line, sha256,
-        unit_command,
+        QUALIFIED_PACKAGES, cargo, parse_arguments, parse_exec_start, parse_test_summaries,
+        select_version_line, sha256, unit_command,
     };
+
+    #[test]
+    fn qualification_selects_every_package_but_the_client() {
+        let output = std::process::Command::new(cargo())
+            .args([
+                "metadata",
+                "--format-version",
+                "1",
+                "--no-deps",
+                "--offline",
+            ])
+            .current_dir(env!("CARGO_MANIFEST_DIR"))
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let metadata: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        let [workspace, exclude, excluded] = QUALIFIED_PACKAGES;
+        assert_eq!((workspace, exclude), ("--workspace", "--exclude"));
+        let mut qualified: Vec<&str> = metadata["packages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|package| package["name"].as_str().unwrap())
+            .filter(|name| *name != excluded)
+            .collect();
+        qualified.sort_unstable();
+        assert_eq!(
+            qualified,
+            [
+                "observatory",
+                "registry",
+                "registry-cli",
+                "seed-radicle",
+                "status-bridge",
+                "test-fixture",
+                "xtask",
+            ]
+        );
+    }
 
     #[test]
     fn exec_start_parser_preserves_quoted_arguments() {

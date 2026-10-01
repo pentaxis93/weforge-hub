@@ -85,6 +85,7 @@ fn default_setup_waits_for_the_runner_then_starts_the_daemon_itself() {
 
 #[test]
 fn slow_artifact_status_respects_the_runner_wait_before_fallback() {
+    const SLOW_STATUS_FINISHED: &str = ".weforge-test-slow-status-finished";
     let f = Fixture::new();
     let bin = f.temp.path().join("weforge-tools");
     script(&bin.join("systemctl"), &systemctl_script(false));
@@ -98,6 +99,7 @@ if [ "$1" = node ] && [ "$2" = status ]; then
     sleep 0.05
   done
   sleep 5
+  : > "$RAD_HOME/{SLOW_STATUS_FINISHED}"
   exit 1
 fi
 exit 1"#
@@ -105,9 +107,11 @@ exit 1"#
     );
     let mut env = f.env();
     env.artifact_wait = Duration::from_secs(1);
-    let started = Instant::now();
     let ready = run(request(), &mut env).unwrap();
-    assert!(started.elapsed() < Duration::from_secs(5));
+    assert!(
+        !f.home.join(".radicle").join(SLOW_STATUS_FINISHED).exists(),
+        "setup waited for a status probe past the runner's wait"
+    );
     assert_eq!(ready.status, "ready");
     assert_eq!(
         ready.artifact_downloads,

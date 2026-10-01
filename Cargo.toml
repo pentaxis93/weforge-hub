@@ -6,6 +6,7 @@ members = [
     "crates/seed-radicle",
     "crates/status-bridge",
     "crates/test-fixture",
+    "crates/weforge",
     "xtask",
 ]
 resolver = "3"

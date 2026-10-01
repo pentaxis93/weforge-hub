@@ -1,15 +1,20 @@
 # Contributing
 
-Contributions should make the seed reliable to operate while preserving the
-observable behavior in its contracts. Keep the registry library usable by
-in-process callers and the status bridge independently installable.
+This repository holds the `weforge` command and the programs that run the
+WeForge seed. Contributions to the seed should make it reliable to operate while
+preserving the observable behavior in its contracts. Keep the registry library
+usable by in-process callers and the status bridge independently installable.
+Contributions to the command should serve the intent in its
+[product specification](crates/weforge/docs/product-spec.md).
 
 ## Prerequisites
 
 - Rust 1.98.0 with rustfmt and clippy, selected by
   [`rust-toolchain.toml`](rust-toolchain.toml), and a native C build toolchain;
-- Git;
-- OpenSSH `ssh-keygen` for the registry's signature tests;
+- Git and a POSIX `sh`;
+- OpenSSH `ssh-keygen` for the registry's signature tests and the `weforge`
+  command's identity tests, plus `ssh-agent` for the command's tests;
+- pseudo-terminals, which the `weforge` command's prompt tests open;
 - util-linux `unshare` with unprivileged user namespaces, or root, for the
   registry's native suite, which mounts the seed profile read-only;
 - the pinned Radicle 1.10.3 CLI and sibling `radicle-node` for native tests;
@@ -34,20 +39,22 @@ cargo clippy --all-targets -- -D warnings
 cargo test
 ```
 
-The default suite covers the libraries, CLI envelopes, reconciliation with a
-scripted node, storage checks, bridge framing, and qualification helpers.
-Native and installation suites are marked ignored so this run needs no live
-Radicle node or systemd installation.
+The default suite covers the seed's libraries, CLI envelopes, reconciliation
+with a scripted node, storage checks, bridge framing, and qualification
+helpers, and the `weforge` command's setup, preservation, recovery and registry
+client against fake native commands. Native and installation suites are marked
+ignored so this run needs no live Radicle node or systemd installation.
 
 ## Native suites
 
-Select the pinned binaries explicitly. To run every ignored test except the
-separate installation test:
+Select the pinned binaries explicitly. To run every ignored test of the seed's
+packages except the separate installation test:
 
 ```sh
 WEFORGE_RAD_BIN=/opt/radicle/bin/rad \
 WEFORGE_HTTPD_BIN=/opt/radicle-httpd/bin/radicle-httpd \
-  cargo test -- --ignored --skip documented_installation_boundary
+  cargo test --workspace --exclude weforge \
+  -- --ignored --skip documented_installation_boundary
 ```
 
 The suites create disposable profiles and loopback nodes. They exercise the
@@ -58,9 +65,11 @@ explicitly selected test; they do not silently skip it. `radicle-node` must be
 installed beside the selected `rad`.
 
 The unfiltered `cargo test -- --ignored` also selects the systemd installation
-test and therefore requires its prepared VM and opt-in environment below.
-Neither native development tests nor the default suite establish release
-qualification.
+test, which requires its prepared VM and opt-in environment below, and the
+`weforge` command's native suites, which need their own prerequisites. Those
+suites and their prerequisites are described in the command's
+[testing guide](crates/weforge/docs/testing.md#native-suites). Neither native
+development tests nor the default suite establish release qualification.
 
 ## Installation test and qualification
 
@@ -79,8 +88,8 @@ sudo env WEFORGE_SEED_TOOLS_INSTALL_TEST=1 \
 
 Before release, prepare each VM in the
 [qualification matrix](docs/compatibility.md#release-qualification), build the
-release, install the documented bridge, and run the complete suite through the
-qualifier from the clean checkout:
+release, install the documented bridge, and run the seed's complete suite
+through the qualifier from the clean checkout:
 
 ```sh
 sudo env WEFORGE_SEED_TOOLS_INSTALL_TEST=1 CARGO_NET_OFFLINE=true \
@@ -99,12 +108,16 @@ with the release evidence for that tree and VM.
 
 ## Contract-first changes
 
-The [contracts](contracts/) define the public interfaces. For a behavior
-change, update the relevant contract, add a focused test derived from it, and
-make the implementation and guide agree. Verify that the test detects the
-behavior it is meant to protect. Keep JSON envelopes and exit statuses in the
-CLI; library operations return typed results and errors. Changes to the shared
-Radicle boundary need native tests against the pinned CLI/node pair.
+The [contracts](contracts/) define the seed services' public interfaces. For a
+service behavior change, update the relevant contract, add a focused test derived
+from it, and make the implementation and guide agree. Verify that the test
+detects the behavior it is meant to protect. Keep JSON envelopes and exit
+statuses in the CLI; library operations return typed results and errors. Changes
+to the shared Radicle boundary need native tests against the pinned CLI/node pair.
+
+For a command behavior change, use the
+[product specification](crates/weforge/docs/product-spec.md) to establish the
+intended behavior, and make the tests, implementation and guide agree.
 
 Do not weaken a security, framing, timeout, native-authorization, or
 explicit-profile assertion to make a test pass. When the implementation and
@@ -113,11 +126,11 @@ change.
 
 ## Reporting defects
 
-Open a Radicle issue with `rad issue open`. Include the affected contract
-section, exact tool and dependency versions, command, exit status,
-stdout/stderr, and the smallest non-sensitive reproduction. Issues are public,
-so remove keys, private repository IDs, profile contents, hostnames, addresses,
-and service-account data before sharing logs.
+Open a Radicle issue with `rad issue open`. Include the affected contract or
+product specification section, exact tool and dependency versions, command,
+exit status, stdout/stderr, and the smallest non-sensitive reproduction. Issues
+are public, so remove keys, private repository IDs, profile contents, hostnames,
+addresses, and service-account data before sharing logs.
 
 ## Radicle patch workflow
 
@@ -125,9 +138,9 @@ The repository is published as `rad:zyT4ocmuv2yx1aT2B9CQVwtVoFzr`:
 
 ```sh
 rad clone rad:zyT4ocmuv2yx1aT2B9CQVwtVoFzr
-cd weforge-seed-tools
+cd weforge
 git switch -c contributor/topic
-# Make the contract-derived, tested change and commit it.
+# Make the intended, tested change and commit it.
 git push rad HEAD:refs/patches
 ```
 

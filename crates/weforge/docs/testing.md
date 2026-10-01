@@ -1,11 +1,34 @@
 # Testing WeForge CLI
 
-Run `cargo test` from the repository root for the default suite. It uses
+Run the Cargo commands below from the repository root with build concurrency
+limited on shared hosts:
+
+```sh
+export CARGO_BUILD_JOBS=2
+```
+
+Run `cargo test -p weforge` from the repository root for the command's default
+suite; `cargo test` there runs it together with the seed's suites. It uses
 isolated homes, fake native commands, real Git and native Radicle library types.
 Tests marked ignored need explicit native prerequisites; a default-suite pass
 does not exercise them.
 
-## Native test prerequisites
+## Native suites
+
+Two native suites cover the command: [tests/native.rs](../tests/native.rs)
+runs it against the verified Radicle bundles and artifact tools, and
+[tests/registry_native.rs](../tests/registry_native.rs) runs public setup and
+removal against a loopback registry. Run each from the repository root, one
+case at a time, once its prerequisites below are in place:
+
+```sh
+cargo test --locked -p weforge --test native -- --ignored --test-threads=1
+```
+
+The registry suite's command is under
+[Public setup against the registry](#public-setup-against-the-registry).
+
+### Prerequisites of the native suite
 
 Use disposable homes and Radicle profiles, isolated nodes and test repositories.
 Keep the operator's profile and services out of these runs. A local Radicle push
@@ -47,14 +70,16 @@ before release, like the live seed run.
 After provisioning, run a focused case, for example:
 
 ```sh
-cargo test --test native append_existing_private_end_to_end_1_10_3 -- --ignored --exact
+cargo test -p weforge --test native append_existing_private_end_to_end_1_10_3 -- --ignored --exact
 ```
 
 Other cases in [tests/native.rs](../tests/native.rs) cover identity protection,
 private creation, adoption, recovery and node management. The legacy 1.10.2 case
-needs its own archive; inspect the case's prerequisites before running it.
+needs its own archive and adjacent `.sig` file at
+`/tmp/weforge-radicle-1.10.2-verify/radicle-1.10.2-x86_64-unknown-linux-musl.tar.xz`,
+from the same release location; the case checks its SHA-256 and detached signature.
 
-## Public setup against the registry
+### Public setup against the registry
 
 [tests/registry_native.rs](../tests/registry_native.rs) drives the built
 `weforge` against a loopback `seed-registry`, a `seed-list work` reconciler and
@@ -71,12 +96,16 @@ seed.
 Prerequisites:
 
 - `WEFORGE_SEED_TOOLS_BIN`: an absolute directory holding `seed-registry` and
-  `seed-list`, built from `weforge-seed-tools` at `55257d2`. Build them from a
-  clean clone, never from a working checkout:
+  `seed-list`, built from this repository at `55257d2`. That revision predates
+  the history on `main`; Radicle patch `445b8f5` keeps it fetchable, so a clone
+  that has fetched the patch has it. Build them in a fresh repository, never in
+  a working checkout:
 
   ```sh
-  git clone /absolute/path/to/weforge-seed-tools /tmp/wst-5525
-  git -C /tmp/wst-5525 checkout --detach 55257d2
+  git init -q /tmp/wst-5525
+  git -C /tmp/wst-5525 fetch -q /absolute/path/to/weforge \
+    55257d2b3815c23d8075402b894354edd463580a
+  git -C /tmp/wst-5525 checkout -q --detach FETCH_HEAD
   (cd /tmp/wst-5525 && CARGO_BUILD_JOBS=2 cargo build --release --locked)
   ```
 
@@ -95,11 +124,11 @@ Every case is ignored by default and stops with a "missing prerequisite"
 message when a variable is unset. Run the cases one at a time:
 
 ```sh
-cargo build --locked
+cargo build --locked -p weforge
 WEFORGE_SEED_TOOLS_BIN=/tmp/wst-5525/target/release \
 WEFORGE_RADICLE_BIN=/tmp/wst-bin/radicle-1.10.3/bin \
 WEFORGE_ARTIFACT_BIN=/tmp/wst-bin/radicle-artifact-0.20.0 \
-  cargo test --locked --test registry_native -- --ignored --test-threads=1
+  cargo test --locked -p weforge --test registry_native -- --ignored --test-threads=1
 ```
 
 A pass qualifies the client against a loopback registry and disposable nodes.

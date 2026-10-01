@@ -329,7 +329,7 @@ fn profile_child() {
         .unwrap();
         radicle::crypto::ssh::agent::Agent::connect()
             .unwrap()
-            .register(&key, "disposable-test".into())
+            .register(&key)
             .unwrap();
         return;
     }
