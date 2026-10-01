@@ -1,0 +1,144 @@
+{
+  "version": "1.10.3",
+  "commit": "7e1cb406bb935c3de008d2171e8961f57b4336ea",
+  "fetched": "2026-09-15",
+  "signers": [
+    {
+      "name": "cloudhead",
+      "key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIL460KIEccS4881p7PPpiiQBsxF+H5tgC6De6crw9rbU",
+      "fingerprint": "SHA256:iTDjRHSIaoL8dpHbQ0mv+y0IQqPufGl2hQwk4TbXFlw",
+      "sources": [
+        "https://radicle.dev/install lines 9 and 130",
+        "https://raw.githubusercontent.com/radicle-dev/heartwood/master/.gitsigners line 1"
+      ]
+    },
+    {
+      "name": "fintan",
+      "key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEFsaRqAJ1r6bBFwlcWzJKN7DdjItQDumCNc0wqw6Dvk",
+      "fingerprint": "SHA256:vV38nW5eSWfTMITdAoMCBOFzEEr0bDMXjSWHpwrpsKY",
+      "sources": [
+        "https://radicle.dev/install lines 10 and 131",
+        "https://raw.githubusercontent.com/radicle-dev/heartwood/master/.gitsigners fetched 2026-09-15 (project signer registry; this release key is not present there)"
+      ]
+    },
+    {
+      "name": "Lorenz Leutgeb",
+      "key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFhK7CqgIIbSthoNn8ea32krOnMzC807Z+PpBkR2YOVj",
+      "fingerprint": "SHA256:xX6bpr+AeF5G0wIvU8nLisgYRM6XjQVNJs3hkMGt+T0",
+      "sources": [
+        "https://radicle.dev/install lines 11 and 132",
+        "https://raw.githubusercontent.com/radicle-dev/heartwood/master/.gitsigners line 12"
+      ]
+    }
+  ],
+  "artifacts": [
+    {
+      "target": "x86_64-unknown-linux-musl",
+      "url": "https://files.radicle.dev/releases/1.10.3/radicle-1.10.3-x86_64-unknown-linux-musl.tar.xz",
+      "sha256": "3d78e3ffc17f9e6eca7fcd3acc439f2252060532eb457cf17f2747fed4cc6751"
+    },
+    {
+      "target": "aarch64-unknown-linux-musl",
+      "url": "https://files.radicle.dev/releases/1.10.3/radicle-1.10.3-aarch64-unknown-linux-musl.tar.xz",
+      "sha256": "822c1ea1da7dd3a2a7f98da6d93b95359b5b9b0e302b8535bea377a2441e596f"
+    },
+    {
+      "target": "x86_64-apple-darwin",
+      "url": "https://files.radicle.dev/releases/1.10.3/radicle-1.10.3-x86_64-apple-darwin.tar.xz",
+      "sha256": "4238883747a281130fbc2af28cf9bf97fa1fd10a5efdd9081aca8d7c82c6156d"
+    },
+    {
+      "target": "aarch64-apple-darwin",
+      "url": "https://files.radicle.dev/releases/1.10.3/radicle-1.10.3-aarch64-apple-darwin.tar.xz",
+      "sha256": "b57f8832597eaf56fde18cce6c901521c8ea7d4e604005b5c1257453605a9439"
+    }
+  ],
+  "artifact_tools": {
+    "version": "0.20.0",
+    "accepted_versions": ["0.20.0"],
+    "radicle_crate": "0.25.1",
+    "source": {
+      "repository": "rad:z4VYyJ9KuwMNkXGQnmKuGPGKw3inv",
+      "tag": "releases/0.20.0",
+      "commit": "3010f3da67668ec3b6e5a423a00d17b6e653e4be",
+      "release": "b49aa41f1a11ad53f47245dd946cb4a48828ee5e",
+      "delegate": "did:key:z6MktwkohCx8aHZ1QCjVZUiLmX92oPZFxRiFZkbq32Tk5Tkm",
+      "fetched": "2026-09-28",
+      "sources": [
+        "Downloaded over HTTPS from https://files.radicle.dev/releases/radicle-artifact/0.20.0/ on 2026-09-28",
+        "each CID equals the AddArtifact CID in release b49aa41f1a11ad53f47245dd946cb4a48828ee5e of rad:z4VYyJ9KuwMNkXGQnmKuGPGKw3inv; all 17 release changes verify against the delegate key",
+        "identity revision f29bf910622dd25e9eb16324b726605defbafc92 lists the delegate as sole delegate, threshold 1"
+      ]
+    },
+    "targets": [
+      {
+        "target": "x86_64-unknown-linux-musl",
+        "binaries": [
+          {
+            "name": "rad-artifact",
+            "url": "https://files.radicle.dev/releases/radicle-artifact/0.20.0/rad-artifact_0.20.0_x86_64-unknown-linux-musl",
+            "sha256": "46c4556a06046328a8bd3a1b2b145a031a243b1a4ced1676e944a01c25893b00",
+            "cid": "bafkr4ic6qhlwp6uwav2djstqkyxogigmxmyq3fgehfciicw7etkzighy5u"
+          },
+          {
+            "name": "rad-artifact-node",
+            "url": "https://files.radicle.dev/releases/radicle-artifact/0.20.0/rad-artifact-node_0.20.0_x86_64-unknown-linux-musl",
+            "sha256": "1fe6d454d22c8a589a3ef9b0e48947b5fa939fedf24ca2b84078d77801fa1951",
+            "cid": "bafkr4idcrpo2gfdo32gvqjjsoepowabrzmubkc4gfnuifsorzgimfim65y"
+          }
+        ]
+      },
+      {
+        "target": "aarch64-unknown-linux-musl",
+        "binaries": [
+          {
+            "name": "rad-artifact",
+            "url": "https://files.radicle.dev/releases/radicle-artifact/0.20.0/rad-artifact_0.20.0_aarch64-unknown-linux-musl",
+            "sha256": "46b2a710e436182f77515129723718933bd4b98babe10c0bc2b675e853f4ba37",
+            "cid": "bafkr4ifwmwknvxlsmqlfbhzu5jd3r4bbz3lv2w27orm6ic7ejuqkjgb3yi"
+          },
+          {
+            "name": "rad-artifact-node",
+            "url": "https://files.radicle.dev/releases/radicle-artifact/0.20.0/rad-artifact-node_0.20.0_aarch64-unknown-linux-musl",
+            "sha256": "80374f2a4eacaf10a3eb1db7bf214482b3236214aeb43d6e6d0029c4c2fae0c6",
+            "cid": "bafkr4ifsxld47z3akvnuchhgry7w2p5qdqd2en2w3lvxkwzzosh7wmqlbu"
+          }
+        ]
+      },
+      {
+        "target": "x86_64-apple-darwin",
+        "binaries": [
+          {
+            "name": "rad-artifact",
+            "url": "https://files.radicle.dev/releases/radicle-artifact/0.20.0/rad-artifact_0.20.0_x86_64-apple-darwin",
+            "sha256": "60e30be47246d03b43e39aea93bbf51746ed9df3c90551e04b5c1f04ada8cf99",
+            "cid": "bafkr4iehpl5gskkew4mwkcq62b6epemvq77urmpoxlpx5rjndrtjoepn6q"
+          },
+          {
+            "name": "rad-artifact-node",
+            "url": "https://files.radicle.dev/releases/radicle-artifact/0.20.0/rad-artifact-node_0.20.0_x86_64-apple-darwin",
+            "sha256": "5df44c016f4696965472b4061c8a7256cc69d0bec528cf980655392d377de341",
+            "cid": "bafkr4ica4wu6jm22ly2pil3dba7ufx47s776hxb6ucye4yelqmpiw2466u"
+          }
+        ]
+      },
+      {
+        "target": "aarch64-apple-darwin",
+        "binaries": [
+          {
+            "name": "rad-artifact",
+            "url": "https://files.radicle.dev/releases/radicle-artifact/0.20.0/rad-artifact_0.20.0_aarch64-apple-darwin",
+            "sha256": "f8de3688d30c34c1037dd9ef51c02bcb08ffb05311364ee3a2b55393d846f28c",
+            "cid": "bafkr4ie5g4fcq7j5hcbabfp53rqfwaohnzd24gvmkv3mjbpanbvoow4txe"
+          },
+          {
+            "name": "rad-artifact-node",
+            "url": "https://files.radicle.dev/releases/radicle-artifact/0.20.0/rad-artifact-node_0.20.0_aarch64-apple-darwin",
+            "sha256": "40cd0c24b6b4ea5a294524f20dfcb39015ed36e537bbf5be950c533ea682b2d5",
+            "cid": "bafkr4ihpccov42vuvuzuwyl3hbphgqe5sbem6vo2eij62ien4fza3x26ou"
+          }
+        ]
+      }
+    ]
+  }
+}
