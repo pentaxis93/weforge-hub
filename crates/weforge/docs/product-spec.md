@@ -133,7 +133,8 @@ planning against these preservation requirements.
 ## Platform targets
 
 - Linux on x86_64 and ARM64.
-- macOS on Intel and Apple Silicon.
+- macOS on Intel and Apple Silicon. The macOS code is compile-checked for
+  Apple Silicon with every change and has never been run or qualified on a Mac.
 - Windows through WSL2 using the Linux environment; native Windows is deferred.
 
 Support includes prerequisite installation and node lifecycle. Test WSL2 startup

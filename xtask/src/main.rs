@@ -1,4 +1,4 @@
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::Read as _;
 use std::os::unix::fs::MetadataExt as _;
@@ -9,6 +9,8 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
+
+mod macos;
 
 const EXPECTED_RAD: &str = "rad 1.10.3 ";
 const EXPECTED_NODE: &str = "radicle-node 1.10.3 ";
@@ -35,7 +37,11 @@ where
 {
     let mut arguments = arguments.into_iter().map(Into::into);
     if arguments.next().as_deref() != Some(std::ffi::OsStr::new("qualify")) {
-        return Err("usage: cargo xtask qualify --rad-bin PATH --httpd-bin PATH".to_owned());
+        return Err(concat!(
+            "usage: cargo xtask qualify --rad-bin PATH --httpd-bin PATH, ",
+            "or cargo xtask check-macos"
+        )
+        .to_owned());
     }
     let mut rad_bin = None;
     let mut httpd_bin = None;
@@ -580,6 +586,10 @@ fn parse_test_summaries(output: &str) -> Result<TestTotals, String> {
 }
 
 fn main() -> ExitCode {
+    let mut arguments = std::env::args_os().skip(1);
+    if arguments.next().as_deref() == Some(OsStr::new("check-macos")) {
+        return macos::check(arguments);
+    }
     let mut report = json!({
         "ok": false,
         "tests": 0,

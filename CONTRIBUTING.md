@@ -12,6 +12,9 @@ Contributions to the command should serve the intent in its
 - Rust 1.98.0 with rustfmt and clippy, selected by
   [`rust-toolchain.toml`](rust-toolchain.toml), and a native C build toolchain;
 - Git and a POSIX `sh`;
+- network access to `static.rust-lang.org` for the first run of
+  `cargo xtask check-macos`, and a host `ar`, which a native C build toolchain
+  provides;
 - OpenSSH `ssh-keygen` for the registry's signature tests and the `weforge`
   command's identity tests, plus `ssh-agent` for the command's tests;
 - pseudo-terminals, which the `weforge` command's prompt tests open;
@@ -37,6 +40,7 @@ export CARGO_BUILD_JOBS=2
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
 cargo test
+cargo xtask check-macos
 ```
 
 The default suite covers the seed's libraries, CLI envelopes, reconciliation
@@ -44,6 +48,23 @@ with a scripted node, storage checks, bridge framing, and qualification
 helpers, and the `weforge` command's setup, preservation, recovery and registry
 client against fake native commands. Native and installation suites are marked
 ignored so this run needs no live Radicle node or systemd installation.
+
+`cargo xtask check-macos` type-checks and lints the `weforge` command, its
+tests included, for macOS on Apple Silicon (`aarch64-apple-darwin`). The other
+checks compile only for the host, so without it a change can break the
+command's macOS code unnoticed. Run it for every change, not only for changes
+to macOS code. It compiles the command and never runs it: the macOS support has
+never been run or qualified on a Mac. The first run downloads Rust 1.98.0's
+standard library for that target from `static.rust-lang.org`, checks it against
+the SHA-256 pinned in [`xtask/src/macos.rs`](xtask/src/macos.rs) and keeps it in
+`macos-sysroot/` under Cargo's target directory, where later runs reuse it.
+The check's build for that target and the standard library add about 0.8 GB
+to the target directory.
+When `rust-toolchain.toml` moves to another Rust version, update the pinned
+version, `rustc --version` line and SHA-256 together, taking the line from the
+official release's `rustc --version` and the SHA-256 from the archive's
+published `.sha256` file; `xtask`'s tests fail until the pin matches the
+toolchain.
 
 ## Native suites
 

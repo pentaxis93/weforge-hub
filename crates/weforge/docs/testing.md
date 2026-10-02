@@ -13,6 +13,12 @@ isolated homes, fake native commands, real Git and native Radicle library types.
 Tests marked ignored need explicit native prerequisites; a default-suite pass
 does not exercise them.
 
+`cargo xtask check-macos` type-checks and lints the command, its tests
+included, for macOS on Apple Silicon, as
+[CONTRIBUTING.md](../../../CONTRIBUTING.md#everyday-checks) describes. It
+compiles the macOS code and never runs it: the command has never been run or
+qualified on macOS.
+
 ## Native suites
 
 Two native suites cover the command: [tests/native.rs](../tests/native.rs)
@@ -256,17 +262,21 @@ a real login session. Run default private creation without `--no-install`,
 node identity and startup registration. Stop/start the registered service and
 rerun the CLI to verify readiness and the same RID.
 
-Run all of these target sessions; one row cannot stand in for another:
+Run every target session except the macOS rows, which wait for hosts (see
+below); one row cannot stand in for another:
 
 | Target session | Required lifecycle evidence |
 | --- | --- |
 | Ubuntu 22.04+ x86_64 | apt installs missing Git/OpenSSH, systemd user unit enabled/active, logout/login, stop/start, same DID/RID |
 | Debian 12+ ARM64 | apt installs missing Git/OpenSSH, kernel >=5.15, systemd user unit enabled/active, logout/login, stop/start, same DID/RID |
 | Ubuntu 22.04+ ARM64 or Debian 12+ x86_64 | Completes both distribution families across both Linux architectures; repeat the same checks |
-| macOS 13+ Intel | existing Git or actual Apple Command Line Tools UI completion; LaunchAgent load, logout/login, unload/load, same DID/RID |
-| macOS 13+ Apple Silicon | same checks on native arm64, not translation or static artifact inspection |
+| macOS 13+ Intel (not run) | existing Git or actual Apple Command Line Tools UI completion; LaunchAgent load, logout/login, unload/load, same DID/RID |
+| macOS 13+ Apple Silicon (not run) | same checks on native arm64, not translation or static artifact inspection |
 | WSL2 x86_64 Ubuntu 22.04+ | WSL >=0.67.6, systemd enabled, project on Linux filesystem; `wsl.exe --shutdown`, relaunch/login, one active node, same DID/RID |
 | WSL2 ARM64 where offered by the target host set | same WSL lifecycle on native ARM64; record explicitly if no target host offers it |
+
+The macOS rows have never been run. They wait for macOS hosts, which WeForge
+does not have; until then the macOS code is only compile-checked.
 
 For protected-key coverage, create a separate project with `--protect-key` using
 native credential input, record the key bytes/hash and protected state, then log

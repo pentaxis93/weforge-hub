@@ -26,6 +26,7 @@ getrandom = "0.3"
 git2 = { version = "0.21", default-features = false }
 radicle = { version = "0.25.1", default-features = false }
 registry = { path = "crates/registry" }
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls-native-roots"] }
 rustix = { version = "1.1", default-features = false, features = ["std", "process"] }
 seed-radicle = { path = "crates/seed-radicle" }
 serde = { version = "1.0", features = ["derive"] }
@@ -36,11 +37,13 @@ signal-hook = "0.3"
 sqlite = { version = "0.37", default-features = false, features = ["bundled"] }
 ssh-encoding = { version = "0.2", default-features = false, features = ["alloc"] }
 ssh-key = { version = "0.6.7", default-features = false, features = ["std", "ed25519"] }
+tar = "0.4"
 test-fixture = { path = "crates/test-fixture" }
 thiserror = "2.0"
 time = { version = "0.3", features = ["formatting", "parsing"] }
 tokio = { version = "1.53", features = ["macros", "net", "rt-multi-thread", "signal", "sync"] }
 tower = { version = "0.5", features = ["util"] }
+xz2 = "0.1"
 
 [workspace.lints.rust]
 unsafe_code = "deny"

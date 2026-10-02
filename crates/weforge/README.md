@@ -58,10 +58,11 @@ complete MVP:
 
 Native development checks cover Linux x86_64; installer and login-startup checks
 are adapter-level, so real Ubuntu/Debian, macOS, Linux ARM64 and WSL2 lifecycle
-verification remains open. Public native checks use a loopback registry,
-disposable identities and foreground seed services. A live run against
-`seed.weforge.build`, which has served the registry since 2026-09-26, has not
-been made yet. The current code is not a published release.
+verification remains open. The macOS code is compile-checked for Apple Silicon
+by `cargo xtask check-macos` and has never been run. Public native checks use a
+loopback registry, disposable identities and foreground seed services. A live
+run against `seed.weforge.build`, which has served the registry since
+2026-09-26, has not been made yet. The current code is not a published release.
 
 ## Build
 

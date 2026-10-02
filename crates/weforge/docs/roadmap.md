@@ -18,9 +18,14 @@ distribution and the delivery target remain open. The current repository is
 an implementation for local builds, not a published release.
 
 Verify prerequisite installation and node lifecycle on real Ubuntu/Debian
-x86_64 and ARM64, macOS Intel and Apple Silicon, and WSL2 hosts. Login, protected
-key handling and WSL shutdown/restart need those environments; development
-container and adapter checks cannot establish platform support.
+x86_64 and ARM64 hosts and on WSL2. Login, protected key handling and WSL
+shutdown/restart need those environments; development container and adapter
+checks cannot establish platform support.
+
+Keep the macOS support compiling. `cargo xtask check-macos` type-checks and
+lints the command for Apple Silicon with every change, but the support has never
+been run or qualified on a Mac. Its qualification, on Intel and Apple Silicon,
+waits for macOS hosts, which WeForge does not have.
 
 Keep setup understandable for newcomers and usable by agents. Validate generated
 instructions in fresh Codex and Claude Code sessions and authorized clones as
@@ -31,8 +36,8 @@ Serve people who install WeForge only to download release artifacts, without
 setting up a project. They have the tools but no identity or artifact daemon;
 add a dedicated entry point when that need appears.
 
-Verify the artifact daemon under systemd, launchd and WSL2 on real hosts,
-alongside the node lifecycle verification above.
+Verify the artifact daemon under systemd and WSL2 on real hosts, alongside the
+node lifecycle verification above, and under launchd once macOS hosts exist.
 
 ## Implemented outcomes
 

@@ -12,6 +12,7 @@ Checks, from the repository root:
     cargo fmt --check
     cargo clippy --all-targets -- -D warnings
     cargo test
+    cargo xtask check-macos
 
 Delivery: none from this repository. A change is done once its patch is merged
 to `main`. The seed at `seed.weforge.build` takes a revision when WeForge

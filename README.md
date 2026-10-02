@@ -64,7 +64,7 @@ own interfaces and release boundaries. The command has not yet been released.
 | [`observatory`](crates/observatory/) | The `observatory` binary: publishes WeForge's public read models, starting with `stats.json`. |
 | [`status-bridge`](crates/status-bridge/) | The independently installable `radicle-status-bridge` binary. Its `status-bridge-test-probe` binary supports installation tests. |
 | [`test-fixture`](crates/test-fixture/) | Fixtures shared by the native and HTTP test suites. |
-| [`xtask`](xtask/) | Release qualification of the seed's programs through `cargo xtask qualify`. |
+| [`xtask`](xtask/) | Release qualification of the seed's programs through `cargo xtask qualify`, and the `weforge` command's macOS check through `cargo xtask check-macos`. |
 
 To build or work on the command, start with its [README](crates/weforge/README.md).
 To run a seed like WeForge's, start with [the WeForge seed](docs/seed.md).
