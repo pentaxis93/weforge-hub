@@ -230,8 +230,8 @@ fn respond(status: u16, body: String) -> Script {
     Script::Respond { status, body }
 }
 
-fn plain(listed: bool, pending: Option<bool>) -> Script {
-    respond(200, registry::status_body(listed, pending, None, URL))
+fn plain(registered: bool, pending: Option<bool>) -> Script {
+    respond(200, registry::status_body(registered, pending, None, URL))
 }
 
 fn target_result(verification: &str, code: Option<&str>, url: &str) -> Script {
@@ -241,8 +241,9 @@ fn target_result(verification: &str, code: Option<&str>, url: &str) -> Script {
     )
 }
 
-/// Already listed: plain status says so and target status answers `result`.
-fn listed(
+/// Already registered: plain status says so and target status answers
+/// `result`.
+fn registered(
     verification: &'static str,
     code: Option<&'static str>,
     url: &str,
@@ -255,9 +256,9 @@ fn listed(
     }
 }
 
-/// Unlisted until one add, then pending, then listed and verified. `put`
-/// answers the add.
-fn hosting(
+/// Unregistered until one add, then pending, then registered and verified.
+/// `put` answers the add.
+fn registering(
     mut put: impl FnMut() -> Script + Send + 'static,
 ) -> impl FnMut(&Recorded) -> Script + Send + 'static {
     let mut added = false;
@@ -384,12 +385,12 @@ fn public_confirmation_looks_up_before_one_add_and_records_the_confirmation() {
     let at_put = Arc::new(Mutex::new(None));
     let observed_commands = at_put.clone();
     let before = seed.stub.requests().len();
-    let mut hosting = hosting(accepted(&target));
+    let mut add_then_registered = registering(accepted(&target));
     seed.script(move |request| {
         if request.method == "PUT" {
             *observed_commands.lock().unwrap() = Some(command_names(&log));
         }
-        hosting(request)
+        add_then_registered(request)
     });
 
     let ready = run(resume_request("10s"), &mut resume_env(&f, &seed)).unwrap();
@@ -421,7 +422,7 @@ fn public_confirmation_looks_up_before_one_add_and_records_the_confirmation() {
         ready.next_steps[1..],
         [
             "rad .".to_owned(),
-            "The WeForge seed verified the initial commit and hosts this repository.".into(),
+            "The WeForge seed verified the initial commit and registered this repository.".into(),
             format!("View it at {URL}."),
         ]
     );
@@ -433,7 +434,7 @@ fn public_confirmation_reports_the_status_url_verbatim() {
     let seed = Seed::start();
     prepare(&f, &seed);
     let url = "https://seed.example/nodes/seed.example/rad:z…\u{1b}[2J";
-    seed.script(listed("verified", None, url));
+    seed.script(registered("verified", None, url));
 
     let ready = run(resume_request("10s"), &mut resume_env(&f, &seed)).unwrap();
 
@@ -454,7 +455,7 @@ fn a_lost_add_response_resumes_by_reading_status() {
     let seed = Seed::start();
     let target = prepare(&f, &seed);
     let _native = NativeControl::start(&f, &target);
-    seed.script(hosting(|| Script::Close));
+    seed.script(registering(|| Script::Close));
 
     let ready = run(resume_request("10s"), &mut resume_env(&f, &seed)).unwrap();
 
@@ -508,7 +509,7 @@ fn public_confirmation_retries_native_connection_and_preserves_later_work() {
     let target = prepare(&f, &seed);
     let native = NativeControl::start_with_first_connection_failure(&f, &target);
     let before = seed.stub.requests().len();
-    seed.script(hosting(accepted(&target)));
+    seed.script(registering(accepted(&target)));
 
     let later_work = f.parent.join("my-project/later.txt");
     fs::write(&later_work, "later user work\n").unwrap();
@@ -592,7 +593,7 @@ fn each_final_predicate_code_is_public_unavailable() {
         let f = Fixture::new();
         let seed = Seed::start();
         prepare(&f, &seed);
-        seed.script(listed("failed", Some(code), URL));
+        seed.script(registered("failed", Some(code), URL));
 
         let error = run(resume_request("10s"), &mut resume_env(&f, &seed)).unwrap_err();
 
@@ -663,7 +664,7 @@ fn completed_public_operation_reruns_offline() {
     let f = Fixture::new();
     let seed = Seed::start();
     prepare(&f, &seed);
-    seed.script(listed("verified", None, URL));
+    seed.script(registered("verified", None, URL));
     run(resume_request("10s"), &mut resume_env(&f, &seed)).unwrap();
     let confirmed_at = f.state()["public_seed"]["confirmation"]["confirmed_at"]
         .as_str()
@@ -727,7 +728,7 @@ fn interruption_after_the_confirmation_resumes_offline() {
     let f = Fixture::new();
     let seed = Seed::start();
     prepare(&f, &seed);
-    seed.script(listed("verified", None, URL));
+    seed.script(registered("verified", None, URL));
     let mut env = resume_env(&f, &seed);
     env.fault_hook = Some(Box::new(|boundary, setup| {
         if boundary == Boundary::SeedConfirmed {
@@ -1412,7 +1413,7 @@ fn public_init_adopts_existing_work_and_confirms_through_lookup_first() {
     thread::sleep(Duration::from_millis(200));
     let native = NativeControl::start(&f, &target);
     let before = seed.stub.requests().len();
-    seed.script(hosting(accepted(&target)));
+    seed.script(registering(accepted(&target)));
 
     let mut resume = adopted_env(&f, &root.join("sub"), &seed.config());
     let ready = run(resume_request("10s"), &mut resume).unwrap();
@@ -1451,7 +1452,7 @@ fn public_adoption_timeout_and_refusal_guidance_only_resume_with_init() {
     assert!(timeout.message.contains("timed out"));
     assert_adopted_failure_guidance(&timeout, &root);
 
-    seed.script(listed("failed", Some("not-public"), URL));
+    seed.script(registered("failed", Some("not-public"), URL));
     let mut request = resume_request("2s");
     request.no_update_existing = None;
     let refused = run(request, &mut adopted_env(&f, &root, &seed.config())).unwrap_err();
@@ -1682,13 +1683,13 @@ fn hostile_registry_results_never_create_false_readiness() {
                 body["receipt"] = serde_json::json!({"verified": true});
                 respond(200, body.to_string())
             }),
-            "wrong signer" => seed.script(hosting(move || {
+            "wrong signer" => seed.script(registering(move || {
                 respond(200, registry::added_body(&rid, RECEIVER_NID, true))
             })),
-            "bad-signature" => seed.script(hosting(|| {
+            "bad-signature" => seed.script(registering(|| {
                 respond(401, registry::error_body("bad-signature", false))
             })),
-            _ => seed.script(listed("verified", None, "")),
+            _ => seed.script(registered("verified", None, "")),
         }
 
         let error = run(
@@ -1697,10 +1698,15 @@ fn hostile_registry_results_never_create_false_readiness() {
         )
         .unwrap_err();
 
-        assert_eq!(
-            error.code, "tool_verification_failed",
-            "{behavior}: {error}"
-        );
+        // The extra member is ignored; the target status that lacks a target
+        // result is what breaks. A signature the seed refuses is the seed's
+        // refusal, which only its operator can resolve.
+        let expected = if behavior == "bad-signature" {
+            "public_unavailable"
+        } else {
+            "tool_verification_failed"
+        };
+        assert_eq!(error.code, expected, "{behavior}: {error}");
         assert!(seed.methods().iter().any(|method| method == "GET"));
         assert!(seed.stub.count("PUT") <= 1, "{behavior}");
         assert_not_ready(&f, behavior);

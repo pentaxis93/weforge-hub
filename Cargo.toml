@@ -2,7 +2,8 @@
 members = [
     "crates/observatory",
     "crates/registry",
-    "crates/registry-cli",
+    "crates/registry-api",
+    "crates/registry-core",
     "crates/seed-radicle",
     "crates/status-bridge",
     "crates/test-fixture",
@@ -26,6 +27,8 @@ getrandom = "0.3"
 git2 = { version = "0.21", default-features = false }
 radicle = { version = "0.25.1", default-features = false }
 registry = { path = "crates/registry" }
+registry-api = { package = "weforge-registry-api", path = "crates/registry-api" }
+registry-core = { path = "crates/registry-core" }
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls-native-roots"] }
 rustix = { version = "1.1", default-features = false, features = ["std", "process"] }
 seed-radicle = { path = "crates/seed-radicle" }

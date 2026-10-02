@@ -1,13 +1,15 @@
-//! Observation-driven confirmation of hosting and removal on the seed.
+//! Observation-driven confirmation of registration and removal on the seed.
 
 use std::time::{Duration, Instant};
+
+use registry_api::{self as api, Action, ReceivedCode, RepoId, TargetQuery};
 
 use crate::{
     process::Processes,
     registry::{
         sign::{self, RequestSigner},
-        transport::{Client, Failure, Response, StatusTarget},
-        wire::{self, Action, PredicateCode, Reply, Status, TargetResult, Verification},
+        transport::{Client, Failure, Response},
+        wire::{self, Reply, Status, TargetResult, Verification},
     },
     report::{Error, ErrorCode},
     state::SeedTarget,
@@ -29,7 +31,7 @@ pub struct Confirmed {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SeedRemoval {
     Removed,
-    NotHosted,
+    NotRegistered,
 }
 
 pub enum AnnounceError {
@@ -58,7 +60,7 @@ pub enum AddStep {
 pub fn add_step(status: &Status, accepted_add: bool) -> AddStep {
     if status.pending.is_some() {
         AddStep::Wait
-    } else if status.listed {
+    } else if status.registered {
         AddStep::TargetStatus
     } else if accepted_add {
         AddStep::Rejected
@@ -84,23 +86,24 @@ pub fn target_step(result: &TargetResult) -> TargetStep {
     if result.verification == Verification::Verified {
         return TargetStep::Complete;
     }
-    // The wire refuses a failed target without a code; were one to arrive, waiting claims nothing about it.
-    let Some(code) = result.error_code.as_ref() else {
+    // A failed target without a code is broken on the wire, and an unknown
+    // code says nothing this client understands: neither is verification,
+    // and waiting claims nothing about either.
+    let Some(ReceivedCode::Known(code)) = result.error_code.as_ref() else {
         return TargetStep::Retry;
     };
     match code {
-        PredicateCode::ContentUnavailable
-        | PredicateCode::Timeout
-        | PredicateCode::IdentityInspectionFailed
-        | PredicateCode::GitCommandFailed
-        | PredicateCode::OperationFailed => TargetStep::Retry,
-        PredicateCode::TargetNotInBranch => TargetStep::Final(FinalCause::HistoryRewritten),
-        PredicateCode::NotPublic | PredicateCode::IdentityMismatch => {
+        api::ErrorCode::TargetNotInBranch => TargetStep::Final(FinalCause::HistoryRewritten),
+        api::ErrorCode::NotPublic | api::ErrorCode::IdentityMismatch => {
             TargetStep::Final(FinalCause::NotThisRepository)
         }
-        PredicateCode::ContentInvalid
-        | PredicateCode::UnsupportedExternalObjects
-        | PredicateCode::UnsafeStorage => TargetStep::Final(FinalCause::SeedCopyUnusable),
+        api::ErrorCode::ContentInvalid
+        | api::ErrorCode::UnsupportedExternalObjects
+        | api::ErrorCode::UnsafeStorage => TargetStep::Final(FinalCause::SeedCopyUnusable),
+        // `content-unavailable`, `timeout`, `identity-inspection-failed`,
+        // `git-command-failed`, `operation-failed`, and any code that is not
+        // a predicate result.
+        _ => TargetStep::Retry,
     }
 }
 
@@ -111,15 +114,19 @@ pub enum RemoveStep {
     Done(SeedRemoval),
 }
 #[must_use]
-pub fn remove_step(status: &Status, accepted_remove: bool, listed_at_start: bool) -> RemoveStep {
+pub fn remove_step(
+    status: &Status,
+    accepted_remove: bool,
+    registered_at_start: bool,
+) -> RemoveStep {
     if status.pending.is_some() {
         RemoveStep::Wait
-    } else if status.listed {
+    } else if status.registered {
         RemoveStep::Remove
-    } else if accepted_remove || listed_at_start {
+    } else if accepted_remove || registered_at_start {
         RemoveStep::Done(SeedRemoval::Removed)
     } else {
-        RemoveStep::Done(SeedRemoval::NotHosted)
+        RemoveStep::Done(SeedRemoval::NotRegistered)
     }
 }
 
@@ -255,14 +262,23 @@ fn pending_add(status: &Status) -> Observed {
     }
 }
 fn pending_remove(status: &Status) -> Observed {
-    if status.listed {
+    if status.registered {
         Observed::Processing
     } else {
         Observed::Deleting
     }
 }
 fn observation(status: &Status) -> (bool, Option<wire::Pending>) {
-    (status.listed, status.pending.clone())
+    (status.registered, status.pending.clone())
+}
+/// `rid` as the API's identifier: only a canonical `rad:z…` RID.
+fn repository(rid: &str) -> Result<RepoId, Error> {
+    registry_api::canonical_rid(rid).ok_or_else(|| {
+        Error::new(
+            ErrorCode::InvalidInput,
+            "Repository ID must be a canonical rad:z… identifier.",
+        )
+    })
 }
 fn delay(processes: &Processes, deadline: Instant, duration: Duration) -> Result<(), Error> {
     sleep_until(processes, wait_until(Instant::now(), deadline, duration))
@@ -302,13 +318,15 @@ fn check(
 fn terminal<T>(reply: Reply<T>, signer: Option<(&str, &str)>) -> Error {
     match (reply, signer) {
         (Reply::Broken { detail }, _) => broken(&detail),
-        (Reply::Refused { code, .. }, Some((rid, nid))) if code == "not-delegate" => Error::new(
-            ErrorCode::PublicUnavailable,
-            format!(
-                "Only a delegate of {rid} can remove it from the seed. This profile's key ({nid}) is not a delegate in the seed's copy."
-            ),
-        ),
-        (Reply::Refused { code, message }, _) => refused(&code, &message),
+        (Reply::Refused { code, .. }, Some((rid, nid))) if code == api::ErrorCode::NotDelegate => {
+            Error::new(
+                ErrorCode::PublicUnavailable,
+                format!(
+                    "Only a delegate of {rid} can remove it from the seed. This profile's key ({nid}) is not a delegate in the seed's copy."
+                ),
+            )
+        }
+        (Reply::Refused { code, message }, _) => refused(code.as_str(), &message),
         _ => unreachable!("only terminal replies reach this helper"),
     }
 }
@@ -327,7 +345,7 @@ struct MutationRequest<'a, S: RequestSigner + ?Sized> {
     client: &'a Client,
     signer: &'a S,
     action: Action,
-    rid: &'a str,
+    rid: &'a RepoId,
     processes: &'a Processes,
     deadline: Instant,
     rechallenges: &'a mut u32,
@@ -359,7 +377,9 @@ fn signed_mutation<S: RequestSigner + ?Sized>(
         deadline,
         rechallenges,
     } = mutation;
-    let nid = sign::signer_nid(signer);
+    let signer_id = sign::signer_id(signer);
+    let nid = signer_id.to_string();
+    let rid_text = rid.to_string();
     loop {
         check(processes, deadline, &timeout)?;
         let Some(reply) = request(
@@ -398,8 +418,14 @@ fn signed_mutation<S: RequestSigner + ?Sized>(
             Action::Remove => client.remove(rid, &auth, processes, deadline),
         };
         let Some(reply) = request(result, |status, body| match action {
-            Action::Add => map_reply(wire::classify_add(status, body, rid, &nid), |r| r.added),
-            Action::Remove => map_reply(wire::classify_remove(status, body, rid, &nid), |_| true),
+            Action::Add => map_reply(wire::classify_add(status, body, rid, &signer_id), |r| {
+                r.added
+            }),
+            Action::Remove => {
+                map_reply(wire::classify_remove(status, body, rid, &signer_id), |_| {
+                    true
+                })
+            }
         })?
         else {
             return Err(timeout());
@@ -422,7 +448,8 @@ fn signed_mutation<S: RequestSigner + ?Sized>(
             }
             Reply::Wait { .. } => return Ok(MutationAttempt::Retry(RetryReason::Busy)),
             other => {
-                let delegate = (action == Action::Remove).then_some((rid, nid.as_str()));
+                let delegate =
+                    (action == Action::Remove).then_some((rid_text.as_str(), nid.as_str()));
                 return Err(terminal(other, delegate));
             }
         }
@@ -459,14 +486,14 @@ pub fn confirm_add<S: RequestSigner + ?Sized>(
     let mut errors = 0;
     let mut failed_plain_status = false;
     let mut rechallenges = 0;
+    let rid = repository(&target.rid)?;
     'turn: loop {
         check(processes, deadline, || {
             timeout_setup(last, transport_detail.as_deref())
         })?;
-        let Some(reply) = request(
-            client.status(&target.rid, None, processes, deadline),
-            |s, b| wire::classify_status(s, b, false),
-        )?
+        let Some(reply) = request(client.status(&rid, None, processes, deadline), |s, b| {
+            wire::classify_status(s, b, false)
+        })?
         else {
             return Err(timeout_setup(last, transport_detail.as_deref()));
         };
@@ -518,13 +545,13 @@ pub fn confirm_add<S: RequestSigner + ?Sized>(
                 }
                 AddStep::TargetStatus => {
                     last = Observed::MissingContent;
-                    let requested = StatusTarget {
-                        creator_nid: &target.creator_nid,
-                        branch: &target.branch,
-                        initial_commit: &target.initial_commit,
-                    };
+                    let requested = TargetQuery::new(
+                        &target.creator_nid,
+                        &target.branch,
+                        &target.initial_commit,
+                    );
                     let Some(reply) = request(
-                        client.status(&target.rid, Some(&requested), processes, deadline),
+                        client.status(&rid, Some(&requested), processes, deadline),
                         |s, b| wire::classify_status(s, b, true),
                     )?
                     else {
@@ -550,12 +577,14 @@ pub fn confirm_add<S: RequestSigner + ?Sized>(
                         }
                         other => return Err(terminal(other, None)),
                     };
-                    if !target_status.listed || target_status.pending.is_some() {
+                    if !target_status.registered || target_status.pending.is_some() {
                         status = target_status;
                         continue;
                     }
                     let Some(result) = target_status.target.as_ref() else {
-                        return Err(broken("a listed, settled status carried no target result"));
+                        return Err(broken(
+                            "a registered, settled status carried no target result",
+                        ));
                     };
                     match target_step(result) {
                         TargetStep::Complete => {
@@ -609,7 +638,7 @@ pub fn confirm_add<S: RequestSigner + ?Sized>(
                             client,
                             signer,
                             action: Action::Add,
-                            rid: &target.rid,
+                            rid: &rid,
                             processes,
                             deadline,
                             rechallenges: &mut rechallenges,
@@ -653,13 +682,15 @@ pub fn lookup(
     processes: &Processes,
     deadline: Instant,
 ) -> Result<Status, Error> {
+    let repository = repository(rid)?;
     let mut last = Observed::Unreached;
     let mut errors = 0;
     loop {
         check(processes, deadline, || timeout_lookup(rid, last))?;
-        let Some(reply) = request(client.status(rid, None, processes, deadline), |s, b| {
-            wire::classify_status(s, b, false)
-        })?
+        let Some(reply) = request(
+            client.status(&repository, None, processes, deadline),
+            |s, b| wire::classify_status(s, b, false),
+        )?
         else {
             return Err(timeout_lookup(rid, last));
         };
@@ -684,10 +715,11 @@ pub fn remove<S: RequestSigner + ?Sized>(
     client: &Client,
     signer: &S,
     rid: &str,
-    listed_at_start: bool,
+    registered_at_start: bool,
     processes: &Processes,
     deadline: Instant,
 ) -> Result<SeedRemoval, Error> {
+    let repository = repository(rid)?;
     let mut accepted_remove = false;
     let mut last = Observed::Unreached;
     let mut poll = POLL_START;
@@ -697,9 +729,10 @@ pub fn remove<S: RequestSigner + ?Sized>(
     let mut rechallenges = 0;
     loop {
         check(processes, deadline, || timeout_remove(rid, last))?;
-        let Some(reply) = request(client.status(rid, None, processes, deadline), |s, b| {
-            wire::classify_status(s, b, false)
-        })?
+        let Some(reply) = request(
+            client.status(&repository, None, processes, deadline),
+            |s, b| wire::classify_status(s, b, false),
+        )?
         else {
             return Err(timeout_remove(rid, last));
         };
@@ -729,7 +762,7 @@ pub fn remove<S: RequestSigner + ?Sized>(
         if changed {
             errors = 0;
         }
-        match remove_step(&status, accepted_remove, listed_at_start) {
+        match remove_step(&status, accepted_remove, registered_at_start) {
             RemoveStep::Done(removal) => return Ok(removal),
             RemoveStep::Wait => {
                 last = pending_remove(&status);
@@ -742,7 +775,7 @@ pub fn remove<S: RequestSigner + ?Sized>(
                         client,
                         signer,
                         action: Action::Remove,
-                        rid,
+                        rid: &repository,
                         processes,
                         deadline,
                         rechallenges: &mut rechallenges,

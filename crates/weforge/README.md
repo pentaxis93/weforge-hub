@@ -182,11 +182,12 @@ Explorer, exactly as the seed's status links it, for example
 `https://weforge.build/nodes/seed.weforge.build/rad:z…`.
 
 To remove a repository from the seed, run `weforge remove` in its Radicle
-checkout, or pass its `rad:z…` ID from anywhere. If the seed hosts it, a
-terminal run asks `[y/N]`; supply `--yes` for scripts and `--json` runs. Removal deletes
-only the seed's copy, leaving local and other nodes' copies alone. A completed
-public setup rerun still reports its earlier confirmation date; it does not
-re-host a repository after removal.
+checkout, or pass its `rad:z…` ID from anywhere. If it is registered with the
+seed, or its registration or removal is in progress, a terminal run asks
+`[y/N]`; supply `--yes` for scripts and `--json` runs. Removal deletes only the
+seed's copy, leaving local and other nodes' copies alone. A completed public
+setup rerun still reports its earlier confirmation date; it does not register a
+repository again after removal.
 
 For development and testing, `WEFORGE_REGISTRY_CONFIG` can point to an absolute
 JSON file with `version`, `url`, `seed_nid`, and `seed_address`. HTTP is allowed

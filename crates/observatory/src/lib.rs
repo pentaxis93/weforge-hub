@@ -14,7 +14,7 @@ pub mod stats;
 #[derive(Debug, Error)]
 pub enum Error {
     #[error("cannot read the registered repositories: {0}")]
-    Registry(#[from] registry::Error),
+    Registry(#[from] registry_core::Error),
     #[error("cannot read registered repository {rid}: {source}")]
     Repository {
         rid: Rid,

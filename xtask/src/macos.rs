@@ -61,7 +61,7 @@ exit 0
 /// output and exiting with its status.
 pub(crate) fn check(arguments: impl Iterator<Item = OsString>) -> ExitCode {
     match run(arguments) {
-        Ok(status) => exit_code(status),
+        Ok(status) => super::exit_code(status),
         Err(error) => {
             eprintln!("macOS check failed: {error}");
             ExitCode::FAILURE
@@ -109,13 +109,6 @@ fn run(mut arguments: impl Iterator<Item = OsString>) -> Result<ExitStatus, Stri
         .env("CARGO_ENCODED_RUSTFLAGS", rustflags)
         .status()
         .map_err(|error| format!("cannot run cargo clippy: {error}"))
-}
-
-fn exit_code(status: ExitStatus) -> ExitCode {
-    status
-        .code()
-        .and_then(|code| u8::try_from(code).ok())
-        .map_or(ExitCode::FAILURE, ExitCode::from)
 }
 
 fn require_toolchain(rustc: &str) -> Result<(), String> {

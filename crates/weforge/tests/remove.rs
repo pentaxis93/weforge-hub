@@ -16,10 +16,10 @@ const STORAGE_ID: &str = "zp3u5PhN9wrNpsGCwfkeedq6MYc";
 fn response(status: u16, body: String) -> Script {
     Script::Respond { status, body }
 }
-fn status(listed: bool, pending: Option<bool>) -> Script {
+fn status(registered: bool, pending: Option<bool>) -> Script {
     response(
         200,
-        registry::status_body(listed, pending, None, "https://seed.example/repo"),
+        registry::status_body(registered, pending, None, "https://seed.example/repo"),
     )
 }
 fn request(yes: bool) -> RemoveRequest {
@@ -58,19 +58,19 @@ fn git_ok(f: &Fixture, path: &Path, args: &[&str]) {
 }
 
 #[test]
-fn removing_an_unlisted_repository_reports_not_hosted() {
+fn removing_an_unregistered_repository_reports_not_registered() {
     let f = Fixture::new();
     let stub = StubRegistry::start(|_| status(false, None));
     let mut env = environment(&f, &stub);
     let removed = remove::run(&request(false), &mut env).unwrap();
-    assert_eq!(removed.report.status, "not_hosted");
+    assert_eq!(removed.report.status, "not_registered");
     assert_eq!(removed.exit, 0);
     assert_eq!(stub.count("GET"), 1);
     assert_eq!(stub.count("POST"), 0);
 }
 
 #[test]
-fn a_delegate_removes_a_hosted_repository_with_yes() {
+fn a_delegate_removes_a_registered_repository_with_yes() {
     let f = Fixture::new();
     let profile = f.home.join(".radicle");
     let info = create_profile(&profile, "alice", None);
@@ -268,6 +268,48 @@ fn pressing_enter_at_the_prompt_cancels() {
     assert!(output.contains("Status: cancelled"), "{output}");
     assert_eq!(stub.count("POST"), 0);
     assert_eq!(stub.count("DELETE"), 0);
+}
+
+/// Declining at the prompt for an unregistered repository whose `pending`
+/// is `unverified`, as `status` gives it, prints `first_line` and `declined`
+/// and sends nothing.
+fn declining_pending_work_sends_nothing(unverified: bool, first_line: &str, declined: &str) {
+    let f = Fixture::new();
+    let stub = StubRegistry::start(move |_| status(false, Some(unverified)));
+    configure_cli(&f, &stub);
+    let (exit, output) = support::terminal(&f, &["remove", RID], b"\n");
+    assert_eq!(exit, 1, "{output}");
+    let host = stub.config().host().to_owned();
+    assert!(
+        output.contains(&first_line.replace("{host}", &host)),
+        "{output}"
+    );
+    assert!(
+        output.contains("Remove it from the seed? [y/N]"),
+        "{output}"
+    );
+    assert!(output.contains("Status: cancelled"), "{output}");
+    assert!(output.contains(declined), "{output}");
+    assert_eq!(stub.count("POST"), 0);
+    assert_eq!(stub.count("DELETE"), 0);
+}
+
+#[test]
+fn declining_removal_of_a_pending_registration_leaves_it_unchanged() {
+    declining_pending_work_sends_nothing(
+        true,
+        &format!("The WeForge seed ({{host}}) has a registration of {RID} in progress."),
+        &format!("Nothing was sent; the WeForge seed's registration of {RID} is unchanged."),
+    );
+}
+
+#[test]
+fn declining_while_the_seed_removes_its_copy_says_so() {
+    declining_pending_work_sends_nothing(
+        false,
+        &format!("The WeForge seed ({{host}}) is already removing its copy of {RID}."),
+        &format!("Nothing was sent; the WeForge seed is still removing its copy of {RID}."),
+    );
 }
 
 #[test]

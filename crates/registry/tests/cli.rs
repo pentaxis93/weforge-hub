@@ -19,10 +19,8 @@ struct TempDir(PathBuf);
 impl TempDir {
     fn new(name: &str) -> Self {
         let serial = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "registry-cli-{name}-{}-{serial}",
-            std::process::id()
-        ));
+        let path =
+            std::env::temp_dir().join(format!("registry-{name}-{}-{serial}", std::process::id()));
         fs::create_dir(&path).expect("create CLI test directory");
         Self(path)
     }

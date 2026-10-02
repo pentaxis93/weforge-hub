@@ -9,13 +9,14 @@ use std::{
     time::{Duration, Instant},
 };
 
+use registry_api::{RepoId, TargetQuery};
 use reqwest::header::{ACCEPT, HeaderMap, HeaderValue};
 
 use crate::{
     process::Processes,
     registry::{
         config::RegistryConfig,
-        wire::{self, MAX_BODY_BYTES, MAX_STATUS_BYTES},
+        wire::{MAX_BODY_BYTES, MAX_STATUS_BYTES},
     },
     report::{Error, ErrorCode},
 };
@@ -25,12 +26,6 @@ pub(crate) const REQUEST_CAP: Duration = Duration::from_secs(10);
 pub(crate) const TARGET_STATUS_CAP: Duration = Duration::from_secs(75);
 pub(crate) const USER_AGENT: &str = concat!("weforge/", env!("CARGO_PKG_VERSION"));
 const WAIT_STEP: Duration = Duration::from_millis(50);
-
-pub struct StatusTarget<'a> {
-    pub creator_nid: &'a str,
-    pub branch: &'a str,
-    pub initial_commit: &'a str,
-}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Response {
@@ -101,7 +96,7 @@ impl Client {
         self.send(
             &Kind::Normal,
             self.http
-                .post(format!("{}/challenges", self.config.url()))
+                .post(self.config.endpoint(&registry_api::challenges_path()))
                 .body(Vec::new()),
             processes,
             deadline,
@@ -119,7 +114,7 @@ impl Client {
     /// for the caller to classify.
     pub fn add(
         &self,
-        rid: &str,
+        rid: &RepoId,
         authorization: &str,
         processes: &Processes,
         deadline: Instant,
@@ -127,7 +122,7 @@ impl Client {
         self.send(
             &Kind::Normal,
             self.http
-                .put(format!("{}/repositories/{rid}", self.config.url()))
+                .put(self.config.endpoint(&registry_api::repository_path(rid)))
                 .header(reqwest::header::AUTHORIZATION, authorization)
                 .body(Vec::new()),
             processes,
@@ -146,7 +141,7 @@ impl Client {
     /// for the caller to classify.
     pub fn remove(
         &self,
-        rid: &str,
+        rid: &RepoId,
         authorization: &str,
         processes: &Processes,
         deadline: Instant,
@@ -154,7 +149,7 @@ impl Client {
         self.send(
             &Kind::Normal,
             self.http
-                .delete(format!("{}/repositories/{rid}", self.config.url()))
+                .delete(self.config.endpoint(&registry_api::repository_path(rid)))
                 .header(reqwest::header::AUTHORIZATION, authorization),
             processes,
             deadline,
@@ -172,19 +167,18 @@ impl Client {
     /// for the caller to classify.
     pub fn status(
         &self,
-        rid: &str,
-        target: Option<&StatusTarget<'_>>,
+        rid: &RepoId,
+        target: Option<&TargetQuery>,
         processes: &Processes,
         deadline: Instant,
     ) -> Result<Response, Failure> {
-        let mut url = format!("{}/repositories/{rid}", self.config.url());
+        let mut url = self.config.endpoint(&registry_api::repository_path(rid));
         if let Some(target) = target {
+            let query = serde_urlencoded::to_string(target).map_err(|_| {
+                Failure::Unreachable("the status query could not be encoded".into())
+            })?;
             url.push('?');
-            url.push_str(&wire::status_query(
-                target.creator_nid,
-                target.branch,
-                target.initial_commit,
-            ));
+            url.push_str(&query);
         }
         self.send(
             if target.is_some() {

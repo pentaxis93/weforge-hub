@@ -6,7 +6,7 @@ use std::path::Path;
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
-use registry::Registry;
+use registry_core::Registry;
 use rustix::process::{Pid, Signal, kill_process};
 use serde_json::Value;
 use test_fixture::{TempDir, http};

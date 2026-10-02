@@ -5,7 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-use registry::{Registry, ResultKind, Timeout, parse_nid, parse_rid};
+use registry_core::{Registry, ResultKind, Timeout, parse_nid, parse_rid};
 use seed_radicle::{CancellationToken, Profile};
 use serde_json::{Value, json};
 use test_fixture::{Node, TempDir, auth, command, connect, named_repository, nid, rad, run};

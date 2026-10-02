@@ -1,0 +1,24 @@
+[package]
+name = "weforge-registry-api"
+version = "0.1.0"
+description = "The WeForge registry API: its wire types, signed requests and evolution rules, shared by the registry service and its clients"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+base64ct.workspace = true
+radicle-core = "0.4.1"
+serde.workspace = true
+ssh-encoding.workspace = true
+ssh-key.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+serde_urlencoded.workspace = true
+tempfile = "3"
+
+[lints]
+workspace = true

@@ -236,3 +236,28 @@ fn timeout_accepts_units_and_rejects_invalid_values() {
         );
     }
 }
+
+#[test]
+fn endpoints_keep_the_configured_origin_and_mount_point() {
+    for (url, expected) in [
+        (
+            "https://seed.weforge.build/registry/v1",
+            "https://seed.weforge.build/registry/v1/challenges",
+        ),
+        (
+            "https://seed.example.com:8443/prefix/registry/v1",
+            "https://seed.example.com:8443/prefix/registry/v1/challenges",
+        ),
+        (
+            "http://127.0.0.1:40123/registry/v1",
+            "http://127.0.0.1:40123/registry/v1/challenges",
+        ),
+    ] {
+        let config = RegistryConfig::new(url, NID, "a.b:1").unwrap();
+        assert_eq!(
+            config.endpoint(&registry_api::challenges_path()),
+            expected,
+            "{url}"
+        );
+    }
+}

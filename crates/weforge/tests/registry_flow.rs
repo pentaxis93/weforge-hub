@@ -19,19 +19,21 @@ use weforge::{
         },
         sign::{self, RequestSigner},
         transport::Client,
-        wire::{Pending, PredicateCode, Status, TargetResult, Verification},
+        wire::{Pending, Status, TargetResult, Verification},
     },
     report::{Error, ErrorCode},
     state::SeedTarget,
 };
 
-const RID: &str = "rad:z3gqcJUoA1n9HaHKufZs5FCSGazv5X1cNPjTUb7QKRLfBX2cT";
+const RID: &str = "rad:z3gqcJUoA1n9HaHKufZs5FCSGazv5";
 const URL: &str = "https://seed.example/nodes/seed/repository";
+/// A signer other than the test signer.
+const OTHER_NID: &str = "z6MkiTDW6PdrfSXBWtaCfC6aPt7FrmW1xv8GtYRqGbZ83TWj";
 
-fn status(listed: bool, pending: Option<bool>) -> Status {
+fn status(registered: bool, pending: Option<bool>) -> Status {
     Status {
-        listed,
-        added_at: listed.then(|| "now".into()),
+        registered,
+        added_at: registered.then(|| "now".into()),
         pending: pending.map(|unverified| Pending {
             requested_at: "now".into(),
             unverified,
@@ -45,7 +47,7 @@ fn status(listed: bool, pending: Option<bool>) -> Status {
 
 #[test]
 fn add_steps_cover_every_row() {
-    for (listed, pending, accepted, want) in [
+    for (registered, pending, accepted, want) in [
         (false, Some(true), false, AddStep::Wait),
         (true, Some(false), false, AddStep::Wait),
         (false, Some(true), true, AddStep::Wait),
@@ -54,13 +56,14 @@ fn add_steps_cover_every_row() {
         (false, None, true, AddStep::Rejected),
         (false, None, false, AddStep::Add),
     ] {
-        assert_eq!(flow::add_step(&status(listed, pending), accepted), want);
+        assert_eq!(flow::add_step(&status(registered, pending), accepted), want);
     }
 }
 
 #[test]
 fn target_steps_cover_every_predicate_code() {
-    use PredicateCode::*;
+    use registry_api::ErrorCode::*;
+    use registry_api::ReceivedCode;
     assert_eq!(
         flow::target_step(&TargetResult {
             verification: Verification::Verified,
@@ -99,16 +102,28 @@ fn target_steps_cover_every_predicate_code() {
         assert_eq!(
             flow::target_step(&TargetResult {
                 verification: Verification::Failed,
-                error_code: Some(code)
+                error_code: Some(ReceivedCode::Known(code))
             }),
             want
+        );
+    }
+    for code in [
+        ReceivedCode::Known(NotDelegate),
+        ReceivedCode::Unknown("content-moved".into()),
+    ] {
+        assert_eq!(
+            flow::target_step(&TargetResult {
+                verification: Verification::Failed,
+                error_code: Some(code)
+            }),
+            TargetStep::Retry
         );
     }
 }
 
 #[test]
 fn remove_steps_cover_every_row() {
-    for (listed, pending, accepted, at_start, want) in [
+    for (registered, pending, accepted, at_start, want) in [
         (true, None, false, false, RemoveStep::Remove),
         (true, Some(true), false, true, RemoveStep::Wait),
         (false, Some(false), false, true, RemoveStep::Wait),
@@ -131,11 +146,11 @@ fn remove_steps_cover_every_row() {
             None,
             false,
             false,
-            RemoveStep::Done(SeedRemoval::NotHosted),
+            RemoveStep::Done(SeedRemoval::NotRegistered),
         ),
     ] {
         assert_eq!(
-            flow::remove_step(&status(listed, pending), accepted, at_start),
+            flow::remove_step(&status(registered, pending), accepted, at_start),
             want
         );
     }
@@ -279,8 +294,8 @@ fn fixture(stub: &StubRegistry) -> (Client, tempfile::TempDir, Processes) {
 fn response(status: u16, body: String) -> Script {
     Script::Respond { status, body }
 }
-fn plain(listed: bool, pending: Option<bool>) -> Script {
-    response(200, registry::status_body(listed, pending, None, URL))
+fn plain(registered: bool, pending: Option<bool>) -> Script {
+    response(200, registry::status_body(registered, pending, None, URL))
 }
 fn verified() -> Script {
     response(
@@ -312,7 +327,7 @@ fn add(
 }
 
 #[test]
-fn a_listed_verified_repository_confirms_without_an_add() {
+fn a_registered_verified_repository_confirms_without_an_add() {
     let stub = StubRegistry::start(|request| {
         if request.query().is_some() {
             verified()
@@ -329,7 +344,7 @@ fn a_listed_verified_repository_confirms_without_an_add() {
 }
 
 #[test]
-fn an_unlisted_target_status_is_dispatched_to_add_without_another_plain_status() {
+fn an_unregistered_target_status_is_dispatched_to_add_without_another_plain_status() {
     let signer = sign::signer_nid(&TestSigner::new());
     let mut added = false;
     let mut target_gets = 0;
@@ -430,7 +445,7 @@ fn an_added_false_reply_still_requires_a_verified_target() {
 }
 
 #[test]
-fn an_unlisted_repository_is_announced_then_added_once_then_verified() {
+fn an_unregistered_repository_is_announced_then_added_once_then_verified() {
     let mut gets = 0;
     let signer = sign::signer_nid(&TestSigner::new());
     let announced = Arc::new(AtomicUsize::new(0));
@@ -825,9 +840,17 @@ fn hostile_or_malformed_bodies_never_confirm() {
         assert_eq!(error.code, ErrorCode::ToolVerificationFailed);
         assert_eq!(stub.count("PUT"), 0);
     }
-    for (status, body) in [
-        (200, registry::added_body(RID, "wrong-signer", true)),
-        (401, registry::error_body("bad-signature", false)),
+    for (status, body, code) in [
+        (
+            200,
+            registry::added_body(RID, OTHER_NID, true),
+            ErrorCode::ToolVerificationFailed,
+        ),
+        (
+            401,
+            registry::error_body("bad-signature", false),
+            ErrorCode::PublicUnavailable,
+        ),
     ] {
         let body = body.clone();
         let stub = StubRegistry::start(move |request| match request.method.as_str() {
@@ -838,7 +861,7 @@ fn hostile_or_malformed_bodies_never_confirm() {
         });
         let (client, _temp, processes) = fixture(&stub);
         let error = add(&client, &processes, &mut Recorder::new(), 2).unwrap_err();
-        assert_eq!(error.code, ErrorCode::ToolVerificationFailed);
+        assert_eq!(error.code, code);
         assert_eq!(stub.count("PUT"), 1);
         assert_eq!(stub.count("GET"), 1);
     }
@@ -859,7 +882,7 @@ fn hostile_or_malformed_bodies_never_confirm() {
 }
 
 #[test]
-fn a_target_timeout_reports_the_last_listed_observation() {
+fn a_target_timeout_reports_the_last_registered_observation() {
     let stub = StubRegistry::start(|request| {
         if request.query().is_some() {
             Script::Hang(Duration::from_secs(1))
@@ -1035,7 +1058,7 @@ fn a_signer_failure_is_not_retried() {
 }
 
 #[test]
-fn removal_removes_a_listed_repository_and_waits_until_deleted() {
+fn removal_removes_a_registered_repository_and_waits_until_deleted() {
     let mut gets = 0;
     let signer = sign::signer_nid(&TestSigner::new());
     let stub = StubRegistry::start(move |request| match request.method.as_str() {
@@ -1068,7 +1091,7 @@ fn removal_removes_a_listed_repository_and_waits_until_deleted() {
 }
 
 #[test]
-fn removal_of_an_unlisted_repository_is_not_hosted() {
+fn removal_of_an_unregistered_repository_is_not_registered() {
     let stub = StubRegistry::start(|_| plain(false, None));
     let (client, _temp, processes) = fixture(&stub);
     assert_eq!(
@@ -1081,7 +1104,7 @@ fn removal_of_an_unlisted_repository_is_not_hosted() {
             Instant::now() + Duration::from_secs(2)
         )
         .unwrap(),
-        SeedRemoval::NotHosted
+        SeedRemoval::NotRegistered
     );
     assert_eq!(stub.count("POST"), 0);
     assert_eq!(stub.count("DELETE"), 0);
@@ -1154,4 +1177,77 @@ fn lookup_retries_transport_until_the_deadline() {
     assert_eq!(error.code, ErrorCode::ToolFailed);
     assert!(error.message.contains(RID));
     assert!(error.message.contains("could not be reached"));
+}
+
+#[test]
+fn a_non_canonical_repository_id_is_refused_before_any_request() {
+    let stub = StubRegistry::start(|_| panic!("nothing may be sent"));
+    let (client, _temp, processes) = fixture(&stub);
+    for rid in [RID.trim_start_matches("rad:"), "rad:not-a-rid"] {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let error = flow::lookup(&client, rid, &processes, deadline).unwrap_err();
+        assert_eq!(error.code, ErrorCode::InvalidInput, "{rid}");
+        let error =
+            flow::remove(&client, &TestSigner::new(), rid, true, &processes, deadline).unwrap_err();
+        assert_eq!(error.code, ErrorCode::InvalidInput, "{rid}");
+    }
+    assert!(stub.requests().is_empty());
+}
+
+#[test]
+fn an_unknown_target_code_never_confirms() {
+    let stub = StubRegistry::start(|request| {
+        if request.query().is_some() {
+            response(
+                200,
+                registry::status_body(true, None, Some(("failed", Some("content-moved"))), URL),
+            )
+        } else {
+            plain(true, None)
+        }
+    });
+    let (client, _temp, processes) = fixture(&stub);
+    let error = add(&client, &processes, &mut Recorder::new(), 2).unwrap_err();
+    assert_eq!(error.code, ErrorCode::ToolFailed);
+    assert!(
+        error
+            .message
+            .contains("holds the repository but not yet the initial commit"),
+        "{}",
+        error.message
+    );
+    assert_eq!(stub.count("PUT"), 0);
+}
+
+#[test]
+fn a_retryable_code_this_client_does_not_know_is_waited_out() {
+    let signer = sign::signer_nid(&TestSigner::new());
+    let mut posts = 0;
+    let mut added = false;
+    let stub = StubRegistry::start(move |request| match request.method.as_str() {
+        "GET" if request.query().is_some() => verified(),
+        "GET" => plain(added, None),
+        "POST" => {
+            posts += 1;
+            if posts == 1 {
+                response(503, registry::error_body("rate-limited", true))
+            } else {
+                response(201, registry::challenge_body(1))
+            }
+        }
+        "PUT" => {
+            added = true;
+            response(200, registry::added_body(RID, &signer, true))
+        }
+        _ => panic!("unexpected request"),
+    });
+    let (client, _temp, processes) = fixture(&stub);
+    assert_eq!(
+        add(&client, &processes, &mut Recorder::new(), 8)
+            .unwrap()
+            .url,
+        URL
+    );
+    assert_eq!(stub.count("POST"), 2);
+    assert_eq!(stub.count("PUT"), 1);
 }

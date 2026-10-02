@@ -15,7 +15,7 @@ Every path is explicit and resolved from the working directory; `RAD_HOME` is
 ignored. `--ledger` must name the registry's existing ledger, `--rad-home` an
 existing profile directory, and `FILE`'s directory must exist.
 
-A run reads the registered repositories through the `registry`
+A run reads the registered repositories through the `registry-core`
 library, reads each one's storage and the profile's COB cache
 (`PROFILE/cobs/cache.db`) read-only, and runs `git rev-list` from `PATH`. It
 never runs `rad`, never opens the profile's keys, and writes only `FILE`,

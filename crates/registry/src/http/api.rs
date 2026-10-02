@@ -1,7 +1,6 @@
-//! The registry's HTTP interface: routes, wire types, error mapping,
-//! concurrency limits and audit lines.
+//! The registry's HTTP interface: routes, error mapping, concurrency limits
+//! and audit lines. The wire types are the `registry-api` crate's.
 
-use std::collections::BTreeMap;
 use std::net::IpAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -15,25 +14,20 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use registry::{
-    Added, DeregistrationCause, Error, ErrorCode, ExplorerUrl, Host, NativePolicy, NativeScope,
-    PublicUrl, Registration, Registry, Removed, Status, StatusQuery, Target, Verification,
-    parse_rid,
+use registry_api::{
+    Action, Authorization, ChallengeReply, ErrorCode, ErrorReply, MAX_QUERY_BYTES, PREFIX,
+    TargetQuery, signed_text,
+};
+use registry_core::{
+    Error, ExplorerUrl, Host, PublicUrl, Registry, StatusQuery, Target, parse_rid,
 };
 use seed_radicle::{CancellationToken, Nid, Profile, Rid};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use crate::audit::{Request, Via};
-use crate::http::auth;
 use crate::http::challenge::{self, IssueError, Store};
-use crate::http::message::{Action, Authorization, signed_text};
-
-/// Every registry path starts with this prefix.
-pub const PREFIX: &str = "/registry/v1";
-
-/// The largest status query string accepted, in bytes.
-pub const MAX_QUERY_BYTES: usize = 16 * 1024;
+use crate::translate::{self, StatusParts};
 
 /// The longest path RID an audit line records as given, in bytes; a longer
 /// one is recorded as null, so a client cannot make audit lines large.
@@ -114,7 +108,7 @@ pub fn router(config: Config, limits: Limits, audit: Arc<dyn AuditSink>) -> Rout
         audit,
     });
     Router::new()
-        .route(&format!("{PREFIX}/challenges"), post(issue_challenge))
+        .route(&registry_api::challenges_path(), post(issue_challenge))
         .route(
             &format!("{PREFIX}/repositories/{{rid}}"),
             get(status).put(add).delete(remove),
@@ -136,86 +130,40 @@ pub(crate) enum ApiError {
 }
 
 impl ApiError {
-    pub(crate) fn code(&self) -> &'static str {
+    pub(crate) fn code(&self) -> ErrorCode {
         match self {
-            Self::Library(error) => error.code().as_str(),
-            Self::InvalidRequest(_) | Self::Unrouted(_) => "invalid-request",
-            Self::InvalidChallenge => "invalid-challenge",
-            Self::BadSignature(_) => "bad-signature",
-            Self::Busy(_) => "busy",
+            Self::Library(error) => translate::error_code(error.code()),
+            Self::InvalidRequest(_) | Self::Unrouted(_) => ErrorCode::InvalidRequest,
+            Self::InvalidChallenge => ErrorCode::InvalidChallenge,
+            Self::BadSignature(_) => ErrorCode::BadSignature,
+            Self::Busy(_) => ErrorCode::Busy,
         }
     }
 
-    pub(crate) fn parts(&self) -> (StatusCode, &'static str, String, bool) {
+    /// The HTTP status and the reply: the code's own status, except for an
+    /// unrouted path or method.
+    pub(crate) fn parts(&self) -> (StatusCode, ErrorReply) {
         let code = self.code();
-        match self {
-            Self::Library(error) => (
-                library_status(error),
-                code,
-                error.to_string(),
-                error.retryable(),
-            ),
-            Self::InvalidRequest(message) => {
-                (StatusCode::BAD_REQUEST, code, message.clone(), false)
-            }
-            Self::Unrouted(status) => (
-                *status,
-                code,
-                "no such registry resource or method".to_owned(),
-                false,
-            ),
-            Self::InvalidChallenge => (
-                StatusCode::UNAUTHORIZED,
-                code,
-                "challenge is unknown, spent or expired".to_owned(),
-                true,
-            ),
-            Self::BadSignature(message) => (StatusCode::UNAUTHORIZED, code, message.clone(), false),
-            Self::Busy(message) => (
-                StatusCode::SERVICE_UNAVAILABLE,
-                code,
-                (*message).to_owned(),
-                true,
-            ),
-        }
+        let status = match self {
+            Self::Unrouted(status) => *status,
+            _ => StatusCode::from_u16(code.http_status())
+                .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+        };
+        let message = match self {
+            Self::Library(error) => error.to_string(),
+            Self::InvalidRequest(message) | Self::BadSignature(message) => message.clone(),
+            Self::Unrouted(_) => "no such registry resource or method".to_owned(),
+            Self::InvalidChallenge => "challenge is unknown, spent or expired".to_owned(),
+            Self::Busy(message) => (*message).to_owned(),
+        };
+        (status, ErrorReply::new(code, message))
     }
-}
-
-fn library_status(error: &Error) -> StatusCode {
-    match error.code() {
-        ErrorCode::InvalidRid | ErrorCode::InvalidTarget => StatusCode::BAD_REQUEST,
-        ErrorCode::NotDelegate => StatusCode::FORBIDDEN,
-        ErrorCode::UnverifiedAdd | ErrorCode::ReconciliationPending => StatusCode::CONFLICT,
-        _ if error.retryable() => StatusCode::SERVICE_UNAVAILABLE,
-        _ => StatusCode::INTERNAL_SERVER_ERROR,
-    }
-}
-
-#[derive(Serialize)]
-struct ErrorBody {
-    error: ErrorJson,
-}
-
-#[derive(Serialize)]
-struct ErrorJson {
-    code: &'static str,
-    message: String,
-    retryable: bool,
 }
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
-        let (status, code, message, retryable) = self.parts();
-        let mut response = ok(
-            status,
-            ErrorBody {
-                error: ErrorJson {
-                    code,
-                    message,
-                    retryable,
-                },
-            },
-        );
+        let (status, reply) = self.parts();
+        let mut response = ok(status, reply);
         if status == StatusCode::UNAUTHORIZED {
             response
                 .headers_mut()
@@ -290,12 +238,6 @@ pub(crate) fn open_profile(config: &Config) -> Result<Profile, Error> {
         .map_err(|error| Error::OperationFailed(format!("cannot open Radicle profile: {error}")))
 }
 
-#[derive(Serialize)]
-struct ChallengeJson {
-    challenge: String,
-    expires_in: u64,
-}
-
 #[allow(clippy::unused_async, reason = "axum handlers are async functions")]
 async fn issue_challenge(
     State(shared): State<Arc<Shared>>,
@@ -307,8 +249,8 @@ async fn issue_challenge(
     match shared.challenges.issue() {
         Ok(challenge) => ok(
             StatusCode::CREATED,
-            ChallengeJson {
-                challenge: challenge.to_string(),
+            ChallengeReply {
+                challenge,
                 expires_in: shared.challenges.lifetime().as_secs(),
             },
         ),
@@ -321,15 +263,6 @@ async fn issue_challenge(
     }
 }
 
-/// The members of a status request's query string.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct TargetFields {
-    creator_nid: Option<String>,
-    branch: Option<String>,
-    initial_commit: Option<String>,
-}
-
 fn status_query(rid: Rid, query: Option<&str>) -> Result<StatusQuery, ApiError> {
     let query = query.unwrap_or("");
     if query.len() > MAX_QUERY_BYTES {
@@ -337,11 +270,13 @@ fn status_query(rid: Rid, query: Option<&str>) -> Result<StatusQuery, ApiError> 
             "status query exceeds 16 KiB".to_owned(),
         ));
     }
-    let fields: TargetFields = serde_urlencoded::from_str(query)
+    let fields: TargetQuery = serde_urlencoded::from_str(query)
         .map_err(|error| ApiError::InvalidRequest(format!("invalid status query: {error}")))?;
-    match (fields.creator_nid, fields.branch, fields.initial_commit) {
-        (None, None, None) => Ok(StatusQuery::of(rid)),
-        (Some(creator_nid), Some(branch), Some(initial_commit)) => {
+    if fields.is_empty() {
+        return Ok(StatusQuery::of(rid));
+    }
+    match fields.complete() {
+        Some((creator_nid, branch, initial_commit)) => {
             let document = serde_json::json!({
                 "schema_version": 1,
                 "rid": rid.to_string(),
@@ -355,7 +290,7 @@ fn status_query(rid: Rid, query: Option<&str>) -> Result<StatusQuery, ApiError> 
                 .and_then(|target| StatusQuery::with_target(rid, target))
                 .map_err(ApiError::Library)
         }
-        _ => Err(ApiError::Library(Error::InvalidTarget(
+        None => Err(ApiError::Library(Error::InvalidTarget(
             "creator_nid, branch and initial_commit must be given together".to_owned(),
         ))),
     }
@@ -377,7 +312,11 @@ async fn status_response(
     rid: Result<Path<String>, PathRejection>,
     query: Option<String>,
 ) -> Result<Response, ApiError> {
-    let query = status_query(path_rid(rid)?, query.as_deref())?;
+    let rid = path_rid(rid)?;
+    let config = shared.config.clone();
+    let url =
+        PublicUrl::new(config.public_host.clone(), config.explorer_url.clone()).repository(&rid);
+    let query = status_query(rid, query.as_deref())?;
     let permit = match query.target() {
         Some(_) => acquire(
             &shared.verifications,
@@ -385,62 +324,13 @@ async fn status_response(
         )?,
         None => acquire(&shared.statuses, "too many status requests are running")?,
     };
-    let config = shared.config.clone();
     let status = blocking(permit, move |cancellation| {
         let registry = Registry::open_existing(&config.ledger)?;
         let profile = open_profile(&config)?;
-        let public_url = PublicUrl::new(config.public_host.clone(), config.explorer_url.clone());
-        registry.status(&query, &profile, Some(&public_url), cancellation)
+        registry.status(&query, &profile, None, cancellation)
     })
     .await?;
-    Ok(ok(StatusCode::OK, status_json(status)))
-}
-
-#[derive(Serialize)]
-struct AddedJson {
-    rid: String,
-    signer: String,
-    registered: bool,
-    added: bool,
-}
-
-#[derive(Serialize)]
-struct RemovedJson {
-    rid: String,
-    signer: String,
-    registered: bool,
-    removed: bool,
-}
-
-impl AddedJson {
-    fn new(rid: &Rid, signer: &Nid, added: Added) -> Self {
-        let (registered, added) = match added {
-            Added::Requested => (false, true),
-            Added::AlreadyPending => (false, false),
-            Added::AlreadyRegistered => (true, false),
-        };
-        Self {
-            rid: rid.to_string(),
-            signer: signer.to_string(),
-            registered,
-            added,
-        }
-    }
-}
-
-impl RemovedJson {
-    fn new(rid: &Rid, signer: &Nid, removed: Removed) -> Self {
-        let (registered, removed) = match removed {
-            Removed::Deregistering => (false, true),
-            Removed::NotRegistered => (false, false),
-        };
-        Self {
-            rid: rid.to_string(),
-            signer: signer.to_string(),
-            registered,
-            removed,
-        }
-    }
+    Ok(ok(StatusCode::OK, StatusParts::from(status).with_url(url)))
 }
 
 /// The client address Caddy recorded. Caddy replaces any client-supplied
@@ -532,7 +422,7 @@ async fn signed(
         rid: raw_rid.as_deref(),
         signer_nid: signer_nid.as_deref(),
         ok: result.is_ok(),
-        error_code: result.as_ref().err().map(ApiError::code),
+        error_code: result.as_ref().err().map(|error| error.code().as_str()),
         client: client.as_deref(),
     }
     .line();
@@ -558,12 +448,12 @@ async fn apply(
         return Err(ApiError::InvalidChallenge);
     }
     let text = signed_text(
-        &shared.config.public_host,
+        shared.config.public_host.as_str(),
         action,
         &rid,
         &authorization.challenge,
     );
-    let nid = auth::verify(&text, &authorization.signature)
+    let nid = registry_api::verify(&text, &authorization.signature)
         .map_err(|error| ApiError::BadSignature(error.to_string()))?;
     *signer = Some(nid);
     let config = shared.config.clone();
@@ -573,7 +463,7 @@ async fn apply(
                 Registry::open_existing(&config.ledger)?.add(&rid, &nid, cancellation)
             })
             .await?;
-            Ok(ok(StatusCode::OK, AddedJson::new(&rid, &nid, added)))
+            Ok(ok(StatusCode::OK, translate::added(rid, nid, added)))
         }
         Action::Remove => {
             let removed = blocking(permit, move |cancellation| {
@@ -582,7 +472,7 @@ async fn apply(
                 registry.remove(&rid, &nid, &profile, cancellation)
             })
             .await?;
-            Ok(ok(StatusCode::OK, RemovedJson::new(&rid, &nid, removed)))
+            Ok(ok(StatusCode::OK, translate::removed(rid, nid, removed)))
         }
     }
 }
@@ -597,112 +487,6 @@ async fn method_not_allowed() -> Response {
     ApiError::Unrouted(StatusCode::METHOD_NOT_ALLOWED).into_response()
 }
 
-#[derive(Serialize)]
-struct StatusJson {
-    registered: bool,
-    added_at: Option<String>,
-    pending: Option<PendingJson>,
-    seeding: Option<SeedingJson>,
-    delegates: Vec<DelegateJson>,
-    target: Option<TargetJson>,
-    url: Option<String>,
-}
-
-#[derive(Serialize)]
-struct PendingJson {
-    requested_at: String,
-    unverified: bool,
-}
-
-#[derive(Serialize)]
-struct SeedingJson {
-    policy: NativePolicy,
-    scope: NativeScope,
-}
-
-#[derive(Serialize)]
-struct DelegateJson {
-    nid: String,
-    branches: BTreeMap<String, String>,
-}
-
-#[derive(Serialize)]
-struct TargetJson {
-    verification: Verification,
-    error_code: Option<ErrorCode>,
-}
-
-/// The status members that say what state the registration is in:
-/// `registered`, `added_at` and `pending`.
-fn registration_members(registration: Registration) -> (bool, Option<String>, Option<PendingJson>) {
-    let registered = registration.is_registered();
-    let (added_at, pending) = match registration {
-        Registration::Unregistered => (None, None),
-        Registration::Pending {
-            requested_at,
-            added_at,
-            ..
-        } => (
-            Some(added_at.to_string()),
-            Some(PendingJson {
-                requested_at: requested_at.to_string(),
-                unverified: true,
-            }),
-        ),
-        Registration::Registered {
-            added_at,
-            restore_requested_at,
-        } => (
-            Some(added_at.to_string()),
-            restore_requested_at.map(|requested_at| PendingJson {
-                requested_at: requested_at.to_string(),
-                unverified: false,
-            }),
-        ),
-        Registration::Deregistering {
-            requested_at,
-            cause,
-        } => (
-            None,
-            Some(PendingJson {
-                requested_at: requested_at.to_string(),
-                unverified: cause == DeregistrationCause::Rejected,
-            }),
-        ),
-    };
-    (registered, added_at, pending)
-}
-
-fn status_json(status: Status) -> StatusJson {
-    let (registered, added_at, pending) = registration_members(status.registration);
-    StatusJson {
-        registered,
-        added_at,
-        pending,
-        seeding: status.seeding.map(|seeding| SeedingJson {
-            policy: seeding.policy,
-            scope: seeding.scope,
-        }),
-        delegates: status
-            .delegates
-            .into_iter()
-            .map(|delegate| DelegateJson {
-                nid: delegate.nid.to_string(),
-                branches: delegate
-                    .branches
-                    .into_iter()
-                    .map(|(name, oid)| (name.to_string(), oid.to_string()))
-                    .collect(),
-            })
-            .collect(),
-        target: status.target.map(|target| TargetJson {
-            verification: target.verification,
-            error_code: target.error_code,
-        }),
-        url: status.url,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::str::FromStr as _;
@@ -711,19 +495,15 @@ mod tests {
     use axum::Router;
     use axum::body::Body;
     use axum::http::{HeaderMap, Method, Request, StatusCode};
-    use registry::{
-        Added, DeregistrationCause, ExplorerUrl, Host, Registration, Registry, Removed, Status,
-        Timestamp,
-    };
+    use registry_api::{Action, Authorization, Challenge, signed_text};
+    use registry_core::{ExplorerUrl, Host, Registry};
     use seed_radicle::{CancellationToken, Nid, Rid};
     use serde_json::{Value, json};
+    use ssh_key::PrivateKey;
     use tower::ServiceExt as _;
 
-    use ssh_key::PrivateKey;
-
-    use super::{AddedJson, AuditSink, Config, Limits, RemovedJson, router, status_json};
-    use crate::http::message::{Action, Authorization, Challenge, signed_text};
-    use crate::http::testing::{Site, key, nid, sign};
+    use super::{AuditSink, Config, Limits, router};
+    use crate::testing::{Site, key, nid, sign};
 
     pub(super) const HOST: &str = "seed.example.com";
     pub(super) const RID: &str = "rad:z6k5SHCkrAeE5ZMJiURaLvBkEN3c";
@@ -828,7 +608,7 @@ mod tests {
         assert_eq!(headers["cache-control"], "no-store");
         assert_eq!(body["expires_in"], 60);
         let challenge = body["challenge"].as_str().expect("challenge");
-        assert!(challenge.parse::<crate::http::message::Challenge>().is_ok());
+        assert!(challenge.parse::<Challenge>().is_ok());
         assert_eq!(body.as_object().expect("object").len(), 2);
         assert!(harness.audit.0.lock().expect("audit lock").is_empty());
     }
@@ -986,6 +766,28 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_public_repository_on_the_site_verifies_its_target() {
+        let harness = harness(Limits::default());
+        let (rid, initial) = harness.site.public_repository(NID);
+        let query = format!("?creator_nid={NID}&branch=refs/heads/main&initial_commit={initial}");
+
+        let (status, _, body) = send(
+            &harness.router,
+            Method::GET,
+            &format!("/registry/v1/repositories/{rid}{query}"),
+            &[],
+            "",
+        )
+        .await;
+
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(
+            body["target"],
+            json!({"verification": "verified", "error_code": null})
+        );
+    }
+
+    #[tokio::test]
     async fn target_verification_beyond_its_limit_is_busy() {
         let harness = harness(Limits {
             verifications: 0,
@@ -1082,106 +884,9 @@ mod tests {
     }
 
     #[test]
-    fn add_and_remove_outcomes_keep_their_json_members() {
-        let rid = Rid::from_str(RID).expect("RID");
-        let signer = Nid::from_str(NID).expect("NID");
-        let added = |outcome| serde_json::to_value(AddedJson::new(&rid, &signer, outcome)).ok();
-        let removed = |outcome| serde_json::to_value(RemovedJson::new(&rid, &signer, outcome)).ok();
-
-        assert_eq!(
-            added(Added::Requested),
-            Some(json!({"rid": RID, "signer": NID, "registered": false, "added": true}))
-        );
-        assert_eq!(
-            added(Added::AlreadyPending),
-            Some(json!({"rid": RID, "signer": NID, "registered": false, "added": false}))
-        );
-        assert_eq!(
-            added(Added::AlreadyRegistered),
-            Some(json!({"rid": RID, "signer": NID, "registered": true, "added": false}))
-        );
-        assert_eq!(
-            removed(Removed::Deregistering),
-            Some(json!({"rid": RID, "signer": NID, "registered": false, "removed": true}))
-        );
-        assert_eq!(
-            removed(Removed::NotRegistered),
-            Some(json!({"rid": RID, "signer": NID, "registered": false, "removed": false}))
-        );
-    }
-
-    #[test]
-    fn every_registration_state_keeps_its_status_members() {
-        let nid = Nid::from_str("z6MkrLMdcAhB15W2gjP2KYUrqJjr3VmP3HvpZPw3WcZxUr4t").expect("NID");
-        let added = "2020-01-02T03:04:05Z";
-        let requested = "2020-01-03T00:00:00Z";
-        let at = |value: &str| value.parse::<Timestamp>().expect("timestamp");
-        let cases = [
-            (
-                Registration::Unregistered,
-                json!({"registered": false, "added_at": null, "pending": null}),
-            ),
-            (
-                Registration::Pending {
-                    requested_by: nid,
-                    requested_at: at(requested),
-                    added_at: at(added),
-                },
-                json!({"registered": false, "added_at": added,
-                    "pending": {"requested_at": requested, "unverified": true}}),
-            ),
-            (
-                Registration::Registered {
-                    added_at: at(added),
-                    restore_requested_at: None,
-                },
-                json!({"registered": true, "added_at": added, "pending": null}),
-            ),
-            (
-                Registration::Registered {
-                    added_at: at(added),
-                    restore_requested_at: Some(at(requested)),
-                },
-                json!({"registered": true, "added_at": added,
-                    "pending": {"requested_at": requested, "unverified": false}}),
-            ),
-            (
-                Registration::Deregistering {
-                    requested_at: at(requested),
-                    cause: DeregistrationCause::Removed,
-                },
-                json!({"registered": false, "added_at": null,
-                    "pending": {"requested_at": requested, "unverified": false}}),
-            ),
-            (
-                Registration::Deregistering {
-                    requested_at: at(requested),
-                    cause: DeregistrationCause::Rejected,
-                },
-                json!({"registered": false, "added_at": null,
-                    "pending": {"requested_at": requested, "unverified": true}}),
-            ),
-        ];
-        for (registration, expected) in cases {
-            let name = format!("{registration:?}");
-            let status = status_json(Status {
-                registration,
-                seeding: None,
-                delegates: Vec::new(),
-                target: None,
-                url: None,
-            });
-            let mut body = serde_json::to_value(status).expect("status JSON");
-            for member in ["seeding", "delegates", "target", "url"] {
-                body.as_object_mut().expect("status object").remove(member);
-            }
-            assert_eq!(body, expected, "{name}");
-        }
-    }
-
-    #[test]
     fn library_errors_map_to_their_http_status() {
-        use registry::Error;
+        use registry_api::{ErrorCode, ErrorReply};
+        use registry_core::Error;
 
         use super::ApiError;
         for (error, status) in [
@@ -1214,15 +919,19 @@ mod tests {
                 StatusCode::INTERNAL_SERVER_ERROR,
             ),
         ] {
-            assert_eq!(ApiError::Library(error).parts().0, status);
+            let retryable = error.retryable();
+            let (actual, reply) = ApiError::Library(error).parts();
+            assert_eq!(actual, status);
+            assert_eq!(reply.error.retryable, retryable);
         }
         assert_eq!(
             ApiError::InvalidChallenge.parts(),
             (
                 StatusCode::UNAUTHORIZED,
-                "invalid-challenge",
-                "challenge is unknown, spent or expired".to_owned(),
-                true
+                ErrorReply::new(
+                    ErrorCode::InvalidChallenge,
+                    "challenge is unknown, spent or expired".to_owned()
+                )
             )
         );
         assert_eq!(
@@ -1233,10 +942,12 @@ mod tests {
             ApiError::Busy("full").parts(),
             (
                 StatusCode::SERVICE_UNAVAILABLE,
-                "busy",
-                "full".to_owned(),
-                true
+                ErrorReply::new(ErrorCode::Busy, "full".to_owned())
             )
+        );
+        assert_eq!(
+            ApiError::Unrouted(StatusCode::METHOD_NOT_ALLOWED).parts().0,
+            StatusCode::METHOD_NOT_ALLOWED
         );
     }
 
@@ -1261,12 +972,7 @@ mod tests {
         /// A valid header for `action` on `rid`, signed by `signer`.
         async fn header(&self, signer: &PrivateKey, action: Action, rid: &str) -> String {
             let challenge = self.challenge().await;
-            let text = signed_text(
-                &Host::from_str(HOST).expect("host"),
-                action,
-                &Rid::from_str(rid).expect("rid"),
-                &challenge,
-            );
+            let text = signed_text(HOST, action, &Rid::from_str(rid).expect("rid"), &challenge);
             Authorization {
                 challenge,
                 signature: sign(signer, &text),
@@ -1296,7 +1002,7 @@ mod tests {
             challenge: Challenge,
         ) -> String {
             let text = signed_text(
-                &Host::from_str(host).expect("host"),
+                host,
                 action,
                 &Rid::from_str(rid).expect("rid"),
                 signed_challenge,

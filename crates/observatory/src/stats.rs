@@ -45,7 +45,7 @@ pub fn collect(
     profile: &Profile,
     cancellation: &CancellationToken,
 ) -> Result<Stats, Error> {
-    let registered = registry::registered(ledger)?;
+    let registered = registry_core::registered(ledger)?;
     let mut identities = BTreeSet::new();
     let mut stats = Stats {
         repositories: registered.len(),
@@ -96,7 +96,7 @@ mod tests {
     use std::str::FromStr as _;
 
     use radicle::cob::cache::{COBS_DB_FILE, StoreWriter};
-    use registry::{ErrorCode, Registry};
+    use registry_core::{ErrorCode, Registry};
     use seed_radicle::{CancellationToken, Profile, Rid};
     use test_fixture::{TempDir, git, identity_storage};
     use time::OffsetDateTime;

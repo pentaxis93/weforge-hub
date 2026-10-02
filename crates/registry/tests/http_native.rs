@@ -1,24 +1,24 @@
 //! The registry and worker against real Radicle 1.10.3 nodes, with the
 //! registry's profile mounted read-only as in its deployed sandbox.
 
+use std::convert::Infallible;
 use std::fs;
 use std::io::{BufRead as _, BufReader};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use registry::{Error, Registry, ResultKind, Timeout, WorkOptions};
-use registry_cli::http::message::NAMESPACE;
+use registry_api::{Action, Authorization, Challenge, canonical_rid, sign, signed_text};
+use registry_core::{Error, Registry, ResultKind, Timeout, WorkOptions};
 use seed_radicle::{CancellationToken, Profile};
 use serde_json::Value;
+use ssh_key::PrivateKey;
 use test_fixture::{TempDir, auth, connect, http, named_repository, nid, rad, run};
 
 const HOST: &str = "seed.example.com";
-static NEXT_MESSAGE: AtomicU64 = AtomicU64::new(0);
 
 /// Run `registry serve` with `seed` bind-mounted read-only in a private mount
 /// namespace, so every read works as it will under the deployed sandbox.
@@ -102,35 +102,27 @@ impl Service {
             .to_owned()
     }
 
-    /// Sign `action` on `rid` with `key` through `ssh-keygen`, returning the
-    /// `Authorization` value built by hand from the contract's grammar.
-    fn authorization(&self, root: &Path, key: &Path, action: &str, rid: &str) -> String {
-        let challenge = self.challenge();
-        let serial = NEXT_MESSAGE.fetch_add(1, Ordering::Relaxed);
-        let message = root.join(format!("message-{serial}"));
-        fs::write(
-            &message,
-            format!("weforge-registry-v1\nhost {HOST}\naction {action}\nrid {rid}\nchallenge {challenge}\n"),
-        )
-        .expect("write signed text");
-        let output = Command::new("ssh-keygen")
-            .args(["-Y", "sign", "-f"])
-            .arg(key)
-            .args(["-n", NAMESPACE])
-            .arg(&message)
-            .output()
-            .expect("OpenSSH ssh-keygen is required");
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
+    /// Sign `action` on `rid` with the profile key at `key` through the
+    /// registry API's `sign`, returning the `Authorization` value.
+    fn authorization(&self, key: &Path, action: Action, rid: &str) -> String {
+        let challenge: Challenge = self.challenge().parse().expect("issued challenge");
+        let key = PrivateKey::read_openssh_file(key).expect("unencrypted profile key");
+        let text = signed_text(
+            HOST,
+            action,
+            &canonical_rid(rid).expect("canonical RID"),
+            &challenge,
         );
-        let pem = fs::read_to_string(message.with_extension("sig")).expect("read signature");
-        let signature: String = pem
-            .lines()
-            .filter(|line| !line.starts_with("-----"))
-            .collect();
-        format!("WeForge-SSHSIG challenge=\"{challenge}\", signature=\"{signature}\"")
+        let public = key.public_key().key_data().ed25519().expect("Ed25519").0;
+        let signature = sign(public, &text, |preimage| {
+            Ok::<_, Infallible>(raw(&key, preimage))
+        })
+        .expect("sign");
+        Authorization {
+            challenge,
+            signature,
+        }
+        .to_header()
     }
 
     fn change(
@@ -278,6 +270,15 @@ fn wait_settled(registry: &Service, rid: &str, query: &str) -> Value {
     }
 }
 
+/// The raw Ed25519 signature of `message`: what a client's signer returns.
+fn raw(key: &impl ssh_key::SigningKey, message: &[u8]) -> [u8; 64] {
+    key.try_sign(message)
+        .expect("sign")
+        .as_bytes()
+        .try_into()
+        .expect("an Ed25519 signature is 64 bytes")
+}
+
 #[test]
 #[ignore = "requires pinned Radicle 1.10.3"]
 #[allow(clippy::too_many_lines)]
@@ -290,7 +291,7 @@ fn a_delegate_adds_and_removes_through_a_read_only_registry() {
     let worker = Worker::start(&site.ledger, &site.profile, &site.rad);
     let registry = Service::start(&site.profile, &site.ledger);
 
-    let add = registry.authorization(&site.root.0, &site.creator_key(), "add", &rid);
+    let add = registry.authorization(&site.creator_key(), Action::Add, &rid);
     let (status, body) = registry.change("PUT", &rid, &add, &[("X-Forwarded-For", "203.0.113.9")]);
     assert_eq!(status, 200, "{body}");
     assert_eq!(body["added"], true);
@@ -323,14 +324,14 @@ fn a_delegate_adds_and_removes_through_a_read_only_registry() {
     );
 
     let outsider_remove =
-        registry.authorization(&site.root.0, &outsider.join("keys/radicle"), "remove", &rid);
+        registry.authorization(&outsider.join("keys/radicle"), Action::Remove, &rid);
     let (refused, body) = registry.change("DELETE", &rid, &outsider_remove, &[]);
     assert_eq!(
         (refused, body["error"]["code"].clone()),
         (403, Value::from("not-delegate"))
     );
 
-    let remove = registry.authorization(&site.root.0, &site.creator_key(), "remove", &rid);
+    let remove = registry.authorization(&site.creator_key(), Action::Remove, &rid);
     let (status, body) = registry.change("DELETE", &rid, &remove, &[]);
     assert_eq!(status, 200, "{body}");
     assert_eq!(body["removed"], true);
@@ -372,7 +373,7 @@ fn simultaneous_adds_are_verified_in_arrival_order() {
     let nodes = connect(&site.rad, &site.creator, &site.creator_nid, &site.profile);
     let registry = Service::start(&site.profile, &site.ledger);
     for rid in [&arrives_first, &arrives_second] {
-        let add = registry.authorization(&site.root.0, &site.creator_key(), "add", rid);
+        let add = registry.authorization(&site.creator_key(), Action::Add, rid);
         let (status, body) = registry.change("PUT", rid, &add, &[]);
         assert_eq!(status, 200, "{body}");
     }
@@ -404,7 +405,7 @@ fn a_non_delegates_add_is_rejected_and_its_storage_deleted() {
     let worker = Worker::start(&site.ledger, &site.profile, &site.rad);
     let registry = Service::start(&site.profile, &site.ledger);
 
-    let add = registry.authorization(&site.root.0, &outsider.join("keys/radicle"), "add", &rid);
+    let add = registry.authorization(&outsider.join("keys/radicle"), Action::Add, &rid);
     let (status, body) = registry.change("PUT", &rid, &add, &[]);
     assert_eq!(status, 200, "{body}");
     assert_eq!(body["added"], true);

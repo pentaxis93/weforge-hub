@@ -6,7 +6,7 @@ use std::fs;
 use std::path::Path;
 use std::process::{Command, Output};
 
-use registry::Registry;
+use registry_core::Registry;
 use serde_json::Value;
 use test_fixture::TempDir;
 

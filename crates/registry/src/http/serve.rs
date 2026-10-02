@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::str::FromStr as _;
 use std::sync::Arc;
 
-use registry::{ExplorerUrl, Host, Registry};
+use registry_core::{ExplorerUrl, Host, Registry};
 use serde_json::json;
 use tokio::signal::unix::{Signal, SignalKind, signal};
 

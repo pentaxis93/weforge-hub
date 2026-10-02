@@ -88,10 +88,11 @@ from the same release location; the case checks its SHA-256 and detached signatu
 ### Public setup against the registry
 
 [tests/registry_native.rs](../tests/registry_native.rs) drives the built
-`weforge` against a loopback `seed-registry`, a `seed-list work` reconciler and
-disposable Radicle nodes. It covers public creation and adoption reaching a
-verified target status over the creator's own outbound connection, a lost add
-response, a timeout and its rerun, and removal by a delegate and a non-delegate.
+`weforge` against this workspace's own `registry` program, `registry serve`
+and its `registry work` reconciler, and disposable Radicle nodes. It covers
+public creation and adoption reaching a verified target status over the
+creator's own outbound connection, a lost add response, a timeout and its
+rerun, and removal by a delegate and a non-delegate.
 The registry links status to the Explorer at `https://weforge.build`, as
 production does, and the public cases check that the ready report shows that
 link; nothing requests it.
@@ -99,22 +100,20 @@ Every profile lives under a short `/tmp/wf-…` directory with no preferred
 seeds, no configured connections and static peers, so no node contacts a public
 seed.
 
+[tests/registry_contract.rs](../tests/registry_contract.rs) runs in the
+default suite and needs none of this: it serves the program's router in
+process, so drift between client and server fails everyday checks. This
+suite remains the real client against the real seed programs.
+
 Prerequisites:
 
-- `WEFORGE_SEED_TOOLS_BIN`: an absolute directory holding `seed-registry` and
-  `seed-list`, built from this repository at `55257d2`. That revision predates
-  the history on `main`; Radicle patch `445b8f5` keeps it fetchable, so a clone
-  that has fetched the patch has it. Build them in a fresh repository, never in
-  a working checkout:
-
-  ```sh
-  git init -q /tmp/wst-5525
-  git -C /tmp/wst-5525 fetch -q /absolute/path/to/weforge \
-    55257d2b3815c23d8075402b894354edd463580a
-  git -C /tmp/wst-5525 checkout -q --detach FETCH_HEAD
-  (cd /tmp/wst-5525 && CARGO_BUILD_JOBS=2 cargo build --release --locked)
-  ```
-
+- The `registry` binary built from this tree. `cargo xtask registry-native`
+  builds it, lets Cargo decide whether an existing build still matches the
+  tree, and passes the executable Cargo reports to the suite as
+  `WEFORGE_REGISTRY_BIN`. Run the suite through that command: without the
+  variable it stops, so it never tests a `registry` left from another tree.
+  A `WEFORGE_REGISTRY_BIN` set by hand is used as given; only the command
+  ensures the binary matches this tree.
 - `WEFORGE_RADICLE_BIN`: an absolute directory holding `rad`, `radicle-node`
   and `git-remote-rad` pinned to Radicle 1.10.3. The suite checks that
   `rad --version` starts with `rad 1.10.3 (7e1cb406`; it accepts this
@@ -127,14 +126,14 @@ Prerequisites:
 - `git` and `ssh-keygen` in `/usr/bin` or `/bin`.
 
 Every case is ignored by default and stops with a "missing prerequisite"
-message when a variable is unset. Run the cases one at a time:
+message when a prerequisite is missing. The command runs the cases one at a
+time, and passes any further arguments to the test harness, such as
+`--exact a_non_delegate_cannot_remove`:
 
 ```sh
-cargo build --locked -p weforge
-WEFORGE_SEED_TOOLS_BIN=/tmp/wst-5525/target/release \
 WEFORGE_RADICLE_BIN=/tmp/wst-bin/radicle-1.10.3/bin \
 WEFORGE_ARTIFACT_BIN=/tmp/wst-bin/radicle-artifact-0.20.0 \
-  cargo test --locked -p weforge --test registry_native -- --ignored --test-threads=1
+  cargo xtask registry-native
 ```
 
 A pass qualifies the client against a loopback registry and disposable nodes.

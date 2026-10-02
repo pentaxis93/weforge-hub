@@ -1,6 +1,6 @@
 //! Remove one repository from the `WeForge` seed without changing local state.
 
-use std::{path::PathBuf, str::FromStr, time::Instant};
+use std::{path::PathBuf, time::Instant};
 
 use crate::{
     cli::RemoveRequest,
@@ -9,7 +9,6 @@ use crate::{
     report::{Error, ErrorCode, Report, Resume},
     setup::{self, Environment},
 };
-use ::radicle::identity::RepoId;
 
 #[derive(Debug)]
 pub struct RemoveOutcome {
@@ -52,8 +51,8 @@ pub fn run(request: &RemoveRequest, env: &mut Environment) -> Result<RemoveOutco
         Instant::now() + env.seed_timeout,
     )
     .map_err(|error| removal_error(error, &rid, env, request.yes))?;
-    if !status.listed && status.pending.is_none() {
-        return Ok(not_hosted(&rid, path));
+    if !status.registered && status.pending.is_none() {
+        return Ok(not_registered(&rid, path));
     }
     if !request.yes {
         if !env.interactive || request.json {
@@ -63,36 +62,51 @@ pub fn run(request: &RemoveRequest, env: &mut Environment) -> Result<RemoveOutco
             ).with_rid(rid));
         }
         let suffix = name.map(|name| format!(" ({name})")).unwrap_or_default();
+        // An unregistered repository with pending work is either awaiting
+        // verification (it has `added_at`) or already losing the seed's copy,
+        // through a removal or a rejected add's cleanup (it has none).
+        let host = config.host();
+        let (first_line, declined) = if status.registered {
+            (
+                format!(
+                    "The WeForge seed ({host}) seeds {rid}{suffix} as a registered repository."
+                ),
+                format!("Nothing was sent; {rid} is still registered with the WeForge seed."),
+            )
+        } else if status.added_at.is_some() {
+            (
+                format!(
+                    "The WeForge seed ({host}) has a registration of {rid}{suffix} in progress."
+                ),
+                format!("Nothing was sent; the WeForge seed's registration of {rid} is unchanged."),
+            )
+        } else {
+            (
+                format!("The WeForge seed ({host}) is already removing its copy of {rid}{suffix}."),
+                format!("Nothing was sent; the WeForge seed is still removing its copy of {rid}."),
+            )
+        };
         let answer = setup::prompt(
             env,
             &format!(
-                "The WeForge seed ({}) hosts {rid}{suffix}.\nRemoving it deletes the seed's copy. People who clone through the seed will\nno longer find it there. Your local repository and copies on other Radicle\nnodes are not affected.\nRemove it from the seed? [y/N] ",
-                config.host(),
+                "{first_line}\nRemoving it deletes the seed's copy. People who clone through the seed will\nno longer find it there. Your local repository and copies on other Radicle\nnodes are not affected.\nRemove it from the seed? [y/N] ",
             ),
         )?;
         if !answer.eq_ignore_ascii_case("y") && !answer.eq_ignore_ascii_case("yes") {
-            return Ok(ready(
-                "cancelled",
-                1,
-                &rid,
-                path,
-                vec![format!(
-                    "Nothing was sent; the WeForge seed still hosts {rid}."
-                )],
-            ));
+            return Ok(ready("cancelled", 1, &rid, path, vec![declined]));
         }
     }
     let result = flow::remove(
         &client,
         &signer,
         &rid,
-        status.listed,
+        status.registered,
         &env.processes,
         Instant::now() + env.seed_timeout,
     )
     .map_err(|error| removal_error(error, &rid, env, true))?;
     Ok(match result {
-        flow::SeedRemoval::NotHosted => not_hosted(&rid, path),
+        flow::SeedRemoval::NotRegistered => not_registered(&rid, path),
         flow::SeedRemoval::Removed => ready(
             "removed",
             0,
@@ -107,11 +121,9 @@ pub fn run(request: &RemoveRequest, env: &mut Environment) -> Result<RemoveOutco
 }
 
 fn canonical_rid(value: &str) -> Result<String, Error> {
-    let rid = RepoId::from_str(value).map_err(|_| invalid_rid())?;
-    if rid.to_string() != value {
-        return Err(invalid_rid());
-    }
-    Ok(value.to_owned())
+    registry_api::canonical_rid(value)
+        .map(|rid| rid.to_string())
+        .ok_or_else(invalid_rid)
 }
 
 fn invalid_rid() -> Error {
@@ -182,14 +194,14 @@ fn removal_error(error: Error, rid: &str, env: &Environment, yes: bool) -> Error
     }
 }
 
-fn not_hosted(rid: &str, path: Option<PathBuf>) -> RemoveOutcome {
+fn not_registered(rid: &str, path: Option<PathBuf>) -> RemoveOutcome {
     ready(
-        "not_hosted",
+        "not_registered",
         0,
         rid,
         path,
         vec![format!(
-            "The WeForge seed does not host {rid}; nothing was changed."
+            "{rid} is not registered with the WeForge seed; nothing was changed."
         )],
     )
 }

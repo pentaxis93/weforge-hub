@@ -1444,7 +1444,7 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "radicle",
- "registry",
+ "registry-core",
  "seed-radicle",
  "serde",
  "serde_json",
@@ -1934,24 +1934,10 @@ dependencies = [
 name = "registry"
 version = "0.1.0"
 dependencies = [
- "radicle",
- "seed-radicle",
- "serde",
- "serde_json",
- "sqlite",
- "thiserror",
- "time",
-]
-
-[[package]]
-name = "registry-cli"
-version = "0.1.0"
-dependencies = [
  "axum",
- "base64ct",
  "clap",
  "getrandom 0.3.4",
- "registry",
+ "registry-core",
  "rustix",
  "seed-radicle",
  "serde",
@@ -1959,12 +1945,25 @@ dependencies = [
  "serde_urlencoded",
  "signal-hook",
  "sqlite",
- "ssh-encoding",
  "ssh-key",
  "test-fixture",
  "thiserror",
  "tokio",
  "tower",
+ "weforge-registry-api",
+]
+
+[[package]]
+name = "registry-core"
+version = "0.1.0"
+dependencies = [
+ "radicle",
+ "seed-radicle",
+ "serde",
+ "serde_json",
+ "sqlite",
+ "thiserror",
+ "time",
 ]
 
 [[package]]
@@ -3021,13 +3020,16 @@ dependencies = [
 name = "weforge"
 version = "0.1.0"
 dependencies = [
+ "axum",
  "clap",
- "form_urlencoded",
  "radicle",
+ "registry",
+ "registry-core",
  "reqwest",
  "rustix",
  "serde",
  "serde_json",
+ "serde_urlencoded",
  "sha2",
  "signal-hook",
  "ssh-key",
@@ -3035,8 +3037,24 @@ dependencies = [
  "tempfile",
  "thiserror",
  "time",
+ "tokio",
  "uuid",
+ "weforge-registry-api",
  "xz2",
+]
+
+[[package]]
+name = "weforge-registry-api"
+version = "0.1.0"
+dependencies = [
+ "base64ct",
+ "radicle-core",
+ "serde",
+ "serde_json",
+ "serde_urlencoded",
+ "ssh-encoding",
+ "ssh-key",
+ "tempfile",
 ]
 
 [[package]]

@@ -1,6 +1,6 @@
 # Registry contract
 
-The `registry` library and the `registry` program own the record of
+The `registry-core` library and the `registry` program own the record of
 which repositories belong to WeForge: the registry. The SQLite ledger is
 authoritative. The seed's native seeding policies and repository storage are
 effects derived only from the ledger; they are never consulted to decide which
@@ -16,7 +16,7 @@ defines.
 
 ## Rust library API
 
-[`registry`](../crates/registry/src/lib.rs) exposes typed operations;
+[`registry-core`](../crates/registry-core/src/lib.rs) exposes typed operations;
 the CLI owns JSON envelopes, journaling, and exit statuses.
 
 - `Registry::open` opens the version-1 ledger, initializing an empty database.

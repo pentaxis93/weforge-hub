@@ -12,6 +12,10 @@ use std::{
     time::Duration,
 };
 
+use registry_api::{
+    Added, Challenge, ChallengeReply, ErrorDetail, ErrorReply, Pending, ReceivedCode, Removed,
+    Status, TargetResult, Verification, canonical_nid, canonical_rid,
+};
 use weforge::registry::config::RegistryConfig;
 
 pub const RECEIVER_NID: &str = "z6MkiTDW6PdrfSXBWtaCfC6aPt7FrmW1xv8GtYRqGbZ83TWj";
@@ -206,40 +210,77 @@ fn write_response(stream: &mut TcpStream, status: u16, body: &str, headers: &[(S
     let _ = stream.write_all(body.as_bytes());
 }
 
+// The canned replies below are built from the registry API's own types, so a
+// flow test cannot run against a shape the server never sends. Tests that
+// need a malformed reply write it by hand.
+
 pub fn challenge_body(n: u8) -> String {
-    serde_json::json!({"challenge": format!("{n:02x}").repeat(32), "expires_in": 60}).to_string()
+    json(&ChallengeReply {
+        challenge: Challenge::from_bytes([n; 32]),
+        expires_in: 60,
+    })
 }
 
+/// A new add (`added`) is not yet registered; a repeated one finds the
+/// repository registered.
 pub fn added_body(rid: &str, signer: &str, added: bool) -> String {
-    serde_json::json!({"rid": rid, "signer": signer, "listed": true, "added": added}).to_string()
+    json(&Added {
+        rid: canonical_rid(rid).expect("a canonical stub RID"),
+        signer: canonical_nid(signer).expect("a canonical stub NID"),
+        registered: !added,
+        added,
+    })
 }
 
 pub fn removed_body(rid: &str, signer: &str, removed: bool) -> String {
-    serde_json::json!({"rid": rid, "signer": signer, "listed": false, "removed": removed})
-        .to_string()
+    json(&Removed {
+        rid: canonical_rid(rid).expect("a canonical stub RID"),
+        signer: canonical_nid(signer).expect("a canonical stub NID"),
+        registered: false,
+        removed,
+    })
 }
 
+/// A status. A registered repository, and one whose add awaits
+/// verification (`pending: Some(true)`), carry `added_at`.
 pub fn status_body(
-    listed: bool,
+    registered: bool,
     pending: Option<bool>,
     target: Option<(&str, Option<&str>)>,
     url: &str,
 ) -> String {
-    let pending = pending.map(|unverified| serde_json::json!({"requested_at": "2026-09-26T00:00:00Z", "unverified": unverified}));
-    let target = target.map(|(verification, error_code)| serde_json::json!({"verification": verification, "error_code": error_code}));
-    serde_json::json!({
-        "listed": listed,
-        "added_at": listed.then_some("2026-09-26T00:00:00Z"),
-        "pending": pending,
-        "seeding": null,
-        "delegates": [],
-        "target": target,
-        "url": url,
+    let at = "2026-09-26T00:00:00Z".to_owned();
+    json(&Status::<ReceivedCode> {
+        registered,
+        added_at: (registered || pending == Some(true)).then(|| at.clone()),
+        pending: pending.map(|unverified| Pending {
+            requested_at: at.clone(),
+            unverified,
+        }),
+        seeding: None,
+        delegates: Vec::new(),
+        target: target.map(|(verification, error_code)| TargetResult {
+            verification: match verification {
+                "verified" => Verification::Verified,
+                "failed" => Verification::Failed,
+                other => panic!("no verification {other}"),
+            },
+            error_code: error_code.map(ReceivedCode::from),
+        }),
+        url: url.to_owned(),
     })
-    .to_string()
 }
 
 pub fn error_body(code: &str, retryable: bool) -> String {
-    serde_json::json!({"error": {"code": code, "message": "stub", "retryable": retryable}})
-        .to_string()
+    json(&ErrorReply {
+        error: ErrorDetail {
+            code: ReceivedCode::from(code),
+            message: "stub".to_owned(),
+            retryable,
+        },
+    })
+}
+
+fn json(value: &impl serde::Serialize) -> String {
+    serde_json::to_string(value).expect("serialize a stub reply")
 }

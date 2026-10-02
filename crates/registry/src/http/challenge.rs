@@ -7,10 +7,10 @@ use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use crate::http::message::Challenge;
+use registry_api::{CHALLENGE_LIFETIME, Challenge};
 
-/// How long an issued challenge stays valid.
-pub const LIFETIME: Duration = Duration::from_secs(60);
+/// How long an issued challenge stays valid: the contract's lifetime.
+pub const LIFETIME: Duration = CHALLENGE_LIFETIME;
 
 /// The most challenges outstanding at once.
 pub const CAPACITY: usize = 10_000;

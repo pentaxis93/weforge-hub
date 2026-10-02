@@ -1,15 +1,15 @@
 #![allow(clippy::unwrap_used)]
 
-//! The built `weforge` against `seed-registry` and `seed-list work` from
-//! weforge-seed-tools 55257d2, with disposable Radicle 1.10.3 nodes on
-//! loopback. The creator's node never listens: the only connection between
-//! the creator and the seed is the one the CLI dials.
+//! The built `weforge` against this workspace's own `registry` program
+//! (`registry serve` and `registry work`), with disposable Radicle 1.10.3
+//! nodes on loopback. The creator's node never listens: the only connection
+//! between the creator and the seed is the one the CLI dials.
 //!
-//! Needs `WEFORGE_SEED_TOOLS_BIN` (holding `seed-registry` and `seed-list`),
+//! Run it with `cargo xtask registry-native`, which builds the `registry`
+//! binary from this tree and names it in `WEFORGE_REGISTRY_BIN`. It also needs
 //! `WEFORGE_RADICLE_BIN` (holding `rad`, `radicle-node` and `git-remote-rad`
 //! 1.10.3), `WEFORGE_ARTIFACT_BIN` (holding `rad-artifact` and
-//! `rad-artifact-node` 0.20.0), `git` and `ssh-keygen`. Run with
-//! `--ignored --test-threads=1`.
+//! `rad-artifact-node` 0.20.0), `git` and `ssh-keygen`.
 
 #[path = "support/pty.rs"]
 mod pty;
@@ -50,7 +50,7 @@ static NEXT_ROOT: AtomicU64 = AtomicU64::new(0);
 struct Tools {
     radicle: PathBuf,
     artifact: PathBuf,
-    seed_binaries: PathBuf,
+    registry: PathBuf,
 }
 
 impl Tools {
@@ -74,14 +74,31 @@ fn prerequisite(variable: &str) -> PathBuf {
     path
 }
 
+/// The `registry` binary that `cargo xtask registry-native` built from this
+/// tree, named in `WEFORGE_REGISTRY_BIN`. That command lets Cargo decide
+/// whether the executable matches this tree, so the suite never tests one
+/// left from another tree.
+fn registry_binary() -> PathBuf {
+    let Some(path) = std::env::var_os("WEFORGE_REGISTRY_BIN") else {
+        panic!(
+            "missing prerequisite: run this suite with cargo xtask registry-native, which builds the registry from this tree and sets WEFORGE_REGISTRY_BIN (see docs/testing.md, \"Public setup against the registry\")"
+        );
+    };
+    let path = PathBuf::from(path);
+    assert!(
+        path.is_absolute() && path.is_file(),
+        "missing prerequisite: WEFORGE_REGISTRY_BIN must name the registry executable, not {}",
+        path.display()
+    );
+    path
+}
+
 /// The guard every case starts with.
 fn tools() -> Tools {
-    let seed_binaries = prerequisite("WEFORGE_SEED_TOOLS_BIN");
+    let registry = registry_binary();
     let radicle = prerequisite("WEFORGE_RADICLE_BIN");
     let artifact = prerequisite("WEFORGE_ARTIFACT_BIN");
     for (directory, binary) in [
-        (&seed_binaries, "seed-registry"),
-        (&seed_binaries, "seed-list"),
         (&radicle, "rad"),
         (&radicle, "radicle-node"),
         (&radicle, "git-remote-rad"),
@@ -128,7 +145,7 @@ fn tools() -> Tools {
     Tools {
         radicle,
         artifact,
-        seed_binaries,
+        registry,
     }
 }
 
@@ -297,10 +314,10 @@ impl Site {
         site.start_seed_node();
         fs::create_dir(site.root.join("l")).expect("create the ledger directory");
         let import = site
-            .seed_list(&["import"])
+            .registry_command(&["import"])
             .output()
-            .expect("run seed-list import");
-        assert!(import.status.success(), "seed-list import: {import:?}");
+            .expect("run registry import");
+        assert!(import.status.success(), "registry import: {import:?}");
         site.start_registry();
         site.write_registry_config(site.registry().address.port());
         fs::create_dir(site.root.join("w")).expect("create the creator's work directory");
@@ -387,8 +404,9 @@ impl Site {
         }
     }
 
-    fn seed_list(&self, arguments: &[&str]) -> Command {
-        let mut command = Command::new(self.tools.seed_binaries.join("seed-list"));
+    /// `registry --ledger <ledger> --rad-home <seed> <arguments>`.
+    fn registry_command(&self, arguments: &[&str]) -> Command {
+        let mut command = Command::new(&self.tools.registry);
         command
             .arg("--ledger")
             .arg(&self.ledger)
@@ -403,20 +421,20 @@ impl Site {
     }
 
     fn start_registry(&mut self) {
-        let mut child = Command::new(self.tools.seed_binaries.join("seed-registry"))
-            .args(["--listen", "127.0.0.1:0", "--ledger"])
-            .arg(&self.ledger)
-            .arg("--rad-home")
-            .arg(&self.seed.rad_home)
-            .args(["--public-host", "127.0.0.1", "--explorer-url", EXPLORER])
-            .env_clear()
-            .env("HOME", &self.seed.home)
-            .env("PATH", search_path(&self.tools))
-            .stdin(Stdio::null())
+        let mut child = self
+            .registry_command(&[
+                "serve",
+                "--listen",
+                "127.0.0.1:0",
+                "--public-host",
+                "127.0.0.1",
+                "--explorer-url",
+                EXPLORER,
+            ])
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
             .spawn()
-            .expect("start seed-registry");
+            .expect("start registry serve");
         let stderr = lines_from(child.stderr.take().unwrap());
         let deadline = Instant::now() + Duration::from_secs(30);
         let first = loop {
@@ -424,9 +442,9 @@ impl Site {
                 break line;
             }
             if let Some(status) = child.try_wait().unwrap() {
-                panic!("seed-registry exited {status}");
+                panic!("registry serve exited {status}");
             }
-            assert!(Instant::now() < deadline, "seed-registry did not start");
+            assert!(Instant::now() < deadline, "registry serve did not start");
             thread::sleep(Duration::from_millis(20));
         };
         let line: Value = serde_json::from_str(&first).expect("registry startup JSON");
@@ -455,11 +473,11 @@ impl Site {
             .open(self.root.join("log/worker.log"))
             .unwrap();
         let mut child = self
-            .seed_list(&["--rad", rad.to_str().unwrap(), "work", "--timeout", "60"])
+            .registry_command(&["--rad", rad.to_str().unwrap(), "work", "--timeout", "60"])
             .stdout(Stdio::piped())
             .stderr(log)
             .spawn()
-            .expect("start seed-list work");
+            .expect("start registry work");
         let stdout = lines_from(child.stdout.take().unwrap());
         self.worker = Some(Worker { child, stdout });
     }
@@ -727,10 +745,10 @@ impl Site {
         .collect()
     }
 
-    fn assert_unhosted(&self, rid: &str) {
+    fn assert_unregistered(&self, rid: &str) {
         let status = self.status(rid, "");
         assert_eq!(
-            (&status["listed"], &status["pending"]),
+            (&status["registered"], &status["pending"]),
             (&json!(false), &Value::Null),
             "{status}"
         );
@@ -773,13 +791,13 @@ impl Site {
         }
         if let Some(registry) = &self.registry {
             eprintln!(
-                "--- seed-registry stderr ---\n{}",
+                "--- registry serve stderr ---\n{}",
                 registry.stderr.lock().unwrap().join("\n")
             );
         }
         if let Some(worker) = &self.worker {
             eprintln!(
-                "--- seed-list work stdout ---\n{}",
+                "--- registry work stdout ---\n{}",
                 worker.stdout.lock().unwrap().join("\n")
             );
         }
@@ -962,7 +980,7 @@ fn relay(client: TcpStream, upstream: SocketAddr, withheld: &AtomicUsize) {
 }
 
 #[test]
-#[ignore = "requires seed-tools 55257d2 binaries and Radicle 1.10.3"]
+#[ignore = "run through cargo xtask registry-native; needs Radicle 1.10.3 and radicle-artifact 0.20.0"]
 fn public_new_reaches_verified_status_over_the_creators_outbound_connection() {
     let site = Site::new();
 
@@ -970,11 +988,11 @@ fn public_new_reaches_verified_status_over_the_creators_outbound_connection() {
 
     site.assert_explorer_link(&ready);
     let rid = ready["rid"].as_str().expect("RID");
-    let listed = site.status(rid, "");
+    let registered = site.status(rid, "");
     assert_eq!(
-        (&listed["listed"], &listed["pending"]),
+        (&registered["registered"], &registered["pending"]),
         (&json!(true), &Value::Null),
-        "{listed}"
+        "{registered}"
     );
     let target = site.journal_target(rid);
     assert_eq!(target["creator_nid"], site.creator.nid.as_str());
@@ -1007,7 +1025,7 @@ fn public_new_reaches_verified_status_over_the_creators_outbound_connection() {
 }
 
 #[test]
-#[ignore = "requires seed-tools 55257d2 binaries and Radicle 1.10.3"]
+#[ignore = "run through cargo xtask registry-native; needs Radicle 1.10.3 and radicle-artifact 0.20.0"]
 fn public_init_adopts_history_and_dirty_work() {
     let site = Site::new();
     let project = site.work().join("adopted");
@@ -1055,7 +1073,7 @@ fn public_init_adopts_history_and_dirty_work() {
 }
 
 #[test]
-#[ignore = "requires seed-tools 55257d2 binaries and Radicle 1.10.3"]
+#[ignore = "run through cargo xtask registry-native; needs Radicle 1.10.3 and radicle-artifact 0.20.0"]
 fn a_lost_add_response_is_resumed_without_a_second_add() {
     let mut site = Site::new();
     let relay = Relay::start(site.registry().address);
@@ -1076,7 +1094,7 @@ fn a_lost_add_response_is_resumed_without_a_second_add() {
 }
 
 #[test]
-#[ignore = "requires seed-tools 55257d2 binaries and Radicle 1.10.3"]
+#[ignore = "run through cargo xtask registry-native; needs Radicle 1.10.3 and radicle-artifact 0.20.0"]
 fn a_timeout_leaves_local_work_usable_and_a_rerun_completes() {
     let mut site = Site::without_worker();
 
@@ -1106,7 +1124,7 @@ fn a_timeout_leaves_local_work_usable_and_a_rerun_completes() {
 }
 
 #[test]
-#[ignore = "requires seed-tools 55257d2 binaries and Radicle 1.10.3"]
+#[ignore = "run through cargo xtask registry-native; needs Radicle 1.10.3 and radicle-artifact 0.20.0"]
 fn remove_confirms_by_prompt_or_yes_and_deletes_the_seed_copy() {
     let site = Site::new();
     let ready = site.ready_public("my-project");
@@ -1144,7 +1162,7 @@ fn remove_confirms_by_prompt_or_yes_and_deletes_the_seed_copy() {
     let (exit, output) = terminal(b"y\n");
     assert_eq!(exit, 0, "{output}");
     assert!(output.contains("Status: removed"), "{output}");
-    site.assert_unhosted(rid);
+    site.assert_unregistered(rid);
 
     let other = site.ready_public("other");
     let other_rid = other["rid"].as_str().unwrap();
@@ -1155,12 +1173,12 @@ fn remove_confirms_by_prompt_or_yes_and_deletes_the_seed_copy() {
     );
     let report = removed.expect(0, "removed");
     assert_eq!(report["rid"], other_rid);
-    site.assert_unhosted(other_rid);
+    site.assert_unregistered(other_rid);
     site.assert_seed_never_dialled();
 }
 
 #[test]
-#[ignore = "requires seed-tools 55257d2 binaries and Radicle 1.10.3"]
+#[ignore = "run through cargo xtask registry-native; needs Radicle 1.10.3 and radicle-artifact 0.20.0"]
 fn a_non_delegate_cannot_remove() {
     let site = Site::new();
     let outsider = Profile {
@@ -1190,7 +1208,7 @@ fn a_non_delegate_cannot_remove() {
         "{message}"
     );
     let status = site.status(rid, "");
-    assert_eq!(status["listed"], true, "{status}");
+    assert_eq!(status["registered"], true, "{status}");
     let audit = site.audit_until("a remove", |audit| {
         audit.iter().any(|line| line["action"] == "remove")
     });

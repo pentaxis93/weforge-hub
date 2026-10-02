@@ -14,7 +14,6 @@ const PRODUCTION_HOST: &str = "seed.weforge.build";
 pub const PRODUCTION_SEED_NID: &str = "z6MkusZXALaFL46hkVKbJEXNV3VHz3yd2qNBdD6t6rt8RHo2";
 pub const PRODUCTION_SEED_ADDRESS: &str = "seed.weforge.build:8776";
 pub(crate) const MAX_CONFIG_BYTES: usize = 16 * 1024;
-const PATH_SUFFIX: &str = "/registry/v1";
 
 /// The effective endpoint recorded with a public operation.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -149,6 +148,18 @@ impl RegistryConfig {
     pub fn url(&self) -> &str {
         &self.binding.url
     }
+    /// The URL of a registry API path, such as
+    /// [`registry_api::challenges_path`]: the configured URL's origin and any
+    /// path before `/registry/v1`, then `path`.
+    #[must_use]
+    pub fn endpoint(&self, path: &str) -> String {
+        let base = self
+            .binding
+            .url
+            .strip_suffix(registry_api::PREFIX)
+            .unwrap_or(&self.binding.url);
+        format!("{base}{path}")
+    }
     #[must_use]
     pub fn host(&self) -> &str {
         &self.binding.host
@@ -239,7 +250,7 @@ fn parse_url(value: &str) -> Option<(String, String, bool)> {
         || url.password().is_some()
         || url.query().is_some()
         || url.fragment().is_some()
-        || !url.path().ends_with(PATH_SUFFIX)
+        || !url.path().ends_with(registry_api::PREFIX)
     {
         return None;
     }
@@ -268,7 +279,7 @@ fn literal_http_loopback_host(value: &str) -> bool {
     authority == "127.0.0.1" || authority.starts_with("127.0.0.1:")
 }
 
-/// The registry's own `Host` rule (seed-tools `crates/seed-list/src/model.rs`).
+/// The registry's own `Host` rule (`registry_core::Host`, in `crates/registry-core/src/model.rs`).
 fn valid_host(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 253

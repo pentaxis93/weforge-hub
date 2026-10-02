@@ -59,12 +59,13 @@ own interfaces and release boundaries. The command has not yet been released.
 | --- | --- |
 | [`weforge`](crates/weforge/) | The `weforge` command, which sets up a project for WeForge and Radicle collaboration. |
 | [`seed-radicle`](crates/seed-radicle/) | Shared library for reading Radicle storage and policies, running native actions, and checking storage safety. |
-| [`registry`](crates/registry/) | The registry's domain library: the ledger, add and remove, reconciliation, and status verification. |
-| [`registry-cli`](crates/registry-cli/) | The `registry` program: admin commands with JSON envelopes, and `registry serve`, the HTTPS interface for delegates' signed add and remove requests. |
+| [`registry-core`](crates/registry-core/) | The registry's domain library: the ledger, add and remove, reconciliation, and status verification. |
+| [`registry`](crates/registry/) | The `registry` program: admin commands with JSON envelopes, and `registry serve`, the HTTPS interface for delegates' signed add and remove requests. |
+| [`weforge-registry-api`](crates/registry-api/) | The registry API contract in Rust: its wire types, signed requests and evolution rules, shared by `registry serve` and the `weforge` client. |
 | [`observatory`](crates/observatory/) | The `observatory` binary: publishes WeForge's public read models, starting with `stats.json`. |
 | [`status-bridge`](crates/status-bridge/) | The independently installable `radicle-status-bridge` binary. Its `status-bridge-test-probe` binary supports installation tests. |
 | [`test-fixture`](crates/test-fixture/) | Fixtures shared by the native and HTTP test suites. |
-| [`xtask`](xtask/) | Release qualification of the seed's programs through `cargo xtask qualify`, and the `weforge` command's macOS check through `cargo xtask check-macos`. |
+| [`xtask`](xtask/) | Release qualification of the seed's programs through `cargo xtask qualify`, the `weforge` command's macOS check through `cargo xtask check-macos`, and its native registry suite against this tree's `registry` through `cargo xtask registry-native`. |
 
 To build or work on the command, start with its [README](crates/weforge/README.md).
 To run a seed like WeForge's, start with [the WeForge seed](docs/seed.md).

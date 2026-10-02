@@ -1,4 +1,3 @@
-use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::Read as _;
 use std::net::SocketAddr;
@@ -10,13 +9,13 @@ use std::time::Duration;
 
 use clap::error::{ContextKind, ContextValue};
 use clap::{CommandFactory as _, Parser, Subcommand};
-use registry::{
-    Action, Added, DeregistrationCause, Error, ErrorCode, Imported, NativePolicy, NativeScope,
-    Outcome, ReconcileReport, Registration, Registry, Removed, ResultKind, Status, StatusQuery,
-    Target, Timeout, Verification, WorkOptions,
+use registry::audit::{Request, Via};
+use registry::http::serve;
+use registry::translate::{self, StatusParts};
+use registry_core::{
+    Action, Error, ErrorCode, Imported, Outcome, ReconcileReport, Registry, ResultKind, Status,
+    StatusQuery, Target, Timeout, WorkOptions,
 };
-use registry_cli::audit::{Request, Via};
-use registry_cli::http::serve;
 use seed_radicle::{CancellationToken, Nid, Profile, Rid};
 use serde::Serialize;
 
@@ -129,7 +128,7 @@ struct StatusEnvelope {
     command: &'static str,
     ok: bool,
     rid: Option<String>,
-    status: Option<StatusJson>,
+    status: Option<EnvelopeStatus>,
     error: Option<ErrorJson>,
 }
 
@@ -171,60 +170,26 @@ struct TotalsJson {
     rejected: usize,
 }
 
+/// The status envelope's `status`: the members the HTTP reply has, from the
+/// same translation, and a URL only with `--public-host`.
 #[derive(Serialize)]
-struct StatusJson {
-    registered: bool,
-    added_at: Option<String>,
-    pending: Option<PendingJson>,
-    seeding: Option<SeedingJson>,
-    delegates: Vec<DelegateJson>,
-    target: Option<TargetJson>,
+struct EnvelopeStatus {
+    #[serde(flatten)]
+    parts: StatusParts,
     url: Option<String>,
 }
 
-#[derive(Serialize)]
-struct PendingJson {
-    requested_at: String,
-    unverified: bool,
-}
-
-#[derive(Serialize)]
-struct SeedingJson {
-    policy: NativePolicy,
-    scope: NativeScope,
-}
-
-#[derive(Serialize)]
-struct DelegateJson {
-    nid: String,
-    branches: BTreeMap<String, String>,
-}
-
-#[derive(Serialize)]
-struct TargetJson {
-    verification: Verification,
-    error_code: Option<ErrorCode>,
+impl From<Status> for EnvelopeStatus {
+    fn from(status: Status) -> Self {
+        Self {
+            url: status.url.clone(),
+            parts: StatusParts::from(status),
+        }
+    }
 }
 
 fn json(value: &impl Serialize) -> Result<String, serde_json::Error> {
     serde_json::to_string(value)
-}
-
-/// An add's `registered` and `added` members.
-fn added_members(added: Added) -> (bool, bool) {
-    match added {
-        Added::Requested => (false, true),
-        Added::AlreadyPending => (false, false),
-        Added::AlreadyRegistered => (true, false),
-    }
-}
-
-/// A remove's `registered` and `removed` members.
-fn removed_members(removed: Removed) -> (bool, bool) {
-    match removed {
-        Removed::Deregistering => (false, true),
-        Removed::NotRegistered => (false, false),
-    }
 }
 
 fn add_failure(rid: Option<&str>, error: &Error) -> AddEnvelope {
@@ -315,83 +280,12 @@ fn outcome_json(outcome: &Outcome) -> OutcomeJson {
     }
 }
 
-/// The status members that say what state the registration is in:
-/// `registered`, `added_at` and `pending`.
-fn registration_members(registration: Registration) -> (bool, Option<String>, Option<PendingJson>) {
-    let registered = registration.is_registered();
-    let (added_at, pending) = match registration {
-        Registration::Unregistered => (None, None),
-        Registration::Pending {
-            requested_at,
-            added_at,
-            ..
-        } => (
-            Some(added_at.to_string()),
-            Some(PendingJson {
-                requested_at: requested_at.to_string(),
-                unverified: true,
-            }),
-        ),
-        Registration::Registered {
-            added_at,
-            restore_requested_at,
-        } => (
-            Some(added_at.to_string()),
-            restore_requested_at.map(|requested_at| PendingJson {
-                requested_at: requested_at.to_string(),
-                unverified: false,
-            }),
-        ),
-        Registration::Deregistering {
-            requested_at,
-            cause,
-        } => (
-            None,
-            Some(PendingJson {
-                requested_at: requested_at.to_string(),
-                unverified: cause == DeregistrationCause::Rejected,
-            }),
-        ),
-    };
-    (registered, added_at, pending)
-}
-
-fn status_json(status: Status) -> StatusJson {
-    let (registered, added_at, pending) = registration_members(status.registration);
-    StatusJson {
-        registered,
-        added_at,
-        pending,
-        seeding: status.seeding.map(|seeding| SeedingJson {
-            policy: seeding.policy,
-            scope: seeding.scope,
-        }),
-        delegates: status
-            .delegates
-            .into_iter()
-            .map(|delegate| DelegateJson {
-                nid: delegate.nid.to_string(),
-                branches: delegate
-                    .branches
-                    .into_iter()
-                    .map(|(name, oid)| (name.to_string(), oid.to_string()))
-                    .collect(),
-            })
-            .collect(),
-        target: status.target.map(|target| TargetJson {
-            verification: target.verification,
-            error_code: target.error_code,
-        }),
-        url: status.url,
-    }
-}
-
 fn parse_rid(value: &str) -> Result<Rid, Error> {
-    registry::parse_rid(value)
+    registry_core::parse_rid(value)
 }
 
 fn parse_nid(value: &str) -> Result<Nid, Error> {
-    registry::parse_nid(value)
+    registry_core::parse_nid(value)
         .map_err(|_| Error::InvalidNid(format!("invalid signer node identifier: '{value}'")))
 }
 
@@ -549,18 +443,18 @@ fn execute(cli: Cli, cancel: &CancellationToken, flag: &Arc<AtomicBool>) -> Outp
             let result = parse_rid(&rid).and_then(|parsed_rid| {
                 let host = public_host
                     .as_deref()
-                    .map(registry::Host::from_str)
+                    .map(registry_core::Host::from_str)
                     .transpose()?;
                 let explorer = explorer_url
                     .as_deref()
-                    .map(registry::ExplorerUrl::from_str)
+                    .map(registry_core::ExplorerUrl::from_str)
                     .transpose()?;
                 if explorer.is_some() && host.is_none() {
                     return Err(Error::InvalidOption(
                         "--explorer-url requires --public-host".to_owned(),
                     ));
                 }
-                let public_url = host.map(|host| registry::PublicUrl::new(host, explorer));
+                let public_url = host.map(|host| registry_core::PublicUrl::new(host, explorer));
                 let query = match target.as_deref().map(load_target).transpose()? {
                     Some(target) => StatusQuery::with_target(parsed_rid, target)?,
                     None => StatusQuery::of(parsed_rid),
@@ -575,7 +469,7 @@ fn execute(cli: Cli, cancel: &CancellationToken, flag: &Arc<AtomicBool>) -> Outp
                         command: "status",
                         ok: true,
                         rid: Some(rid),
-                        status: Some(status_json(status)),
+                        status: Some(status.into()),
                         error: None,
                     },
                     None,
@@ -695,7 +589,7 @@ fn reconcile_command(
             return Ok(ReconcileReport {
                 busy: true,
                 outcomes: Vec::new(),
-                totals: registry::Totals::default(),
+                totals: registry_core::Totals::default(),
             });
         };
         registry
@@ -734,17 +628,20 @@ fn execute_add(
         let signer_id = parse_nid(signer)?;
         let registry = Registry::open(ledger)?;
         let added = registry.add(&parsed_rid, &signer_id, cancel)?;
-        Ok((registry, parsed_rid, added))
+        Ok((
+            registry,
+            parsed_rid,
+            translate::added(parsed_rid, signer_id, added),
+        ))
     });
     match result {
-        Ok((registry, parsed_rid, added)) => {
-            let (registered, added) = added_members(added);
+        Ok((registry, parsed_rid, reply)) => {
             let mut envelope = AddEnvelope {
                 command: "add",
                 ok: true,
                 rid: Some(rid.to_owned()),
-                registered,
-                added,
+                registered: reply.registered,
+                added: reply.added,
                 reconcile: None,
                 error: None,
             };
@@ -812,17 +709,20 @@ fn execute_remove(
         let registry = Registry::open(ledger)?;
         let profile = open_profile(home, rad)?;
         let removed = registry.remove(&parsed_rid, &signer_id, &profile, cancel)?;
-        Ok((registry, profile, removed))
+        Ok((
+            registry,
+            profile,
+            translate::removed(parsed_rid, signer_id, removed),
+        ))
     });
     match result {
-        Ok((registry, profile, removed)) => {
-            let (registered, removed) = removed_members(removed);
+        Ok((registry, profile, reply)) => {
             let mut envelope = RemoveEnvelope {
                 command: "remove",
                 ok: true,
                 rid: Some(rid.to_owned()),
-                registered,
-                removed,
+                registered: reply.registered,
+                removed: reply.removed,
                 reconcile: None,
                 error: None,
             };
@@ -1012,7 +912,7 @@ fn main() {
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
-    use registry::{Error, Timestamp};
+    use registry_core::Error;
 
     use super::*;
 
@@ -1159,92 +1059,10 @@ mod tests {
     }
 
     #[test]
-    fn add_and_remove_outcomes_keep_their_json_members() {
-        assert_eq!(added_members(Added::Requested), (false, true));
-        assert_eq!(added_members(Added::AlreadyPending), (false, false));
-        assert_eq!(added_members(Added::AlreadyRegistered), (true, false));
-        assert_eq!(removed_members(Removed::Deregistering), (false, true));
-        assert_eq!(removed_members(Removed::NotRegistered), (false, false));
-    }
-
-    #[test]
-    fn every_registration_state_keeps_its_status_members() {
-        let nid = Nid::from_str("z6MkrLMdcAhB15W2gjP2KYUrqJjr3VmP3HvpZPw3WcZxUr4t").unwrap();
-        let added = "2020-01-02T03:04:05Z";
-        let requested = "2020-01-03T00:00:00Z";
-        let at = |value: &str| value.parse::<Timestamp>().unwrap();
-        let cases = [
-            (
-                Registration::Unregistered,
-                "\"registered\":false,\"added_at\":null,\"pending\":null".to_owned(),
-            ),
-            (
-                Registration::Pending {
-                    requested_by: nid,
-                    requested_at: at(requested),
-                    added_at: at(added),
-                },
-                format!(
-                    "\"registered\":false,\"added_at\":\"{added}\",\"pending\":{{\"requested_at\":\"{requested}\",\"unverified\":true}}"
-                ),
-            ),
-            (
-                Registration::Registered {
-                    added_at: at(added),
-                    restore_requested_at: None,
-                },
-                format!("\"registered\":true,\"added_at\":\"{added}\",\"pending\":null"),
-            ),
-            (
-                Registration::Registered {
-                    added_at: at(added),
-                    restore_requested_at: Some(at(requested)),
-                },
-                format!(
-                    "\"registered\":true,\"added_at\":\"{added}\",\"pending\":{{\"requested_at\":\"{requested}\",\"unverified\":false}}"
-                ),
-            ),
-            (
-                Registration::Deregistering {
-                    requested_at: at(requested),
-                    cause: DeregistrationCause::Removed,
-                },
-                format!(
-                    "\"registered\":false,\"added_at\":null,\"pending\":{{\"requested_at\":\"{requested}\",\"unverified\":false}}"
-                ),
-            ),
-            (
-                Registration::Deregistering {
-                    requested_at: at(requested),
-                    cause: DeregistrationCause::Rejected,
-                },
-                format!(
-                    "\"registered\":false,\"added_at\":null,\"pending\":{{\"requested_at\":\"{requested}\",\"unverified\":true}}"
-                ),
-            ),
-        ];
-        for (registration, members) in cases {
-            let status = status_json(Status {
-                registration,
-                seeding: None,
-                delegates: Vec::new(),
-                target: None,
-                url: None,
-            });
-            assert_eq!(
-                json(&status).unwrap(),
-                format!(
-                    "{{{members},\"seeding\":null,\"delegates\":[],\"target\":null,\"url\":null}}"
-                )
-            );
-        }
-    }
-
-    #[test]
     fn status_and_outcome_nested_shapes_are_exact() {
         let rid = Rid::from_str("rad:z6k5SHCkrAeE5ZMJiURaLvBkEN3c").unwrap();
-        let status = status_json(Status {
-            registration: Registration::Registered {
+        let status = EnvelopeStatus::from(Status {
+            registration: registry_core::Registration::Registered {
                 added_at: "2020-01-02T03:04:05Z".parse().unwrap(),
                 restore_requested_at: None,
             },
@@ -1276,7 +1094,7 @@ mod tests {
                     result: ResultKind::Pending,
                     error: Some(Error::FetchIncomplete("fetch failed".to_owned())),
                 }],
-                totals: registry::Totals {
+                totals: registry_core::Totals {
                     selected: 1,
                     completed: 0,
                     pending: 1,
@@ -1313,7 +1131,7 @@ mod tests {
         let report = |outcomes| ReconcileReport {
             busy: false,
             outcomes,
-            totals: registry::Totals::default(),
+            totals: registry_core::Totals::default(),
         };
         let verified = report(vec![outcome(rid, Action::Add, ResultKind::Verified)]);
 

@@ -2,6 +2,7 @@
 
 mod support;
 
+use registry_api::{RepoId, TargetQuery, canonical_rid};
 use std::{
     net::TcpListener,
     sync::atomic::Ordering,
@@ -13,7 +14,7 @@ use weforge::{
     process::Processes,
     registry::{
         config::RegistryConfig,
-        transport::{Client, Failure, StatusTarget},
+        transport::{Client, Failure},
         wire,
     },
 };
@@ -29,6 +30,10 @@ fn processes() -> (tempfile::TempDir, Processes) {
         .unwrap();
     let processes = Processes::new(temp.path());
     (temp, processes)
+}
+
+fn rid() -> RepoId {
+    canonical_rid(RID).unwrap()
 }
 
 fn deadline() -> Instant {
@@ -59,22 +64,18 @@ fn requests_have_the_contract_shape() {
     let client = Client::new(&stub.config()).unwrap();
     let (_temp, processes) = processes();
     let commit = "0".repeat(40);
-    let target = StatusTarget {
-        creator_nid: NID,
-        branch: "refs/heads/a+b",
-        initial_commit: &commit,
-    };
+    let target = TargetQuery::new(NID, "refs/heads/a+b", &commit);
     let replies = [
         client.challenge(&processes, deadline()).unwrap(),
         client
-            .add(RID, AUTHORIZATION, &processes, deadline())
+            .add(&rid(), AUTHORIZATION, &processes, deadline())
             .unwrap(),
         client
-            .remove(RID, AUTHORIZATION, &processes, deadline())
+            .remove(&rid(), AUTHORIZATION, &processes, deadline())
             .unwrap(),
-        client.status(RID, None, &processes, deadline()).unwrap(),
+        client.status(&rid(), None, &processes, deadline()).unwrap(),
         client
-            .status(RID, Some(&target), &processes, deadline())
+            .status(&rid(), Some(&target), &processes, deadline())
             .unwrap(),
     ];
     assert_eq!(client.config(), &stub.config());
@@ -132,7 +133,10 @@ fn requests_have_the_contract_shape() {
     assert_eq!(requests[3].query(), None);
     assert_eq!(
         requests[4].query(),
-        Some(wire::status_query(NID, "refs/heads/a+b", &commit).as_str())
+        Some(
+            format!("creator_nid={NID}&branch=refs%2Fheads%2Fa%2Bb&initial_commit={commit}")
+                .as_str()
+        )
     );
 }
 
@@ -166,7 +170,7 @@ fn bodies_are_read_up_to_one_byte_past_their_cap() {
     );
     assert_eq!(
         client
-            .status(RID, None, &processes, deadline())
+            .status(&rid(), None, &processes, deadline())
             .unwrap()
             .body
             .len(),
@@ -200,7 +204,7 @@ fn the_deadline_bounds_a_hanging_request() {
     let (_temp, processes) = processes();
     let start = Instant::now();
     assert!(matches!(
-        client.status(RID, None, &processes, start + Duration::from_millis(300)),
+        client.status(&rid(), None, &processes, start + Duration::from_millis(300)),
         Err(Failure::Deadline)
     ));
     assert!(start.elapsed() < Duration::from_secs(1));
@@ -212,11 +216,7 @@ fn cancellation_abandons_a_hanging_request_promptly() {
     let client = Client::new(&stub.config()).unwrap();
     let (_temp, processes) = processes();
     let commit = "0".repeat(40);
-    let target = StatusTarget {
-        creator_nid: NID,
-        branch: "refs/heads/main",
-        initial_commit: &commit,
-    };
+    let target = TargetQuery::new(NID, "refs/heads/main", &commit);
     let cancelled = processes.cancelled.clone();
     let signal_at = std::sync::Arc::new(std::sync::Mutex::new(None));
     let signal_at_worker = signal_at.clone();
@@ -229,7 +229,7 @@ fn cancellation_abandons_a_hanging_request_promptly() {
         );
     });
     let result = client.status(
-        RID,
+        &rid(),
         Some(&target),
         &processes,
         Instant::now() + Duration::from_secs(80),

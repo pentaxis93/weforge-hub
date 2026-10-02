@@ -801,7 +801,7 @@ fn public_ready(setup: &Setup, fresh: bool, observations: &Observations) -> Resu
         ),
         "rad .".into(),
         if fresh {
-            "The WeForge seed verified the initial commit and hosts this repository.".into()
+            "The WeForge seed verified the initial commit and registered this repository.".into()
         } else {
             format!(
                 "The WeForge seed confirmed the initial state on {}.",

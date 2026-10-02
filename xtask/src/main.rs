@@ -3,7 +3,7 @@ use std::fs;
 use std::io::Read as _;
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode, Output, Stdio};
+use std::process::{Command, ExitCode, ExitStatus, Output, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 
 mod macos;
+mod native;
 
 const EXPECTED_RAD: &str = "rad 1.10.3 ";
 const EXPECTED_NODE: &str = "radicle-node 1.10.3 ";
@@ -39,7 +40,7 @@ where
     if arguments.next().as_deref() != Some(std::ffi::OsStr::new("qualify")) {
         return Err(concat!(
             "usage: cargo xtask qualify --rad-bin PATH --httpd-bin PATH, ",
-            "or cargo xtask check-macos"
+            "cargo xtask check-macos, or cargo xtask registry-native [TEST ARGUMENTS]"
         )
         .to_owned());
     }
@@ -324,6 +325,14 @@ fn release_directory(root: &Path) -> PathBuf {
     target.join("release")
 }
 
+/// The exit code for a child's `status`, so a command exits as Cargo did.
+fn exit_code(status: ExitStatus) -> ExitCode {
+    status
+        .code()
+        .and_then(|code| u8::try_from(code).ok())
+        .map_or(ExitCode::FAILURE, ExitCode::from)
+}
+
 fn cargo() -> OsString {
     std::env::var_os("CARGO").unwrap_or_else(|| OsString::from("cargo"))
 }
@@ -587,8 +596,12 @@ fn parse_test_summaries(output: &str) -> Result<TestTotals, String> {
 
 fn main() -> ExitCode {
     let mut arguments = std::env::args_os().skip(1);
-    if arguments.next().as_deref() == Some(OsStr::new("check-macos")) {
-        return macos::check(arguments);
+    match arguments.next().as_deref() {
+        Some(command) if command == OsStr::new("check-macos") => return macos::check(arguments),
+        Some(command) if command == OsStr::new("registry-native") => {
+            return native::registry(arguments);
+        }
+        _ => {}
     }
     let mut report = json!({
         "ok": false,
@@ -665,10 +678,11 @@ mod tests {
             [
                 "observatory",
                 "registry",
-                "registry-cli",
+                "registry-core",
                 "seed-radicle",
                 "status-bridge",
                 "test-fixture",
+                "weforge-registry-api",
                 "xtask",
             ]
         );

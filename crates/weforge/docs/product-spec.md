@@ -199,7 +199,7 @@ Exact progress wording and prompt details are illustrative.
    files. Check existing-file overrides, collisions, and duplicate-free reruns.
 5. Interrupt local setup and public setup, lose a seed acknowledgement, and resume
    after subsequent user work. Verify the same intended repository and initial
-   state, preserved user work, and one registry listing. Conflicts identify recovery
+   state, preserved user work, and one registration. Conflicts identify recovery
    actions without overwriting unexpected changes.
 6. Verify local private readiness and public initial-state confirmation separately.
    Exercise timeout, transient retries, and a changed timeout on resumption.
@@ -212,7 +212,7 @@ Exact progress wording and prompt details are illustrative.
 
 Public setup uses the WeForge seed's registry, the defined interface for adding
 and removing individual repositories and reading their status. Its contract is
-this repository's `contracts/registry.md` at revision `55257d2`.
+this repository's [registry API contract](../../../contracts/registry-api.md).
 The seed verifies its copy against the recorded initial commit before the CLI
 reports public readiness. Radicle handles repository transfer and native
 authorization; the creator's node must be able to connect to the seed.
