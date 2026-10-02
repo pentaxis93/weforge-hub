@@ -20,10 +20,10 @@ use crate::{
     report::{Error, ErrorCode},
 };
 
-pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
-pub const REQUEST_CAP: Duration = Duration::from_secs(10);
-pub const TARGET_STATUS_CAP: Duration = Duration::from_secs(75);
-pub const USER_AGENT: &str = concat!("weforge/", env!("CARGO_PKG_VERSION"));
+pub(crate) const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+pub(crate) const REQUEST_CAP: Duration = Duration::from_secs(10);
+pub(crate) const TARGET_STATUS_CAP: Duration = Duration::from_secs(75);
+pub(crate) const USER_AGENT: &str = concat!("weforge/", env!("CARGO_PKG_VERSION"));
 const WAIT_STEP: Duration = Duration::from_millis(50);
 
 pub struct StatusTarget<'a> {
@@ -54,6 +54,12 @@ pub struct Client {
 }
 
 impl Client {
+    /// Prepare the bounded HTTP client for the configured registry.
+    ///
+    /// # Errors
+    ///
+    /// Returns `missing_prerequisite` when the HTTPS client cannot be built,
+    /// including failures to load the system trust store.
     pub fn new(config: &RegistryConfig) -> Result<Self, Error> {
         let mut headers = HeaderMap::new();
         headers.insert(ACCEPT, HeaderValue::from_static("application/json"));
@@ -77,13 +83,23 @@ impl Client {
         })
     }
 
+    #[must_use]
     pub fn config(&self) -> &RegistryConfig {
         &self.config
     }
 
+    /// Request a registry signing challenge.
+    ///
+    /// # Errors
+    ///
+    /// Passes through transport failures: `Failure::Unreachable` for request
+    /// construction, connection, TLS or response I/O failures, `Failure::Deadline`
+    /// when the absolute deadline expires, and `Failure::Cancelled` carrying
+    /// `interrupted` on cancellation. HTTP error statuses are returned as responses
+    /// for the caller to classify.
     pub fn challenge(&self, processes: &Processes, deadline: Instant) -> Result<Response, Failure> {
         self.send(
-            Kind::Normal,
+            &Kind::Normal,
             self.http
                 .post(format!("{}/challenges", self.config.url()))
                 .body(Vec::new()),
@@ -92,6 +108,15 @@ impl Client {
         )
     }
 
+    /// Send a signed request to add the repository.
+    ///
+    /// # Errors
+    ///
+    /// Passes through transport failures: `Failure::Unreachable` for request
+    /// construction, connection, TLS or response I/O failures, `Failure::Deadline`
+    /// when the absolute deadline expires, and `Failure::Cancelled` carrying
+    /// `interrupted` on cancellation. HTTP error statuses are returned as responses
+    /// for the caller to classify.
     pub fn add(
         &self,
         rid: &str,
@@ -100,7 +125,7 @@ impl Client {
         deadline: Instant,
     ) -> Result<Response, Failure> {
         self.send(
-            Kind::Normal,
+            &Kind::Normal,
             self.http
                 .put(format!("{}/repositories/{rid}", self.config.url()))
                 .header(reqwest::header::AUTHORIZATION, authorization)
@@ -110,6 +135,15 @@ impl Client {
         )
     }
 
+    /// Send a signed request to remove the repository.
+    ///
+    /// # Errors
+    ///
+    /// Passes through transport failures: `Failure::Unreachable` for request
+    /// construction, connection, TLS or response I/O failures, `Failure::Deadline`
+    /// when the absolute deadline expires, and `Failure::Cancelled` carrying
+    /// `interrupted` on cancellation. HTTP error statuses are returned as responses
+    /// for the caller to classify.
     pub fn remove(
         &self,
         rid: &str,
@@ -118,7 +152,7 @@ impl Client {
         deadline: Instant,
     ) -> Result<Response, Failure> {
         self.send(
-            Kind::Normal,
+            &Kind::Normal,
             self.http
                 .delete(format!("{}/repositories/{rid}", self.config.url()))
                 .header(reqwest::header::AUTHORIZATION, authorization),
@@ -127,6 +161,15 @@ impl Client {
         )
     }
 
+    /// Read registry status, optionally including target content evidence.
+    ///
+    /// # Errors
+    ///
+    /// Passes through transport failures: `Failure::Unreachable` for request
+    /// construction, connection, TLS or response I/O failures, `Failure::Deadline`
+    /// when the absolute deadline expires, and `Failure::Cancelled` carrying
+    /// `interrupted` on cancellation. HTTP error statuses are returned as responses
+    /// for the caller to classify.
     pub fn status(
         &self,
         rid: &str,
@@ -145,9 +188,9 @@ impl Client {
         }
         self.send(
             if target.is_some() {
-                Kind::TargetStatus
+                &Kind::TargetStatus
             } else {
-                Kind::Status
+                &Kind::Status
             },
             self.http.get(url),
             processes,
@@ -157,7 +200,7 @@ impl Client {
 
     fn send(
         &self,
-        kind: Kind,
+        kind: &Kind,
         builder: reqwest::blocking::RequestBuilder,
         processes: &Processes,
         deadline: Instant,
@@ -175,7 +218,7 @@ impl Client {
         let request = builder
             .timeout(remaining.min(cap))
             .build()
-            .map_err(unreachable)?;
+            .map_err(|error| unreachable(&error))?;
         let http = self.http.clone();
         let limit = if matches!(kind, Kind::Status | Kind::TargetStatus) {
             MAX_STATUS_BYTES
@@ -186,14 +229,14 @@ impl Client {
         thread::spawn(move || {
             let result = http
                 .execute(request)
-                .map_err(unreachable)
+                .map_err(|error| unreachable(&error))
                 .and_then(|response| {
                     let status = response.status().as_u16();
                     let mut body = Vec::new();
                     response
                         .take(limit as u64 + 1)
                         .read_to_end(&mut body)
-                        .map_err(unreachable_io)?;
+                        .map_err(|error| unreachable_io(&error))?;
                     Ok(Response { status, body })
                 });
             let _ = sender.send(result);
@@ -228,12 +271,12 @@ enum Kind {
     TargetStatus,
 }
 
-fn unreachable(error: reqwest::Error) -> Failure {
-    Failure::Unreachable(unreachable_detail(&error).into())
+fn unreachable(error: &reqwest::Error) -> Failure {
+    Failure::Unreachable(unreachable_detail(error).into())
 }
 
 fn unreachable_detail(error: &reqwest::Error) -> &'static str {
-    let certificate = has_certificate_source(&error);
+    let certificate = has_certificate_source(error);
     if certificate {
         "the seed's TLS certificate is not trusted by this system's trust store (install or update the ca-certificates package)"
     } else if error.is_timeout() {
@@ -245,7 +288,7 @@ fn unreachable_detail(error: &reqwest::Error) -> &'static str {
     }
 }
 
-fn unreachable_io(error: std::io::Error) -> Failure {
+fn unreachable_io(error: &std::io::Error) -> Failure {
     let mut source = error.source();
     while let Some(cause) = source {
         if let Some(reqwest) = cause.downcast_ref::<reqwest::Error>() {
@@ -253,7 +296,7 @@ fn unreachable_io(error: std::io::Error) -> Failure {
         }
         source = cause.source();
     }
-    let detail = if has_certificate_source(&error) {
+    let detail = if has_certificate_source(error) {
         "the seed's TLS certificate is not trusted by this system's trust store (install or update the ca-certificates package)"
     } else if error.kind() == std::io::ErrorKind::TimedOut {
         "the request timed out"

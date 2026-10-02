@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used)]
+
 mod support;
 use std::fs;
 use support::*;
@@ -145,7 +147,7 @@ fn json_has_fixed_keys_and_verified_ready_result() {
     ]);
     let v = ready_json(&out);
     let mut keys: Vec<_> = v.as_object().unwrap().keys().map(String::as_str).collect();
-    keys.sort();
+    keys.sort_unstable();
     assert_eq!(
         keys,
         vec![
@@ -384,6 +386,46 @@ fn runner_without_saved_artifact_paths_still_runs_the_node() {
     assert!(profile.join(".taken-over").exists());
     std::thread::sleep(std::time::Duration::from_millis(500));
     assert!(!profile.join(support::ARTIFACT_RUNNING).exists());
+}
+
+#[test]
+fn second_runner_for_a_profile_reports_busy() {
+    use sha2::{Digest, Sha256};
+    let f = Fixture::new();
+    let profile = f.home.join(".radicle");
+    support::create_profile(&profile, "alice", None);
+    let key = format!(
+        "{:x}",
+        Sha256::digest(
+            fs::canonicalize(&profile)
+                .unwrap()
+                .as_os_str()
+                .as_encoded_bytes()
+        )
+    );
+    let tools = f.home.join(".local/state/node-tools");
+    fs::create_dir_all(&tools).unwrap();
+    let held = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(tools.join(format!("{key}.lock")))
+        .unwrap();
+    held.try_lock().unwrap();
+    let out = f
+        .command()
+        .env("PATH", explicit_tool_path(&f))
+        .args(["node-runner", "--profile", profile.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&out.stderr)
+            .contains("busy: A runner already supervises this profile."),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
 }
 
 #[test]
@@ -632,9 +674,11 @@ fn stalled_agent_case(cancel: bool) {
         .unwrap();
     accepted_rx.recv_timeout(Duration::from_secs(5)).unwrap();
     if cancel {
-        unsafe {
-            libc::kill(child.id() as i32, libc::SIGTERM);
-        }
+        rustix::process::kill_process(
+            rustix::process::Pid::from_child(&child),
+            rustix::process::Signal::TERM,
+        )
+        .unwrap();
     }
     let deadline = Instant::now() + Duration::from_secs(if cancel { 2 } else { 12 });
     let mut timed_out = false;
@@ -920,7 +964,7 @@ fn tools_reports_each_tool_and_changes_nothing_on_rerun() {
     assert_eq!(first.stdout, second.stdout);
     let v: serde_json::Value = serde_json::from_slice(&first.stdout).unwrap();
     let mut keys: Vec<_> = v.as_object().unwrap().keys().map(String::as_str).collect();
-    keys.sort();
+    keys.sort_unstable();
     assert_eq!(
         keys,
         vec![
@@ -1028,7 +1072,7 @@ fn tools_text_report_lists_each_tool() {
         .variables
         .insert("PATH".into(), explicit_tool_path(&f));
     let (report, exit) =
-        weforge::toolchain::run(weforge::cli::ToolsRequest { json: false }, &mut env).unwrap();
+        weforge::toolchain::run(&weforge::cli::ToolsRequest { json: false }, &mut env).unwrap();
     assert_eq!(exit, 0);
     let text = weforge::report::render(&report, false);
     assert!(

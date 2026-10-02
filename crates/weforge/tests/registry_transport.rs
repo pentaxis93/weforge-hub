@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used)]
+
 mod support;
 
 use std::{
@@ -221,7 +223,10 @@ fn cancellation_abandons_a_hanging_request_promptly() {
     let trigger = thread::spawn(move || {
         thread::sleep(Duration::from_millis(200));
         *signal_at_worker.lock().unwrap() = Some(Instant::now());
-        cancelled.store(libc::SIGINT, Ordering::Relaxed);
+        cancelled.store(
+            usize::try_from(signal_hook::consts::SIGINT).unwrap(),
+            Ordering::Relaxed,
+        );
     });
     let result = client.status(
         RID,
@@ -243,7 +248,12 @@ fn a_past_deadline_sends_nothing() {
     let client = Client::new(&stub.config()).unwrap();
     let (_temp, processes) = processes();
     assert!(matches!(
-        client.challenge(&processes, Instant::now() - Duration::from_millis(1)),
+        client.challenge(
+            &processes,
+            Instant::now()
+                .checked_sub(Duration::from_millis(1))
+                .unwrap()
+        ),
         Err(Failure::Deadline)
     ));
     assert!(stub.requests().is_empty());

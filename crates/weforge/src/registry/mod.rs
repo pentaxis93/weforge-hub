@@ -1,4 +1,4 @@
-//! The WeForge seed's registry: configuration, wire format, signing,
+//! The `WeForge` seed's registry: configuration, wire format, signing,
 //! transport and the confirmation and removal state machines.
 
 pub mod config;

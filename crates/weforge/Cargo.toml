@@ -8,11 +8,11 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
-base64 = "0.22.1"
 clap.workspace = true
-libc = "0.2"
+form_urlencoded = "1.2"
 radicle.workspace = true
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls-native-roots"] }
+rustix = { workspace = true, features = ["event", "fs", "net", "termios"] }
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
@@ -25,53 +25,8 @@ time.workspace = true
 uuid = { version = "1", features = ["v4", "serde"] }
 xz2 = "0.1"
 
-# The workspace's lint table, with the lints this package does not meet yet
-# allowed. Stage 3b of the WeForge workspace makes the package meet them and
-# replaces this table with `[lints] workspace = true`.
-[lints.rust]
-# Stage 3b: the workspace forbids unsafe code.
-unsafe_code = "allow"
+[dev-dependencies]
+rustix = { workspace = true, features = ["pty"] }
 
-[lints.clippy]
-pedantic = { level = "warn", priority = -1 }
-# Stage 3b: the workspace denies `unwrap_used`; the rest are pedantic lints.
-unwrap_used = "allow"
-assigning_clones = "allow"
-borrow_as_ptr = "allow"
-case_sensitive_file_extension_comparisons = "allow"
-cast_lossless = "allow"
-cast_possible_truncation = "allow"
-cast_possible_wrap = "allow"
-cast_sign_loss = "allow"
-default_trait_access = "allow"
-doc_markdown = "allow"
-format_collect = "allow"
-format_push_string = "allow"
-if_not_else = "allow"
-implicit_clone = "allow"
-items_after_statements = "allow"
-large_stack_arrays = "allow"
-manual_assert_eq = "allow"
-manual_let_else = "allow"
-map_unwrap_or = "allow"
-match_same_arms = "allow"
-missing_errors_doc = "allow"
-missing_panics_doc = "allow"
-must_use_candidate = "allow"
-needless_continue = "allow"
-needless_pass_by_value = "allow"
-redundant_closure_for_method_calls = "allow"
-ref_as_ptr = "allow"
-ref_option = "allow"
-return_self_not_must_use = "allow"
-semicolon_if_nothing_returned = "allow"
-similar_names = "allow"
-single_match_else = "allow"
-stable_sort_primitive = "allow"
-struct_excessive_bools = "allow"
-struct_field_names = "allow"
-too_many_lines = "allow"
-unchecked_time_subtraction = "allow"
-unnecessary_semicolon = "allow"
-unsafe_derive_deserialize = "allow"
-used_underscore_binding = "allow"
+[lints]
+workspace = true

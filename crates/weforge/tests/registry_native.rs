@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used)]
+
 //! The built `weforge` against `seed-registry` and `seed-list work` from
 //! weforge-seed-tools 55257d2, with disposable Radicle 1.10.3 nodes on
 //! loopback. The creator's node never listens: the only connection between
@@ -48,7 +50,7 @@ static NEXT_ROOT: AtomicU64 = AtomicU64::new(0);
 struct Tools {
     radicle: PathBuf,
     artifact: PathBuf,
-    seed_tools: PathBuf,
+    seed_binaries: PathBuf,
 }
 
 impl Tools {
@@ -74,12 +76,12 @@ fn prerequisite(variable: &str) -> PathBuf {
 
 /// The guard every case starts with.
 fn tools() -> Tools {
-    let seed_tools = prerequisite("WEFORGE_SEED_TOOLS_BIN");
+    let seed_binaries = prerequisite("WEFORGE_SEED_TOOLS_BIN");
     let radicle = prerequisite("WEFORGE_RADICLE_BIN");
     let artifact = prerequisite("WEFORGE_ARTIFACT_BIN");
     for (directory, binary) in [
-        (&seed_tools, "seed-registry"),
-        (&seed_tools, "seed-list"),
+        (&seed_binaries, "seed-registry"),
+        (&seed_binaries, "seed-list"),
         (&radicle, "rad"),
         (&radicle, "radicle-node"),
         (&radicle, "git-remote-rad"),
@@ -126,7 +128,7 @@ fn tools() -> Tools {
     Tools {
         radicle,
         artifact,
-        seed_tools,
+        seed_binaries,
     }
 }
 
@@ -160,7 +162,10 @@ fn stop(child: &mut Child) {
     if child.try_wait().ok().flatten().is_some() {
         return;
     }
-    unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGTERM) };
+    let _ = rustix::process::kill_process(
+        rustix::process::Pid::from_child(child),
+        rustix::process::Signal::TERM,
+    );
     let deadline = Instant::now() + Duration::from_secs(10);
     while Instant::now() < deadline {
         if child.try_wait().ok().flatten().is_some() {
@@ -383,7 +388,7 @@ impl Site {
     }
 
     fn seed_list(&self, arguments: &[&str]) -> Command {
-        let mut command = Command::new(self.tools.seed_tools.join("seed-list"));
+        let mut command = Command::new(self.tools.seed_binaries.join("seed-list"));
         command
             .arg("--ledger")
             .arg(&self.ledger)
@@ -398,7 +403,7 @@ impl Site {
     }
 
     fn start_registry(&mut self) {
-        let mut child = Command::new(self.tools.seed_tools.join("seed-registry"))
+        let mut child = Command::new(self.tools.seed_binaries.join("seed-registry"))
             .args(["--listen", "127.0.0.1:0", "--ledger"])
             .arg(&self.ledger)
             .arg("--rad-home")

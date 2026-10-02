@@ -1,5 +1,6 @@
 use crate::{process::Processes, report::Error, state};
 use sha2::{Digest, Sha256};
+use std::fmt::Write as _;
 use std::{
     collections::BTreeMap,
     ffi::OsStr,
@@ -69,6 +70,12 @@ pub struct ArtifactBinary {
     pub cid: String,
 }
 
+/// Read the embedded toolchain manifest.
+///
+/// # Errors
+///
+/// Returns `tool_verification_failed` when the embedded manifest cannot be
+/// deserialized.
 pub fn manifest() -> Result<ToolchainManifest, Error> {
     serde_json::from_str(include_str!("../assets/toolchains/radicle.json")).map_err(|_| {
         Error::new(
@@ -95,31 +102,43 @@ pub enum InstallOutcome {
     Reused,
 }
 
+/// Discover and validate the native tools in one bin directory.
+///
+/// # Errors
+///
+/// Passes through composed tool validation errors (`missing_prerequisite`,
+/// `interrupted`).
 pub fn discover(bin: &Path) -> Result<Toolset, Error> {
     let paths = ["git", "ssh-keygen", "rad", "radicle-node", "git-remote-rad"]
         .into_iter()
         .map(|name| (name.to_owned(), bin.join(name)))
         .collect();
     let processes = Processes::new(Path::new("/tmp"));
-    validate_composed(paths, &processes)
+    validate_composed(&paths, &processes)
 }
 
+/// Discover and validate the native tools on the supplied PATH.
+///
+/// # Errors
+///
+/// Passes through discovery and composed tool validation errors
+/// (`missing_prerequisite`, `interrupted`).
 pub fn discover_on_path(path: &OsStr, processes: &Processes) -> Result<Toolset, Error> {
     let paths = discover_named_on_path(
         path,
         &["git", "ssh-keygen", "rad", "radicle-node", "git-remote-rad"],
         processes,
     )?;
-    validate_composed(paths, processes)
+    validate_composed(&paths, processes)
 }
 
-pub fn discover_git(path: &OsStr, processes: &Processes) -> Result<PathBuf, Error> {
-    Ok(discover_named_on_path(path, &["git"], processes)?
+pub(crate) fn discover_git(path: &OsStr, processes: &Processes) -> Result<PathBuf, Error> {
+    discover_named_on_path(path, &["git"], processes)?
         .remove("git")
-        .unwrap())
+        .ok_or_else(|| missing_tools(&["git: missing from PATH".into()]))
 }
 
-pub fn discover_system_on_path(
+pub(crate) fn discover_system_on_path(
     path: &OsStr,
     processes: &Processes,
 ) -> Result<BTreeMap<String, PathBuf>, Error> {
@@ -163,8 +182,15 @@ fn discover_named_on_path(
     }
 }
 
+/// Validate the composed native toolset and optional artifact tools.
+///
+/// # Errors
+///
+/// Passes through manifest errors (`tool_verification_failed`) when artifact tools
+/// are selected, and composed validation errors (`missing_prerequisite`,
+/// `interrupted`) for absent, incompatible or unusable tools.
 pub fn validate_composed(
-    candidates: BTreeMap<String, PathBuf>,
+    candidates: &BTreeMap<String, PathBuf>,
     processes: &Processes,
 ) -> Result<Toolset, Error> {
     let accepted = if ARTIFACT_TOOLS
@@ -178,8 +204,8 @@ pub fn validate_composed(
     validate_composed_with(candidates, &accepted, processes)
 }
 
-pub fn validate_composed_with(
-    candidates: BTreeMap<String, PathBuf>,
+pub(crate) fn validate_composed_with(
+    candidates: &BTreeMap<String, PathBuf>,
     accepted: &[String],
     processes: &Processes,
 ) -> Result<Toolset, Error> {
@@ -300,9 +326,9 @@ fn probe_tool(
         }
         Ok((absolute, None))
     } else if ARTIFACT_TOOLS.contains(&name) {
-        let (major, minor, patch) = numeric_version(&output.stdout)
+        let (major, minor, patch_version) = numeric_version(&output.stdout)
             .ok_or_else(|| invalid("returned an unsupported version"))?;
-        Ok((absolute, Some(format!("{major}.{minor}.{patch}"))))
+        Ok((absolute, Some(format!("{major}.{minor}.{patch_version}"))))
     } else {
         let version = radicle_version(&output.stdout)
             .ok_or_else(|| invalid("returned a Radicle version outside 1.10.2/1.10.3"))?;
@@ -312,7 +338,7 @@ fn probe_tool(
 
 /// The version a `rad-artifact` or `rad-artifact-node` reports, or `None`
 /// when it does not answer like one.
-pub fn artifact_version(
+pub(crate) fn artifact_version(
     name: &str,
     path: &Path,
     processes: &Processes,
@@ -328,6 +354,11 @@ pub fn artifact_version(
 /// holds an accepted `rad-artifact-node` of the same version. `rad-artifact`
 /// looks for its daemon beside itself first, so a split pair could run
 /// mismatched binaries. Incompatible copies are skipped, never replaced.
+///
+/// # Errors
+///
+/// Passes through `interrupted` from tool probes. Other probe failures skip the
+/// candidate, and no matching pair returns `Ok(None)`.
 pub fn discover_artifact_on_path(
     path: &OsStr,
     accepted: &[String],
@@ -340,9 +371,8 @@ pub fn discover_artifact_on_path(
         }
         let (cli, version) = match probe_tool("rad-artifact", &candidate, processes) {
             Ok((cli, Some(version))) if accepted.contains(&version) => (cli, version),
-            Ok(_) => continue,
             Err(error) if error.code == "interrupted" => return Err(error),
-            Err(_) => continue,
+            Ok(_) | Err(_) => continue,
         };
         let Some(daemon) = cli.parent().map(|parent| parent.join("rad-artifact-node")) else {
             continue;
@@ -395,6 +425,14 @@ fn radicle_version(text: &str) -> Option<String> {
     matches!((major, minor, patch), (1, 10, 2 | 3)).then(|| format!("{major}.{minor}.{patch}"))
 }
 
+/// Verify an archive signature against the allowed signing keys.
+///
+/// # Errors
+///
+/// Returns `tool_verification_failed` for an empty key set, a non-UTF-8 verifier
+/// path or an unsuccessful verification command, and `state_conflict` for filesystem
+/// failures or non-UTF-8 signer or signature paths. Passes through native process
+/// execution errors.
 pub fn verify_signature_with(
     archive: &Path,
     signature: &Path,
@@ -408,14 +446,16 @@ pub fn verify_signature_with(
     let temp = tempfile::Builder::new()
         .prefix("weforge-signers-")
         .tempdir_in(archive.parent().unwrap_or_else(|| Path::new("/tmp")))
-        .map_err(state::io_error)?;
+        .map_err(|e| state::io_error(&e))?;
     let allowed = temp.path().join("allowed_signers");
-    let contents = keys
-        .iter()
-        .map(|key| format!("radicle {key}\n"))
-        .collect::<String>();
-    fs::write(&allowed, contents).map_err(state::io_error)?;
-    fs::set_permissions(&allowed, fs::Permissions::from_mode(0o600)).map_err(state::io_error)?;
+    let mut contents = String::new();
+    // Writing to a String cannot fail.
+    for key in keys {
+        let _ = writeln!(contents, "radicle {key}");
+    }
+    fs::write(&allowed, contents).map_err(|e| state::io_error(&e))?;
+    fs::set_permissions(&allowed, fs::Permissions::from_mode(0o600))
+        .map_err(|e| state::io_error(&e))?;
     let allowed = allowed
         .to_str()
         .ok_or_else(|| state::conflict("Signer path is not UTF-8."))?;
@@ -452,6 +492,15 @@ impl Default for DownloadPolicy {
     }
 }
 
+/// Download a pinned artifact with a bounded response size.
+///
+/// # Errors
+///
+/// Returns `tool_failed` when HTTPS initialization, the request or response reading
+/// fails; `tool_verification_failed` when the response exceeds the size limit; and
+/// `state_conflict` for filesystem failures or a destination without a parent.
+/// Passes through cancellation (`interrupted`) and directory sync errors
+/// (`state_conflict`).
 pub fn fetch_with_policy(
     url: &str,
     destination: &Path,
@@ -482,7 +531,7 @@ pub fn fetch_with_policy(
         })?;
     let partial = destination.with_extension("part");
     if partial.exists() {
-        fs::remove_file(&partial).map_err(state::io_error)?;
+        fs::remove_file(&partial).map_err(|e| state::io_error(&e))?;
     }
     let result = (|| {
         let mut output = fs::OpenOptions::new()
@@ -490,9 +539,9 @@ pub fn fetch_with_policy(
             .create_new(true)
             .mode(0o600)
             .open(&partial)
-            .map_err(state::io_error)?;
+            .map_err(|e| state::io_error(&e))?;
         let mut total = 0usize;
-        let mut buffer = [0u8; 64 * 1024];
+        let mut buffer = vec![0u8; 64 * 1024];
         loop {
             processes.check_cancelled()?;
             let count = response.read(&mut buffer).map_err(|_| {
@@ -510,12 +559,16 @@ pub fn fetch_with_policy(
             }
             output
                 .write_all(&buffer[..count])
-                .map_err(state::io_error)?;
+                .map_err(|e| state::io_error(&e))?;
         }
-        output.sync_all().map_err(state::io_error)?;
+        output.sync_all().map_err(|e| state::io_error(&e))?;
         drop(output);
-        fs::rename(&partial, destination).map_err(state::io_error)?;
-        state::sync_dir(destination.parent().unwrap())
+        fs::rename(&partial, destination).map_err(|e| state::io_error(&e))?;
+        state::sync_dir(
+            destination
+                .parent()
+                .ok_or_else(|| state::conflict("Download destination has no parent directory."))?,
+        )
     })();
     if result.is_err() {
         let _ = fs::remove_file(&partial);
@@ -542,6 +595,15 @@ fn interrupted_staging() -> Error {
     )
 }
 
+/// Install or validate reuse of a managed archive without replacing user files.
+///
+/// # Errors
+///
+/// Returns `tool_verification_failed` for an incomplete managed install, and
+/// `state_conflict` for unrelated or partial targets, missing parent paths,
+/// interrupted staging, filesystem failures or a target appearing during
+/// installation. Passes through archive extraction, install validation, publication
+/// and sync errors.
 pub fn install_archive(archive: &Path, target: &Path) -> Result<InstallOutcome, Error> {
     if state::exists(target)? {
         if !complete_install(target) {
@@ -558,7 +620,7 @@ pub fn install_archive(archive: &Path, target: &Path) -> Result<InstallOutcome, 
     let parent = target
         .parent()
         .ok_or_else(|| state::conflict("Toolchain has no parent."))?;
-    fs::create_dir_all(parent).map_err(state::io_error)?;
+    fs::create_dir_all(parent).map_err(|e| state::io_error(&e))?;
     let staging = staging_path(target)?;
     if state::exists(&staging)? {
         return Err(interrupted_staging());
@@ -566,9 +628,9 @@ pub fn install_archive(archive: &Path, target: &Path) -> Result<InstallOutcome, 
     fs::DirBuilder::new()
         .mode(0o700)
         .create(&staging)
-        .map_err(state::io_error)?;
+        .map_err(|e| state::io_error(&e))?;
     let staged = (|| {
-        fs::write(staging.join(INSTALL_MARKER), "weforge").map_err(state::io_error)?;
+        fs::write(staging.join(INSTALL_MARKER), "weforge").map_err(|e| state::io_error(&e))?;
         extract_safe(archive, &staging)?;
         if !complete_install(&staging) {
             return Err(verification_error());
@@ -591,27 +653,37 @@ pub fn install_archive(archive: &Path, target: &Path) -> Result<InstallOutcome, 
 
 /// Link each command into `user_bin` unless the name is taken. A link to the
 /// same file is kept; anything else is preserved and returned.
-pub fn expose_commands(bin: &Path, user_bin: &Path, names: &[&str]) -> Result<Vec<PathBuf>, Error> {
-    fs::create_dir_all(user_bin).map_err(state::io_error)?;
+pub(crate) fn expose_commands(
+    bin: &Path,
+    user_bin: &Path,
+    names: &[&str],
+) -> Result<Vec<PathBuf>, Error> {
+    fs::create_dir_all(user_bin).map_err(|e| state::io_error(&e))?;
     let mut preserved = Vec::new();
     for name in names {
-        let source = fs::canonicalize(bin.join(name)).map_err(state::io_error)?;
+        let source = fs::canonicalize(bin.join(name)).map_err(|e| state::io_error(&e))?;
         let link = user_bin.join(name);
         match fs::symlink_metadata(&link) {
             Ok(metadata)
                 if metadata.file_type().is_symlink()
-                    && fs::read_link(&link).map_err(state::io_error)? == source => {}
+                    && fs::read_link(&link).map_err(|e| state::io_error(&e))? == source => {}
             Ok(_) => preserved.push(link),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                std::os::unix::fs::symlink(&source, &link).map_err(state::io_error)?;
+                std::os::unix::fs::symlink(&source, &link).map_err(|e| state::io_error(&e))?;
             }
-            Err(error) => return Err(state::io_error(error)),
+            Err(error) => return Err(state::io_error(&error)),
         }
     }
     state::sync_dir(user_bin)?;
     Ok(preserved)
 }
 
+/// Expose the managed Radicle commands in the user bin directory.
+///
+/// # Errors
+///
+/// Returns `state_conflict` when an existing command or link is preserved instead of
+/// replaced. Passes through command exposure errors (`state_conflict`).
 pub fn expose(toolchain: &Path, user_bin: &Path) -> Result<(), Error> {
     let preserved = expose_commands(
         &toolchain.join("bin"),
@@ -631,6 +703,13 @@ pub fn expose(toolchain: &Path, user_bin: &Path) -> Result<(), Error> {
     }
 }
 
+/// Download, verify and install the pinned Radicle bundle.
+///
+/// # Errors
+///
+/// Returns `unsupported_environment` when no pinned bundle matches the target, and
+/// `state_conflict` for filesystem failures. Passes through manifest, download,
+/// digest, signature, archive installation and command exposure errors.
 pub fn install_managed_with(
     home: &Path,
     target_name: &str,
@@ -649,7 +728,7 @@ pub fn install_managed_with(
             )
         })?;
     let cache = home.join(".cache/weforge/downloads/radicle/1.10.3");
-    fs::create_dir_all(&cache).map_err(state::io_error)?;
+    fs::create_dir_all(&cache).map_err(|e| state::io_error(&e))?;
     let archive = cache.join(format!("radicle-1.10.3-{target_name}.tar.xz"));
     let signature = archive.with_extension("xz.sig");
     if !archive.is_file() || verify_sha256(&archive, &artifact.sha256).is_err() {
@@ -687,7 +766,7 @@ pub fn install_managed_with(
     for name in ["rad", "radicle-node", "git-remote-rad"] {
         paths.insert(
             name.into(),
-            fs::canonicalize(target.join("bin").join(name)).map_err(state::io_error)?,
+            fs::canonicalize(target.join("bin").join(name)).map_err(|e| state::io_error(&e))?,
         );
     }
     Ok((
@@ -710,6 +789,14 @@ pub struct ArtifactInstall {
 /// Install or reuse the pinned artifact tools for `target_name`. A published
 /// target is reused only if its binaries still match the pins; nothing is
 /// made executable before its download matches.
+///
+/// # Errors
+///
+/// Returns `unsupported_environment` when no pinned target exists,
+/// `tool_verification_failed` when a required binary is missing or a copied digest
+/// differs, and `state_conflict` for interrupted staging or filesystem failures.
+/// Passes through target verification, download, publication, sync and command
+/// exposure errors.
 pub fn install_artifact_tools_with(
     home: &Path,
     tools: &ArtifactToolsManifest,
@@ -745,7 +832,7 @@ pub fn install_artifact_tools_with(
         InstallOutcome::Reused
     } else {
         let downloads = download_artifact_tools(home, &tools.version, &binaries, processes)?;
-        fs::create_dir_all(&versions).map_err(state::io_error)?;
+        fs::create_dir_all(&versions).map_err(|e| state::io_error(&e))?;
         let staging = staging_path(&target)?;
         if state::exists(&staging)? {
             return Err(interrupted_staging());
@@ -753,21 +840,21 @@ pub fn install_artifact_tools_with(
         fs::DirBuilder::new()
             .mode(0o700)
             .create(&staging)
-            .map_err(state::io_error)?;
+            .map_err(|e| state::io_error(&e))?;
         let staged = (|| {
-            fs::write(staging.join(INSTALL_MARKER), "weforge").map_err(state::io_error)?;
+            fs::write(staging.join(INSTALL_MARKER), "weforge").map_err(|e| state::io_error(&e))?;
             let bin = staging.join("bin");
             fs::DirBuilder::new()
                 .mode(0o755)
                 .create(&bin)
-                .map_err(state::io_error)?;
+                .map_err(|e| state::io_error(&e))?;
             for (binary, download) in binaries.iter().zip(&downloads) {
                 let destination = bin.join(&binary.name);
-                fs::copy(download, &destination).map_err(state::io_error)?;
+                fs::copy(download, &destination).map_err(|e| state::io_error(&e))?;
                 verify_sha256(&destination, &binary.sha256)
                     .map_err(|_| artifact_verification_error())?;
                 fs::set_permissions(&destination, fs::Permissions::from_mode(0o755))
-                    .map_err(state::io_error)?;
+                    .map_err(|e| state::io_error(&e))?;
                 state::sync_file(&destination)?;
             }
             state::sync_dir(&bin)?;
@@ -787,7 +874,7 @@ pub fn install_artifact_tools_with(
     for name in ARTIFACT_TOOLS {
         paths.insert(
             name.to_owned(),
-            fs::canonicalize(bin.join(name)).map_err(state::io_error)?,
+            fs::canonicalize(bin.join(name)).map_err(|e| state::io_error(&e))?,
         );
     }
     Ok(ArtifactInstall {
@@ -808,7 +895,7 @@ fn download_artifact_tools(
     let cache = home
         .join(".cache/weforge/downloads/radicle-artifact")
         .join(version);
-    fs::create_dir_all(&cache).map_err(state::io_error)?;
+    fs::create_dir_all(&cache).map_err(|e| state::io_error(&e))?;
     let mut downloads = Vec::new();
     for binary in binaries {
         let file = binary
@@ -819,7 +906,7 @@ fn download_artifact_tools(
             .ok_or_else(artifact_verification_error)?;
         let download = cache.join(file);
         if download.is_file() && verify_sha256(&download, &binary.sha256).is_err() {
-            fs::remove_file(&download).map_err(state::io_error)?;
+            fs::remove_file(&download).map_err(|e| state::io_error(&e))?;
         }
         if !download.is_file() {
             fetch_with_policy(
@@ -865,10 +952,10 @@ fn verify_artifact_target(target: &Path, binaries: &[&ArtifactBinary]) -> Result
     Ok(())
 }
 
-/// Whether a name is one of WeForge's temporary layout or toolchain staging directories.
+/// Whether a name is one of `WeForge`'s temporary layout or toolchain staging directories.
 fn is_weforge_staging_name(name: &OsStr) -> bool {
-    let name = name.as_encoded_bytes();
     const LAYOUT_PREFIX: &[u8] = b".weforge-layout-";
+    let name = name.as_encoded_bytes();
     if let Some(suffix) = name.strip_prefix(LAYOUT_PREFIX) {
         return !suffix.is_empty();
     }
@@ -889,10 +976,15 @@ fn is_weforge_staging_name(name: &OsStr) -> bool {
     !leaf.is_empty() && !leaf.starts_with(b"weforge-") && !suffix.is_empty()
 }
 
-/// Remove WeForge staging and layout directories directly inside each managed
+/// Remove `WeForge` staging and layout directories directly inside each managed
 /// version directory. Only names matching `is_weforge_staging_name` and real
 /// directories are removed; symlinks and files are never touched. Call while
 /// holding the toolchain lock.
+///
+/// # Errors
+///
+/// Returns `state_conflict` when directory enumeration, metadata inspection or
+/// removal fails. Passes through directory sync errors (`state_conflict`).
 pub fn remove_interrupted_staging(home: &Path, manifest: &ToolchainManifest) -> Result<(), Error> {
     let root = home.join(".local/share/weforge/toolchains");
     for versions in [
@@ -903,19 +995,19 @@ pub fn remove_interrupted_staging(home: &Path, manifest: &ToolchainManifest) -> 
         let entries = match fs::read_dir(&versions) {
             Ok(entries) => entries,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(error) => return Err(state::io_error(error)),
+            Err(error) => return Err(state::io_error(&error)),
         };
         for entry in entries {
-            let entry = entry.map_err(state::io_error)?;
+            let entry = entry.map_err(|e| state::io_error(&e))?;
             if !is_weforge_staging_name(&entry.file_name()) {
                 continue;
             }
             let path = entry.path();
             if fs::symlink_metadata(&path)
-                .map_err(state::io_error)?
+                .map_err(|e| state::io_error(&e))?
                 .is_dir()
             {
-                fs::remove_dir_all(&path).map_err(state::io_error)?;
+                fs::remove_dir_all(&path).map_err(|e| state::io_error(&e))?;
             }
         }
         state::sync_dir(&versions)?;
@@ -930,12 +1022,18 @@ fn artifact_verification_error() -> Error {
     )
 }
 
+/// Verify that a file matches its pinned SHA-256 digest.
+///
+/// # Errors
+///
+/// Returns `state_conflict` when the file cannot be opened or read, and
+/// `tool_verification_failed` when its digest differs.
 pub fn verify_sha256(path: &Path, expected: &str) -> Result<(), Error> {
-    let mut file = fs::File::open(path).map_err(state::io_error)?;
+    let mut file = fs::File::open(path).map_err(|e| state::io_error(&e))?;
     let mut digest = Sha256::new();
-    let mut buffer = [0u8; 64 * 1024];
+    let mut buffer = vec![0u8; 64 * 1024];
     loop {
-        let count = file.read(&mut buffer).map_err(state::io_error)?;
+        let count = file.read(&mut buffer).map_err(|e| state::io_error(&e))?;
         if count == 0 {
             break;
         }
@@ -963,7 +1061,7 @@ fn validate_install(archive: &Path, target: &Path) -> Result<(), Error> {
     let expected = tempfile::Builder::new()
         .prefix(".weforge-layout-")
         .tempdir_in(parent)
-        .map_err(state::io_error)?;
+        .map_err(|e| state::io_error(&e))?;
     extract_safe(archive, expected.path())?;
     let expected = tree_digest(expected.path(), false)?;
     let actual = tree_digest(target, true)?;
@@ -979,8 +1077,8 @@ fn tree_digest(
     let mut result = BTreeMap::new();
     let mut pending = vec![root.to_path_buf()];
     while let Some(directory) = pending.pop() {
-        for entry in fs::read_dir(&directory).map_err(state::io_error)? {
-            let entry = entry.map_err(state::io_error)?;
+        for entry in fs::read_dir(&directory).map_err(|e| state::io_error(&e))? {
+            let entry = entry.map_err(|e| state::io_error(&e))?;
             let path = entry.path();
             let relative = path
                 .strip_prefix(root)
@@ -989,7 +1087,7 @@ fn tree_digest(
             if ignore_operation_marker && relative == Path::new(INSTALL_MARKER) {
                 continue;
             }
-            let metadata = fs::symlink_metadata(&path).map_err(state::io_error)?;
+            let metadata = fs::symlink_metadata(&path).map_err(|e| state::io_error(&e))?;
             if metadata.file_type().is_symlink() || !(metadata.is_dir() || metadata.is_file()) {
                 return Err(verification_error());
             }
@@ -998,7 +1096,7 @@ fn tree_digest(
                 result.insert(relative, (true, mode, String::new()));
                 pending.push(path);
             } else {
-                let bytes = fs::read(&path).map_err(state::io_error)?;
+                let bytes = fs::read(&path).map_err(|e| state::io_error(&e))?;
                 result.insert(
                     relative,
                     (false, mode, format!("{:x}", Sha256::digest(bytes))),
@@ -1010,7 +1108,7 @@ fn tree_digest(
 }
 
 fn extract_safe(archive: &Path, destination: &Path) -> Result<(), Error> {
-    let file = fs::File::open(archive).map_err(state::io_error)?;
+    let file = fs::File::open(archive).map_err(|e| state::io_error(&e))?;
     let decoder = xz2::read::XzDecoder::new(file);
     let mut tar = tar::Archive::new(decoder);
     for item in tar.entries().map_err(|_| verification_error())? {
@@ -1048,10 +1146,10 @@ fn extract_safe(archive: &Path, destination: &Path) -> Result<(), Error> {
             return Err(verification_error());
         }
         if item.header().entry_type().is_dir() {
-            fs::create_dir_all(&output).map_err(state::io_error)?;
+            fs::create_dir_all(&output).map_err(|e| state::io_error(&e))?;
         } else {
             if let Some(parent) = output.parent() {
-                fs::create_dir_all(parent).map_err(state::io_error)?;
+                fs::create_dir_all(parent).map_err(|e| state::io_error(&e))?;
             }
             item.unpack(&output).map_err(|_| verification_error())?;
         }
@@ -1068,7 +1166,7 @@ fn verification_error() -> Error {
 
 /// Exact helper names prevent an earlier directory's incompatible sibling from
 /// being selected by native children. Existing links are checked, never replaced.
-pub fn configure_execution(
+pub(crate) fn configure_execution(
     home: &Path,
     paths: &BTreeMap<String, PathBuf>,
     processes: &mut Processes,
@@ -1076,13 +1174,9 @@ pub fn configure_execution(
     let bytes =
         serde_json::to_vec(paths).map_err(|_| state::conflict("Cannot encode selected tools."))?;
     let digest = format!("{:x}", Sha256::digest(&bytes));
-    let bin = state::root(home)
-        .parent()
-        .unwrap()
-        .join("tool-paths")
-        .join(digest);
+    let bin = state::state_home(home).join("tool-paths").join(digest);
     state::plain_path(&bin)?;
-    fs::create_dir_all(&bin).map_err(state::io_error)?;
+    fs::create_dir_all(&bin).map_err(|e| state::io_error(&e))?;
     for (name, target) in paths {
         if ![
             "git",
@@ -1100,13 +1194,13 @@ pub fn configure_execution(
         }
         let link = bin.join(name);
         if state::exists(&link)? {
-            if fs::read_link(&link).map_err(state::io_error)? != *target {
+            if fs::read_link(&link).map_err(|e| state::io_error(&e))? != *target {
                 return Err(state::conflict(
                     "Selected helper link changed; preserve and inspect it.",
                 ));
             }
         } else {
-            std::os::unix::fs::symlink(target, &link).map_err(state::io_error)?;
+            std::os::unix::fs::symlink(target, &link).map_err(|e| state::io_error(&e))?;
         }
     }
     let inherited = processes

@@ -40,9 +40,15 @@ pub struct Host {
 pub struct CommandSpec {
     pub program: String,
     pub args: Vec<String>,
-    pub completes_later: bool,
+    pub(crate) completes_later: bool,
 }
 
+/// Choose the system command that installs Git and OpenSSH prerequisites.
+///
+/// # Errors
+///
+/// Returns `missing_prerequisite` when automated macOS installation requires a user
+/// session or the platform needs manual prerequisite installation.
 pub fn prerequisite_command(
     platform: Platform,
     root: bool,
@@ -89,8 +95,19 @@ pub fn prerequisite_command(
     }
 }
 
-pub fn detect(_facts: &Facts) -> Result<Host, Error> {
-    let architecture = match _facts.arch.as_str() {
+/// Determine the supported host and toolchain target from observed facts.
+///
+/// # Errors
+///
+/// Returns `unsupported_environment` for an unsupported architecture, operating
+/// system, version or WSL filesystem, and `unverified_environment` when required WSL
+/// facts are missing or cannot be interpreted.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one recovery-sensitive flow, kept in one piece rather than split to meet a line count"
+)]
+pub fn detect(facts: &Facts) -> Result<Host, Error> {
+    let architecture = match facts.arch.as_str() {
         "x86_64" | "amd64" => Architecture::X86_64,
         "aarch64" | "arm64" => Architecture::Aarch64,
         other => {
@@ -100,12 +117,10 @@ pub fn detect(_facts: &Facts) -> Result<Host, Error> {
             ));
         }
     };
-    let lower = _facts.proc_version.to_ascii_lowercase();
+    let lower = facts.proc_version.to_ascii_lowercase();
     let wsl = lower.contains("microsoft");
-    let platform = match _facts.os.as_str() {
-        "macos" if major(&_facts.os_release).is_some_and(|version| version >= 13) => {
-            Platform::MacOs
-        }
+    let platform = match facts.os.as_str() {
+        "macos" if major(&facts.os_release).is_some_and(|version| version >= 13) => Platform::MacOs,
         "macos" => {
             return Err(Error::new(
                 crate::report::ErrorCode::UnsupportedEnvironment,
@@ -119,7 +134,7 @@ pub fn detect(_facts: &Facts) -> Result<Host, Error> {
                     "WSL1 is not supported; upgrade the distribution to WSL2.",
                 ));
             }
-            let wsl_version = _facts.wsl_version.as_deref().ok_or_else(|| {
+            let wsl_version = facts.wsl_version.as_deref().ok_or_else(|| {
                 unverified(
                     "The WSL application version could not be observed. Run 'wsl.exe --version' from the distribution and resume after confirming WSL 0.67.6 or newer.",
                 )
@@ -135,7 +150,7 @@ pub fn detect(_facts: &Facts) -> Result<Host, Error> {
                     "WSL 0.67.6 or newer is required; update WSL, restart the distribution, and resume.",
                 ));
             }
-            match distribution_floor(&_facts.os_release) {
+            match distribution_floor(&facts.os_release) {
                 Some(true) => {}
                 Some(false) => {
                     return Err(Error::new(
@@ -149,25 +164,25 @@ pub fn detect(_facts: &Facts) -> Result<Host, Error> {
                     ));
                 }
             }
-            if _facts.filesystem.trim().is_empty() {
+            if facts.filesystem.trim().is_empty() {
                 return Err(unverified(
                     "The WSL project filesystem type could not be observed. Run 'stat -f -c %T <project-parent>' and move the project to the Linux home filesystem before resuming if it reports DrvFS/9p.",
                 ));
             }
-            if matches!(_facts.filesystem.as_str(), "9p" | "drvfs") {
+            if matches!(facts.filesystem.as_str(), "9p" | "drvfs") {
                 return Err(Error::new(
                     crate::report::ErrorCode::UnsupportedEnvironment,
                     "WSL projects must use the Linux home filesystem, not DrvFS.",
                 ));
             }
-            if _facts.systemd_version.is_none() {
+            if facts.systemd_version.is_none() {
                 return Err(unverified(
                     "WSL2 systemd state could not be verified. Enable systemd in /etc/wsl.conf, run 'wsl.exe --shutdown', reopen the distribution, and resume.",
                 ));
             }
             Platform::Wsl2
         }
-        "linux" if apt_family(&_facts.os_release) => Platform::LinuxApt,
+        "linux" if apt_family(&facts.os_release) => Platform::LinuxApt,
         "linux" => Platform::Other,
         other => {
             return Err(Error::new(
@@ -177,14 +192,14 @@ pub fn detect(_facts: &Facts) -> Result<Host, Error> {
         }
     };
     if matches!(platform, Platform::LinuxApt | Platform::Wsl2)
-        && kernel(&_facts.proc_version).is_some_and(|version| version < (5, 15))
+        && kernel(&facts.proc_version).is_some_and(|version| version < (5, 15))
     {
         return Err(Error::new(
             crate::report::ErrorCode::UnsupportedEnvironment,
             "Linux kernel 5.15 or newer is required.",
         ));
     }
-    let target = match (_facts.os.as_str(), architecture) {
+    let target = match (facts.os.as_str(), architecture) {
         ("macos", Architecture::X86_64) => "x86_64-apple-darwin",
         ("macos", Architecture::Aarch64) => "aarch64-apple-darwin",
         (_, Architecture::X86_64) => "x86_64-unknown-linux-musl",
@@ -255,4 +270,36 @@ fn version_triple(value: &str) -> Option<(u32, u32, u32)> {
 
 fn unverified(message: &str) -> Error {
     Error::new(crate::report::ErrorCode::UnverifiedEnvironment, message)
+}
+
+/// Bytes in this platform's `sockaddr_un` path, terminating NUL included.
+#[cfg(target_os = "macos")]
+const SUN_PATH_CAPACITY: usize = 104;
+#[cfg(not(target_os = "macos"))]
+const SUN_PATH_CAPACITY: usize = 108;
+
+/// The address of the Unix socket at `path`, or `None` when the path is empty,
+/// holds a NUL, or does not fit `sockaddr_un` with its terminating NUL.
+pub(crate) fn unix_socket_address(path: &[u8]) -> Option<rustix::net::SocketAddrUnix> {
+    use std::os::unix::ffi::OsStrExt;
+    if path.is_empty() || path.len() >= SUN_PATH_CAPACITY || path.contains(&0) {
+        return None;
+    }
+    rustix::net::SocketAddrUnix::new(std::ffi::OsStr::from_bytes(path)).ok()
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::{SUN_PATH_CAPACITY, unix_socket_address};
+
+    #[test]
+    fn socket_paths_must_fit_sockaddr_un_with_their_nul() {
+        assert!(unix_socket_address(b"").is_none());
+        let longest = vec![b'a'; SUN_PATH_CAPACITY - 1];
+        assert!(unix_socket_address(&longest).is_some());
+        let full = vec![b'a'; SUN_PATH_CAPACITY];
+        assert!(unix_socket_address(&full).is_none());
+        assert!(unix_socket_address(b"/tmp/agent\0.sock").is_none());
+    }
 }

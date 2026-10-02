@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used)]
+
 mod support;
 
 use std::{
@@ -397,9 +399,10 @@ fn downloads_use_five_minute_attempts_and_honor_preexisting_cancellation() {
     );
     let temp = TempDir::new().unwrap();
     let processes = weforge::process::Processes::new(temp.path());
-    processes
-        .cancelled
-        .store(libc::SIGTERM, std::sync::atomic::Ordering::Relaxed);
+    processes.cancelled.store(
+        usize::try_from(signal_hook::consts::SIGTERM).unwrap(),
+        std::sync::atomic::Ordering::Relaxed,
+    );
     let error = tools::fetch_with_policy(
         "https://127.0.0.1:9/not-contacted",
         &temp.path().join("download"),
@@ -991,7 +994,7 @@ fn launchd_activation_is_idempotent_when_agent_is_already_loaded() {
   kickstart) test -f '{}';;
   *) exit 2;;
 esac"#,
-            unsafe { libc::geteuid() },
+            rustix::process::geteuid().as_raw(),
             loaded.display(),
             loaded.display(),
             loaded.display(),
@@ -1621,7 +1624,10 @@ fn protected_start_cancellation_stops_owned_descendants() {
             assert!(Instant::now() < deadline);
             std::thread::sleep(Duration::from_millis(10));
         }
-        cancel.store(libc::SIGTERM, Ordering::Relaxed);
+        cancel.store(
+            usize::try_from(signal_hook::consts::SIGTERM).unwrap(),
+            Ordering::Relaxed,
+        );
     });
     let error = node::start_protected(
         &env.processes,
@@ -1645,9 +1651,10 @@ fn protected_start_cancellation_stops_owned_descendants() {
     }
     let leaked = alive();
     if leaked {
-        unsafe {
-            libc::kill(pid, libc::SIGKILL);
-        }
+        let _ = rustix::process::kill_process(
+            rustix::process::Pid::from_raw(pid).unwrap(),
+            rustix::process::Signal::KILL,
+        );
     }
     assert!(
         !leaked,

@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used)]
+
 mod support;
 
 use sha2::{Digest, Sha256};
@@ -561,7 +563,7 @@ fn composed_toolset_accepts_the_artifact_pair_and_rejects_half_a_pair() {
     let five = tools::discover_on_path(&path, &processes).unwrap().paths;
     assert_eq!(five.len(), 5);
     assert_eq!(
-        tools::validate_composed(five.clone(), &processes)
+        tools::validate_composed(&five, &processes)
             .unwrap()
             .paths
             .len(),
@@ -576,20 +578,21 @@ fn composed_toolset_accepts_the_artifact_pair_and_rejects_half_a_pair() {
         paths
     };
     assert_eq!(
-        tools::validate_composed(with(&pair, &tools::ARTIFACT_TOOLS), &processes)
+        tools::validate_composed(&with(&pair, &tools::ARTIFACT_TOOLS), &processes)
             .unwrap()
             .paths
             .len(),
         7
     );
-    let half = tools::validate_composed(with(&pair, &["rad-artifact"]), &processes).unwrap_err();
+    let half = tools::validate_composed(&with(&pair, &["rad-artifact"]), &processes).unwrap_err();
     assert_eq!(half.code, "missing_prerequisite");
     assert!(
         half.message.contains("rad-artifact-node"),
         "{}",
         half.message
     );
-    let old = tools::validate_composed(with(&old, &tools::ARTIFACT_TOOLS), &processes).unwrap_err();
+    let old =
+        tools::validate_composed(&with(&old, &tools::ARTIFACT_TOOLS), &processes).unwrap_err();
     assert!(old.message.contains("0.18.0"), "{}", old.message);
 }
 

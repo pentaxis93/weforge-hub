@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used)]
+
 mod support;
 
 use std::{
@@ -96,7 +98,7 @@ fn saved_public_adoption(
     request.no_update_existing = Some(no_update_existing);
     request.no_commit = Some(no_commit);
     let mut setup = Setup::adopt(
-        root.clone(),
+        &root,
         f.home.clone(),
         Choices::from_request(&request),
         branch,
@@ -130,8 +132,8 @@ fn confirmed_created(f: &Fixture) -> serde_json::Value {
     serde_json::from_slice(&fs::read(f.journal()).unwrap()).unwrap()
 }
 
-fn assert_load_rejects_without_rewrite(path: &std::path::Path, value: serde_json::Value) {
-    let bytes = serde_json::to_vec_pretty(&value).unwrap();
+fn assert_load_rejects_without_rewrite(path: &std::path::Path, value: &serde_json::Value) {
+    let bytes = serde_json::to_vec_pretty(value).unwrap();
     fs::write(path, &bytes).unwrap();
     assert_eq!(state::load(path).unwrap_err().code, "state_conflict");
     assert_eq!(fs::read(path).unwrap(), bytes);
@@ -139,7 +141,7 @@ fn assert_load_rejects_without_rewrite(path: &std::path::Path, value: serde_json
 
 fn adopted_env(f: &Fixture, root: &Path, config: &RegistryConfig) -> Environment {
     let mut env = f.env();
-    env.cwd = root.to_owned();
+    root.clone_into(&mut env.cwd);
     env.registry = Some(config.clone());
     env
 }
@@ -380,12 +382,12 @@ fn public_confirmation_looks_up_before_one_add_and_records_the_confirmation() {
     let native = NativeControl::start(&f, &target);
     let log = native.log();
     let at_put = Arc::new(Mutex::new(None));
-    let seen = at_put.clone();
+    let observed_commands = at_put.clone();
     let before = seed.stub.requests().len();
     let mut hosting = hosting(accepted(&target));
     seed.script(move |request| {
         if request.method == "PUT" {
-            *seen.lock().unwrap() = Some(command_names(&log));
+            *observed_commands.lock().unwrap() = Some(command_names(&log));
         }
         hosting(request)
     });
@@ -638,7 +640,10 @@ fn sigint_during_confirmation_is_interrupted() {
     let cancelled = env.processes.cancelled.clone();
     let signal = thread::spawn(move || {
         thread::sleep(Duration::from_millis(300));
-        cancelled.store(libc::SIGINT, Ordering::SeqCst);
+        cancelled.store(
+            usize::try_from(signal_hook::consts::SIGINT).unwrap(),
+            Ordering::SeqCst,
+        );
     });
 
     let started = Instant::now();
@@ -882,10 +887,10 @@ fn public_journal_dispatch_fails_closed_for_old_and_inconsistent_shapes() {
             },
         ),
         ("unknown-schema", |value: &mut serde_json::Value| {
-            value["schema_version"] = 99.into()
+            value["schema_version"] = 99.into();
         }),
         ("adopted-schema", |value: &mut serde_json::Value| {
-            value["schema_version"] = 6.into()
+            value["schema_version"] = 6.into();
         }),
         ("missing-target", |value: &mut serde_json::Value| {
             value["transitions"]
@@ -894,7 +899,7 @@ fn public_journal_dispatch_fails_closed_for_old_and_inconsistent_shapes() {
                 .remove("local_ready");
         }),
         ("forged-binding", |value: &mut serde_json::Value| {
-            value["public_seed"]["registry"]["seed_address"] = "127.0.0.1:0".into()
+            value["public_seed"]["registry"]["seed_address"] = "127.0.0.1:0".into();
         }),
     ];
     for (name, mutate) in mutations {
@@ -1013,7 +1018,7 @@ fn public_journal_rejects_nested_duplicate_unknown_and_missing_members() {
             .as_object_mut()
             .unwrap()
             .remove(member);
-        assert_load_rejects_without_rewrite(&f.journal(), missing);
+        assert_load_rejects_without_rewrite(&f.journal(), &missing);
     }
 }
 
@@ -1187,7 +1192,7 @@ fn public_adoption_schema_six_tampering_is_rejected_without_rewriting_the_journa
     for mutate in mutations {
         let mut value = original.clone();
         mutate(&mut value);
-        assert_load_rejects_without_rewrite(&setup.journal(), value);
+        assert_load_rejects_without_rewrite(&setup.journal(), &value);
     }
     fs::write(
         setup.journal(),
@@ -1203,7 +1208,7 @@ fn public_adoption_schema_six_tampering_is_rejected_without_rewriting_the_journa
     let mut value: serde_json::Value =
         serde_json::from_slice(&fs::read(default_op.journal()).unwrap()).unwrap();
     value["scaffold"]["CONTRIBUTING.md"]["append"]["suffix_digest"] = "wrong".into();
-    assert_load_rejects_without_rewrite(&default_op.journal(), value);
+    assert_load_rejects_without_rewrite(&default_op.journal(), &value);
 }
 
 #[test]
@@ -1242,7 +1247,7 @@ fn public_adoption_schema_six_rejects_cross_schema_and_public_state_tampering() 
         }),
     ];
     for (name, value) in mutations.drain(..) {
-        assert_load_rejects_without_rewrite(&override_op.journal(), value);
+        assert_load_rejects_without_rewrite(&override_op.journal(), &value);
         assert_eq!(
             state::load(&override_op.journal()).unwrap_err().code,
             "state_conflict",
@@ -1279,7 +1284,7 @@ fn public_adoption_schema_six_rejects_cross_schema_and_public_state_tampering() 
     for (name, mutate) in mutations {
         let mut value = original.clone();
         mutate(&mut value);
-        assert_load_rejects_without_rewrite(&ready.journal(), value);
+        assert_load_rejects_without_rewrite(&ready.journal(), &value);
         assert_eq!(
             state::load(&ready.journal()).unwrap_err().code,
             "state_conflict",
@@ -1317,6 +1322,7 @@ fn public_adoption_saves_its_binding_before_any_pointer_or_native_effect() {
 }
 
 #[test]
+#[expect(clippy::too_many_lines, reason = "one scenario, read top to bottom")]
 fn public_init_adopts_existing_work_and_confirms_through_lookup_first() {
     let f = Fixture::new();
     let root = support::independent(&f, true);
@@ -1795,6 +1801,7 @@ impl NativeControl {
         Self::start_with_options(f, target, true)
     }
 
+    #[expect(clippy::too_many_lines, reason = "one scenario, read top to bottom")]
     fn start_with_options(f: &Fixture, target: &SeedTarget, fail_first_session: bool) -> Self {
         let profile = ::radicle::profile::Home::load(f.home.join(".radicle")).unwrap();
         let path = profile.socket_default();
@@ -1888,7 +1895,7 @@ impl NativeControl {
                         stream.write_all(b"\n").unwrap();
                     }
                     Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                        thread::sleep(Duration::from_millis(2))
+                        thread::sleep(Duration::from_millis(2));
                     }
                     Err(_) => break,
                 }

@@ -1,4 +1,4 @@
-//! Remove one repository from the WeForge seed without changing local state.
+//! Remove one repository from the `WeForge` seed without changing local state.
 
 use std::{path::PathBuf, str::FromStr, time::Instant};
 
@@ -17,7 +17,16 @@ pub struct RemoveOutcome {
     pub exit: i32,
 }
 
-pub fn run(request: RemoveRequest, env: &mut Environment) -> Result<RemoveOutcome, Error> {
+/// Run `weforge remove` for one repository.
+///
+/// # Errors
+///
+/// Returns `invalid_input` when confirmation is required without an interactive
+/// terminal. Passes through RID, timeout and configuration validation errors,
+/// checkout discovery errors, profile signing and HTTPS client preparation errors,
+/// prompt errors, and registry lookup and removal errors (`public_unavailable`,
+/// `tool_verification_failed`, `tool_failed`, `interrupted`, or signer errors).
+pub fn run(request: &RemoveRequest, env: &mut Environment) -> Result<RemoveOutcome, Error> {
     env.seed_timeout = request
         .timeout
         .as_deref()

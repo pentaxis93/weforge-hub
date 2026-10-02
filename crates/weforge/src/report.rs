@@ -1,5 +1,6 @@
 use crate::state::{Origin, Setup};
 use serde::Serialize;
+use std::fmt::Write as _;
 use std::path::PathBuf;
 
 /// Whether `rad artifact` downloads can run now: the artifact daemon answers.
@@ -37,7 +38,8 @@ pub enum ErrorCode {
     ToolVerificationFailed,
 }
 impl ErrorCode {
-    pub const ALL: &'static [Self] = &[
+    #[cfg(test)]
+    pub(crate) const ALL: &'static [Self] = &[
         Self::InvalidInput,
         Self::PublicUnavailable,
         Self::ExistingPath,
@@ -61,6 +63,7 @@ impl ErrorCode {
         Self::UnownedRadicleRepository,
         Self::ToolVerificationFailed,
     ];
+    #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
             Self::InvalidInput => "invalid_input",
@@ -100,9 +103,9 @@ impl PartialEq<&str> for ErrorCode {
 }
 
 #[derive(Clone, Debug, Serialize)]
-pub struct ErrorDetail {
-    pub code: ErrorCode,
-    pub message: String,
+pub(crate) struct ErrorDetail {
+    pub(crate) code: ErrorCode,
+    pub(crate) message: String,
 }
 #[derive(Clone, Debug, Serialize)]
 pub struct Resume {
@@ -112,19 +115,19 @@ pub struct Resume {
 /// The final result of a command, whether ready, incomplete or failed.
 #[derive(Clone, Debug, Serialize)]
 pub struct Report {
-    pub schema_version: u32,
+    pub(crate) schema_version: u32,
     pub status: String,
     pub path: Option<PathBuf>,
     pub rid: Option<String>,
     pub visibility: Option<String>,
     pub initial_commit: Option<String>,
     pub warnings: Vec<String>,
-    pub error: Option<ErrorDetail>,
+    pub(crate) error: Option<ErrorDetail>,
     pub resume: Option<Resume>,
     pub next_steps: Vec<String>,
     /// Each declared tool, for `weforge tools`; omitted elsewhere.
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub tools: Vec<crate::toolchain::ToolEntry>,
+    pub(crate) tools: Vec<crate::toolchain::ToolEntry>,
     /// Setup's observation of the artifact daemon; omitted elsewhere.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub artifact_downloads: Option<ArtifactDownloads>,
@@ -134,12 +137,16 @@ pub struct Report {
 pub struct Error {
     pub code: ErrorCode,
     pub message: String,
-    pub path: Option<PathBuf>,
-    pub rid: Option<Box<String>>,
-    pub resume: Option<Box<Resume>>,
+    pub(crate) path: Option<PathBuf>,
+    #[expect(
+        clippy::box_collection,
+        reason = "Boxing optional context keeps Error small for every Result that carries it"
+    )]
+    pub(crate) rid: Option<Box<String>>,
+    pub(crate) resume: Option<Box<Resume>>,
     pub recovery: String,
-    pub operation: Option<Box<Setup>>,
-    pub signal: Option<i32>,
+    pub(crate) operation: Option<Box<Setup>>,
+    pub(crate) signal: Option<i32>,
 }
 impl Error {
     /// Error codes are a closed v1 automation contract.
@@ -158,10 +165,11 @@ impl Error {
             signal: None,
         }
     }
+    #[must_use]
     pub fn interrupted() -> Self {
-        Self::signal(libc::SIGINT)
+        Self::signal(signal_hook::consts::SIGINT)
     }
-    pub fn signal(signal: i32) -> Self {
+    pub(crate) fn signal(signal: i32) -> Self {
         let mut e = Self::new(
             crate::report::ErrorCode::Interrupted,
             "Setup was interrupted; resume the recorded setup.",
@@ -169,19 +177,20 @@ impl Error {
         e.signal = Some(signal);
         e
     }
-    pub fn owned(mut self, setup: &Setup) -> Self {
+    pub(crate) fn owned(mut self, setup: &Setup) -> Self {
         self.path = Some(setup.path.clone());
         self.operation = Some(Box::new(setup.clone()));
         self
     }
-    pub fn with_rid(mut self, rid: impl Into<String>) -> Self {
+    pub(crate) fn with_rid(mut self, rid: impl Into<String>) -> Self {
         self.rid = Some(Box::new(rid.into()));
         self
     }
-    pub fn with_resume(mut self, resume: Resume) -> Self {
+    pub(crate) fn with_resume(mut self, resume: Resume) -> Self {
         self.resume = Some(Box::new(resume));
         self
     }
+    #[must_use]
     pub fn exit_code(&self) -> i32 {
         match self.signal {
             Some(s) => 128 + s,
@@ -191,6 +200,7 @@ impl Error {
             },
         }
     }
+    #[must_use]
     pub fn report(&self) -> Report {
         let setup = self.operation.as_deref();
         Report {
@@ -237,30 +247,55 @@ impl Error {
         }
     }
 }
+#[must_use]
 pub fn sanitize(s: &str) -> String {
     s.chars()
         .filter(|c| !c.is_control() || *c == '\n' || *c == '\t')
         .collect()
 }
+#[must_use]
 pub fn shell_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
+/// Render the report as text or JSON. A report that cannot be encoded as JSON
+/// renders as an error report; a caller that exits with the report's status
+/// uses [`render_with_exit`], which also gives the status that error needs.
+#[must_use]
 pub fn render(report: &Report, json: bool) -> String {
+    render_with_exit(report, json, 0).0
+}
+
+/// Render the report and preserve the command's exit status unless JSON encoding fails.
+#[must_use]
+pub fn render_with_exit(report: &Report, json: bool, exit: i32) -> (String, i32) {
     if json {
-        return serde_json::to_string(report).expect("result contains only JSON-safe values");
+        return if let Ok(text) = serde_json::to_string(report) {
+            (text, exit)
+        } else {
+            let mut error = Error::new(
+                ErrorCode::StateConflict,
+                "The result could not be encoded as JSON, for example because a path is not valid UTF-8.",
+            );
+            error.recovery =
+                "The command may have completed; inspect its target before running it again."
+                    .into();
+            (unencodable(&error), error.exit_code())
+        };
     }
     let mut out = format!("Status: {}\n", report.status);
+    // Writing to a String cannot fail.
     if let Some(p) = &report.path {
-        out.push_str(&format!("Path: {}\n", sanitize(&p.display().to_string())));
+        let _ = writeln!(out, "Path: {}", sanitize(&p.display().to_string()));
     }
     if let Some(v) = &report.visibility {
-        out.push_str(&format!(
-            "Visibility: {}\n",
+        let _ = writeln!(
+            out,
+            "Visibility: {}",
             if v == "private" { "Private" } else { "Public" }
-        ));
+        );
     }
     if let Some(rid) = &report.rid {
-        out.push_str(&format!("RID: {}\n", sanitize(rid)));
+        let _ = writeln!(out, "RID: {}", sanitize(rid));
     }
     if let Some(downloads) = report.artifact_downloads {
         out.push_str(match downloads {
@@ -275,40 +310,98 @@ pub fn render(report: &Report, json: bool) -> String {
             crate::toolchain::ToolOutcome::Blocked => "blocked",
         };
         match &tool.path {
-            Some(path) => out.push_str(&format!(
-                "Tool: {} {outcome} {}\n",
-                tool.name,
-                sanitize(&path.display().to_string())
-            )),
-            None => out.push_str(&format!("Tool: {} {outcome}\n", tool.name)),
+            Some(path) => {
+                let _ = writeln!(
+                    out,
+                    "Tool: {} {outcome} {}",
+                    tool.name,
+                    sanitize(&path.display().to_string())
+                );
+            }
+            None => {
+                let _ = writeln!(out, "Tool: {} {outcome}", tool.name);
+            }
         }
     }
     for step in &report.next_steps {
-        out.push_str(&format!("Next: {}\n", sanitize(step)));
+        let _ = writeln!(out, "Next: {}", sanitize(step));
     }
     for warning in &report.warnings {
-        out.push_str(&format!("Warning: {}\n", sanitize(warning)));
+        let _ = writeln!(out, "Warning: {}", sanitize(warning));
     }
     if let Some(e) = &report.error {
-        out.push_str(&format!("{}: {}\n", e.code, e.message));
+        let _ = writeln!(out, "{}: {}", e.code, e.message);
     }
     if let Some(r) = &report.resume {
-        out.push_str(&format!(
-            "Resume: cd {} && {}\n",
+        let _ = writeln!(
+            out,
+            "Resume: cd {} && {}",
             shell_quote(&r.cwd.to_string_lossy()),
             r.argv
                 .iter()
                 .map(|s| shell_quote(s))
                 .collect::<Vec<_>>()
                 .join(" ")
-        ));
+        );
     }
-    out
+    (out, exit)
+}
+
+/// The JSON report of `error`, built only from strings so that it always encodes.
+fn unencodable(error: &Error) -> String {
+    serde_json::json!({
+        "schema_version": 1,
+        "status": "error",
+        "path": null,
+        "rid": null,
+        "visibility": null,
+        "initial_commit": null,
+        "warnings": [],
+        "error": {
+            "code": error.code.as_str(),
+            "message": sanitize(&format!("{} {}", error.message, error.recovery))
+        },
+        "resume": null,
+        "next_steps": []
+    })
+    .to_string()
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod contract_tests {
     use super::*;
+
+    #[test]
+    fn unencodable_report_prints_state_conflict_and_exits_with_its_failure() {
+        use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+
+        let mut report = Error::new(ErrorCode::StateConflict, "test").report();
+        report.status = "ready".into();
+        report.error = None;
+        report.path = Some(PathBuf::from(OsStr::from_bytes(b"/tmp/\xff")));
+
+        let mut expected = Error::new(ErrorCode::StateConflict, "test").report();
+        expected.status = "error".into();
+        expected.error = Some(ErrorDetail {
+            code: ErrorCode::StateConflict,
+            message: "The result could not be encoded as JSON, for example because a path \
+                      is not valid UTF-8. The command may have completed; inspect its target \
+                      before running it again."
+                .into(),
+        });
+        let expected = serde_json::to_value(expected).unwrap();
+
+        for original_exit in [0, 2] {
+            let (text, exit) = render_with_exit(&report, true, original_exit);
+            let output: serde_json::Value = serde_json::from_str(&text).unwrap();
+            assert_eq!(output["status"], "error");
+            assert_eq!(output["error"]["code"], "state_conflict");
+            assert_eq!(output, expected);
+            assert_eq!(exit, 1);
+        }
+    }
+
     #[test]
     fn codes_round_trip_and_unknown_codes_are_rejected() {
         for code in ErrorCode::ALL {

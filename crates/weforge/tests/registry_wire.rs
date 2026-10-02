@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used)]
+
 use std::{
     collections::BTreeMap,
     fs,
@@ -19,8 +21,8 @@ const URL: &str = "https://h/nodes/h/rad:z6k5SHCkrAeE5ZMJiURaLvBkEN3c";
 fn challenge() -> Challenge {
     HEX.parse().unwrap()
 }
-fn json(value: serde_json::Value) -> Vec<u8> {
-    serde_json::to_vec(&value).unwrap()
+fn json(value: &serde_json::Value) -> Vec<u8> {
+    serde_json::to_vec(value).unwrap()
 }
 fn unlisted() -> serde_json::Value {
     serde_json::json!({"listed":false,"added_at":null,"pending":null,"seeding":null,"delegates":[],"target":null,"url":URL})
@@ -28,7 +30,7 @@ fn unlisted() -> serde_json::Value {
 fn listed() -> serde_json::Value {
     serde_json::json!({"listed":true,"added_at":"2026-09-26T00:00:00Z","pending":{"requested_at":"2026-09-26T00:00:00Z","unverified":true},"seeding":{"policy":"allow","scope":"all"},"delegates":[{"nid":NID,"branches":{"refs/heads/main":OID}}],"target":{"verification":"verified","error_code":null},"url":URL})
 }
-fn broken<T: std::fmt::Debug>(reply: Reply<T>) {
+fn broken<T: std::fmt::Debug>(reply: &Reply<T>) {
     assert!(matches!(reply, Reply::Broken { .. }), "{reply:?}");
 }
 
@@ -108,18 +110,19 @@ fn the_status_query_is_form_encoded_in_contract_order() {
 }
 
 #[test]
+#[expect(clippy::too_many_lines, reason = "one scenario, read top to bottom")]
 fn every_success_shape_is_accepted() {
     assert_eq!(
         wire::classify_challenge(
             201,
-            &json(serde_json::json!({"challenge":HEX,"expires_in":60}))
+            &json(&serde_json::json!({"challenge":HEX,"expires_in":60}))
         ),
         Reply::Ok(challenge())
     );
     assert_eq!(
         wire::classify_add(
             200,
-            &json(serde_json::json!({"rid":RID,"signer":NID,"listed":true,"added":true})),
+            &json(&serde_json::json!({"rid":RID,"signer":NID,"listed":true,"added":true})),
             RID,
             NID
         ),
@@ -128,14 +131,14 @@ fn every_success_shape_is_accepted() {
     assert_eq!(
         wire::classify_remove(
             200,
-            &json(serde_json::json!({"rid":RID,"signer":NID,"listed":false,"removed":false})),
+            &json(&serde_json::json!({"rid":RID,"signer":NID,"listed":false,"removed":false})),
             RID,
             NID
         ),
         Reply::Ok(wire::Removed { removed: false })
     );
     assert_eq!(
-        wire::classify_status(200, &json(unlisted()), false),
+        wire::classify_status(200, &json(&unlisted()), false),
         Reply::Ok(wire::Status {
             listed: false,
             added_at: None,
@@ -146,7 +149,7 @@ fn every_success_shape_is_accepted() {
             url: URL.into()
         })
     );
-    let Reply::Ok(status) = wire::classify_status(200, &json(listed()), true) else {
+    let Reply::Ok(status) = wire::classify_status(200, &json(&listed()), true) else {
         panic!("listed status refused")
     };
     assert!(status.listed);
@@ -201,7 +204,7 @@ fn every_success_shape_is_accepted() {
     ] {
         let mut body = listed();
         body["target"] = serde_json::json!({"verification":"failed","error_code":code});
-        let Reply::Ok(status) = wire::classify_status(200, &json(body), true) else {
+        let Reply::Ok(status) = wire::classify_status(200, &json(&body), true) else {
             panic!("failed target {code} refused")
         };
         assert_eq!(
@@ -216,6 +219,7 @@ fn every_success_shape_is_accepted() {
 }
 
 #[test]
+#[expect(clippy::too_many_lines, reason = "one scenario, read top to bottom")]
 fn each_success_shape_rejects_extra_missing_duplicated_and_mistyped_members() {
     let shapes = [
         (201, serde_json::json!({"challenge":HEX,"expires_in":60})),
@@ -230,31 +234,30 @@ fn each_success_shape_rejects_extra_missing_duplicated_and_mistyped_members() {
         (200, unlisted()),
     ];
     let check = |index: usize, status: u16, bytes: &[u8]| match index {
-        0 => broken(wire::classify_challenge(status, bytes)),
-        1 => broken(wire::classify_add(status, bytes, RID, NID)),
-        2 => broken(wire::classify_remove(status, bytes, RID, NID)),
-        _ => broken(wire::classify_status(status, bytes, false)),
+        0 => broken(&wire::classify_challenge(status, bytes)),
+        1 => broken(&wire::classify_add(status, bytes, RID, NID)),
+        2 => broken(&wire::classify_remove(status, bytes, RID, NID)),
+        _ => broken(&wire::classify_status(status, bytes, false)),
     };
     for (index, (status, body)) in shapes.iter().enumerate() {
         let object = body.as_object().unwrap();
         let mut extra = body.clone();
         extra["x"] = 1.into();
-        check(index, *status, &json(extra));
+        check(index, *status, &json(&extra));
         for key in object.keys() {
             let mut missing = body.clone();
             missing.as_object_mut().unwrap().remove(key);
-            check(index, *status, &json(missing));
+            check(index, *status, &json(&missing));
             let mut mistyped = body.clone();
             mistyped[key] = match &body[key] {
                 serde_json::Value::Bool(_) => serde_json::json!("wrong"),
                 serde_json::Value::String(_) => serde_json::json!(false),
                 serde_json::Value::Number(_) => serde_json::json!({}),
-                serde_json::Value::Array(_) => serde_json::json!(1),
                 _ => serde_json::json!(1),
             };
-            check(index, *status, &json(mistyped));
+            check(index, *status, &json(&mistyped));
         }
-        let text = String::from_utf8(json(body.clone())).unwrap();
+        let text = String::from_utf8(json(body)).unwrap();
         let first = object.keys().next().unwrap();
         let duplicate = format!(
             "{{{}:{},{}",
@@ -263,12 +266,8 @@ fn each_success_shape_rejects_extra_missing_duplicated_and_mistyped_members() {
             &text[1..]
         );
         check(index, *status, duplicate.as_bytes());
-        check(
-            index,
-            *status,
-            &[json(body.clone()), b"x".to_vec()].concat(),
-        );
-        let mut invalid_utf8 = json(body.clone());
+        check(index, *status, &[json(body), b"x".to_vec()].concat());
+        let mut invalid_utf8 = json(body);
         let string_value = match index {
             0 => HEX,
             1 | 2 => RID,
@@ -298,7 +297,7 @@ fn each_success_shape_rejects_extra_missing_duplicated_and_mistyped_members() {
         serde_json::json!({"challenge":HEX,"expires_in":60.5}),
         serde_json::json!({"challenge":HEX.to_uppercase(),"expires_in":60}),
     ] {
-        broken(wire::classify_challenge(201, &json(body)));
+        broken(&wire::classify_challenge(201, &json(&body)));
     }
     for (key, other) in [("rid", "other"), ("signer", "other"), ("listed", "false")] {
         let mut add = shapes[1].1.clone();
@@ -307,20 +306,20 @@ fn each_success_shape_rejects_extra_missing_duplicated_and_mistyped_members() {
         } else {
             serde_json::json!(other)
         };
-        broken(wire::classify_add(200, &json(add), RID, NID));
+        broken(&wire::classify_add(200, &json(&add), RID, NID));
         let mut remove = shapes[2].1.clone();
         remove[key] = if key == "listed" {
             serde_json::json!(true)
         } else {
             serde_json::json!(other)
         };
-        broken(wire::classify_remove(200, &json(remove), RID, NID));
+        broken(&wire::classify_remove(200, &json(&remove), RID, NID));
     }
     let mut body = unlisted();
     body["listed"] = true.into();
-    broken(wire::classify_status(200, &json(body), false));
-    broken(wire::classify_status(200, &json(unlisted()), true));
-    broken(wire::classify_status(200, &json(listed()), false));
+    broken(&wire::classify_status(200, &json(&body), false));
+    broken(&wire::classify_status(200, &json(&unlisted()), true));
+    broken(&wire::classify_status(200, &json(&listed()), false));
     for target in [
         serde_json::json!({"verification":"verified","error_code":"timeout"}),
         serde_json::json!({"verification":"failed","error_code":null}),
@@ -328,7 +327,7 @@ fn each_success_shape_rejects_extra_missing_duplicated_and_mistyped_members() {
     ] {
         let mut body = listed();
         body["target"] = target;
-        broken(wire::classify_status(200, &json(body), true));
+        broken(&wire::classify_status(200, &json(&body), true));
     }
     for path in ["pending", "seeding", "delegates", "target"] {
         let mut body = listed();
@@ -337,14 +336,14 @@ fn each_success_shape_rejects_extra_missing_duplicated_and_mistyped_members() {
         } else {
             body[path]["x"] = 1.into();
         }
-        broken(wire::classify_status(200, &json(body), true));
+        broken(&wire::classify_status(200, &json(&body), true));
     }
-    broken(wire::classify_challenge(200, &json(shapes[0].1.clone())));
-    broken(wire::classify_status(204, &json(unlisted()), false));
+    broken(&wire::classify_challenge(200, &json(&shapes[0].1)));
+    broken(&wire::classify_status(204, &json(&unlisted()), false));
 }
 
 fn error(code: &str, retryable: bool) -> Vec<u8> {
-    json(serde_json::json!({"error":{"code":code,"message":"m\u{1b}[31m","retryable":retryable}}))
+    json(&serde_json::json!({"error":{"code":code,"message":"m\u{1b}[31m","retryable":retryable}}))
 }
 
 #[test]
@@ -390,7 +389,6 @@ fn every_error_table_row_maps_to_its_reply() {
         let body = error(code, retryable);
         let reply = wire::classify_add(status, &body, RID, NID);
         match (kind, reply) {
-            ("rechallenge", Reply::Rechallenge) => {}
             ("wait", Reply::Wait { code: actual }) if actual == code => {}
             (
                 "refused",
@@ -399,7 +397,7 @@ fn every_error_table_row_maps_to_its_reply() {
                     message,
                 },
             ) if actual == code && message == "m[31m" => {}
-            ("broken", Reply::Broken { .. }) => {}
+            ("rechallenge", Reply::Rechallenge) | ("broken", Reply::Broken { .. }) => {}
             (kind, other) => panic!("{status} {code} expected {kind}: {other:?}"),
         }
         if code == "busy" || code == "not-delegate" || code == "invalid-challenge" {
@@ -427,7 +425,7 @@ fn mismatched_status_code_and_retryable_combinations_are_violations() {
         (409, "unverified-add", false),
         (503, "teapot", true),
     ] {
-        broken(wire::classify_add(
+        broken(&wire::classify_add(
             status,
             &error(code, retryable),
             RID,
@@ -446,13 +444,13 @@ fn mismatched_status_code_and_retryable_combinations_are_violations() {
         b"{\"error\":{\"code\":\"not-delegate\",\"message\":\"m\",\"retryable\":false,\"x\":1}}".to_vec(),
         b"{\"error\":{\"code\":\"not-delegate\",\"code\":\"not-delegate\",\"message\":\"m\",\"retryable\":false}}".to_vec(),
     ] {
-        broken(wire::classify_add(403, &body, RID, NID));
+        broken(&wire::classify_add(403, &body, RID, NID));
     }
 }
 
 #[test]
 fn status_never_asks_for_a_new_challenge() {
-    broken(wire::classify_status(
+    broken(&wire::classify_status(
         401,
         &error("invalid-challenge", true),
         false,
@@ -473,14 +471,14 @@ fn proxy_errors_without_a_contract_body_are_transport() {
         }
     }
     for status in [500, 404] {
-        broken(wire::classify_add(
+        broken(&wire::classify_add(
             status,
             b"<html>bad gateway</html>",
             RID,
             NID,
         ));
     }
-    broken(wire::classify_add(302, b"", RID, NID));
+    broken(&wire::classify_add(302, b"", RID, NID));
 }
 
 #[test]

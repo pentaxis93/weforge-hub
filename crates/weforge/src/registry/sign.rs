@@ -9,6 +9,13 @@ use crate::{
 
 pub trait RequestSigner {
     fn public_key_bytes(&self) -> [u8; 32];
+    /// Sign the request preimage before its absolute deadline.
+    ///
+    /// # Errors
+    ///
+    /// Errors depend on the signer. The native signer returns `credential_required`
+    /// when signing fails or the deadline expires, and passes through cancellation
+    /// (`interrupted`).
     fn sign_before(&self, message: &[u8], deadline: Instant) -> Result<[u8; 64], Error>;
 }
 
@@ -26,14 +33,14 @@ pub fn signer_nid<S: RequestSigner + ?Sized>(signer: &S) -> String {
     ::radicle::crypto::PublicKey::from_bytes(signer.public_key_bytes()).to_human()
 }
 
-pub fn signature_base64<S: RequestSigner + ?Sized>(
+pub(crate) fn signature_base64<S: RequestSigner + ?Sized>(
     signer: &S,
     message: &[u8],
     deadline: Instant,
 ) -> Result<String, Error> {
-    let signed = ssh_key::SshSig::signed_data(NAMESPACE, ssh_key::HashAlg::Sha512, message)
+    let preimage = ssh_key::SshSig::signed_data(NAMESPACE, ssh_key::HashAlg::Sha512, message)
         .map_err(|_| invalid_envelope())?;
-    let bytes = signer.sign_before(&signed, deadline)?;
+    let bytes = signer.sign_before(&preimage, deadline)?;
     let public = ssh_key::public::KeyData::Ed25519(ssh_key::public::Ed25519PublicKey(
         signer.public_key_bytes(),
     ));
@@ -52,6 +59,13 @@ pub fn signature_base64<S: RequestSigner + ?Sized>(
     Ok(body)
 }
 
+/// Encode a signed registry authorization header.
+///
+/// # Errors
+///
+/// Returns `tool_verification_failed` when the authorization header exceeds its size
+/// limit. Passes through envelope encoding errors (`tool_verification_failed`) and
+/// errors from `RequestSigner::sign_before`.
 pub fn authorization<S: RequestSigner + ?Sized>(
     signer: &S,
     host: &str,

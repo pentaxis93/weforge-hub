@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used)]
+
 mod support;
 
 use std::sync::{
@@ -58,6 +60,7 @@ fn add_steps_cover_every_row() {
 
 #[test]
 fn target_steps_cover_every_predicate_code() {
+    use PredicateCode::*;
     assert_eq!(
         flow::target_step(&TargetResult {
             verification: Verification::Verified,
@@ -65,7 +68,6 @@ fn target_steps_cover_every_predicate_code() {
         }),
         TargetStep::Complete
     );
-    use PredicateCode::*;
     for (code, want) in [
         (ContentUnavailable, TargetStep::Retry),
         (Timeout, TargetStep::Retry),

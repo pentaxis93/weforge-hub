@@ -1,5 +1,6 @@
 use crate::{platform::Platform, process::Processes, radicle::SignerState, report::Error, state};
 use sha2::{Digest, Sha256};
+use std::fmt::Write as _;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
@@ -14,7 +15,7 @@ use std::{
 /// Constructing this touches the profile, policy/configuration and typed native
 /// identifiers before the deadline; `connect_seed` performs only socket I/O
 /// and bounded command exchange.
-pub struct PreparedSeedConnection {
+pub(crate) struct PreparedSeedConnection {
     socket: PathBuf,
     rid: ::radicle::identity::RepoId,
     creator: ::radicle::node::NodeId,
@@ -26,7 +27,11 @@ pub struct PreparedSeedConnection {
 /// deadline begins.  This deliberately performs no socket operation: policy
 /// store contention and a safe configuration write are local preparation, not
 /// service confirmation work.
-pub fn prepare_seed(
+#[expect(
+    clippy::too_many_lines,
+    reason = "one recovery-sensitive flow, kept in one piece rather than split to meet a line count"
+)]
+pub(crate) fn prepare_seed(
     profile: &Path,
     rid: &str,
     creator_nid: &str,
@@ -84,7 +89,7 @@ pub fn prepare_seed(
     // Config::load validates pinned native semantics. Mutate the raw value so
     // unknown/native future fields and their ordering are retained verbatim.
     let config_path = home.config();
-    let before = fs::read(&config_path).map_err(state::io_error)?;
+    let before = fs::read(&config_path).map_err(|e| state::io_error(&e))?;
     let parsed = Config::load(&config_path).map_err(|_| {
         state::conflict(
             "Native node configuration is invalid; preserve it and repair it before resuming.",
@@ -98,7 +103,7 @@ pub fn prepare_seed(
             ));
         }
     } else {
-        let metadata = fs::metadata(&config_path).map_err(state::io_error)?;
+        let metadata = fs::metadata(&config_path).map_err(|e| state::io_error(&e))?;
         let mut raw: serde_json::Value = serde_json::from_slice(&before).map_err(|_| {
             state::conflict(
                 "Native node configuration is invalid; preserve it and repair it before resuming.",
@@ -121,7 +126,8 @@ pub fn prepare_seed(
         processes.check_cancelled()?;
         ensure_config_snapshot(&config_path, &before)?;
         state::atomic_write(&config_path, &bytes)?;
-        fs::set_permissions(&config_path, metadata.permissions()).map_err(state::io_error)?;
+        fs::set_permissions(&config_path, metadata.permissions())
+            .map_err(|e| state::io_error(&e))?;
         let readback = Config::load(&config_path).map_err(|_| {
             state::conflict(
                 "Native node configuration did not validate after adding the selected seed.",
@@ -145,7 +151,7 @@ pub fn prepare_seed(
 }
 
 fn ensure_config_snapshot(path: &Path, before: &[u8]) -> Result<(), Error> {
-    if fs::read(path).map_err(state::io_error)? != before {
+    if fs::read(path).map_err(|e| state::io_error(&e))? != before {
         return Err(state::conflict(
             "Native node configuration changed while preparing the selected seed; preserve the newer configuration and resume.",
         ));
@@ -154,6 +160,7 @@ fn ensure_config_snapshot(path: &Path, before: &[u8]) -> Result<(), Error> {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use super::{ensure_config_snapshot, start_artifact_daemon};
     use crate::process::Processes;
@@ -224,10 +231,9 @@ mod tests {
             .trim()
             .parse()
             .unwrap();
-        assert_eq!(unsafe { libc::kill(pid, 0) }, -1);
         assert_eq!(
-            std::io::Error::last_os_error().raw_os_error(),
-            Some(libc::ESRCH)
+            rustix::process::test_kill_process(rustix::process::Pid::from_raw(pid).unwrap()),
+            Err(rustix::io::Errno::SRCH)
         );
     }
 }
@@ -235,7 +241,11 @@ mod tests {
 /// Establish a live authenticated session and announce the already-prepared
 /// selected repository and the creator's refs. This is deadline-bound service work; persistent policy
 /// and configuration preparation must have completed through `prepare_seed`.
-pub fn connect_seed(
+#[expect(
+    clippy::too_many_lines,
+    reason = "one recovery-sensitive flow, kept in one piece rather than split to meet a line count"
+)]
+pub(crate) fn connect_seed(
     prepared: &PreparedSeedConnection,
     processes: &Processes,
     deadline: std::time::Instant,
@@ -246,16 +256,9 @@ pub fn connect_seed(
     };
     use std::{
         io::{Read, Write},
-        os::{
-            fd::{AsRawFd, FromRawFd},
-            unix::{ffi::OsStrExt, net::UnixStream},
-        },
+        os::unix::{ffi::OsStrExt, net::UnixStream},
     };
 
-    processes.check_cancelled()?;
-    if std::time::Instant::now() >= deadline {
-        return Err(node_deadline());
-    }
     fn exchange(
         socket: &Path,
         command: &::radicle::node::Command,
@@ -263,49 +266,43 @@ pub fn connect_seed(
         deadline: std::time::Instant,
     ) -> Result<Vec<u8>, Error> {
         let path = socket.as_os_str().as_bytes();
-        let mut address: libc::sockaddr_un = unsafe { std::mem::zeroed() };
-        if path.is_empty() || path.len() >= address.sun_path.len() || path.contains(&0) {
-            return Err(node_unavailable());
-        }
-        address.sun_family = libc::AF_UNIX as _;
-        for (slot, byte) in address.sun_path.iter_mut().zip(path) {
-            *slot = *byte as _;
-        }
+        let address = crate::platform::unix_socket_address(path).ok_or_else(node_unavailable)?;
+        #[cfg(not(target_os = "macos"))]
+        let fd = rustix::net::socket_with(
+            rustix::net::AddressFamily::UNIX,
+            rustix::net::SocketType::STREAM,
+            rustix::net::SocketFlags::CLOEXEC,
+            None,
+        );
+        // Apple has no SOCK_CLOEXEC; mark the descriptor before anything can exec.
         #[cfg(target_os = "macos")]
-        {
-            address.sun_len = std::mem::size_of_val(&address) as _;
-        }
-        let fd = unsafe { libc::socket(libc::AF_UNIX, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0) };
-        if fd < 0 {
-            return Err(node_unavailable());
-        }
-        let stream = unsafe { UnixStream::from_raw_fd(fd) };
+        let fd = rustix::net::socket(
+            rustix::net::AddressFamily::UNIX,
+            rustix::net::SocketType::STREAM,
+            None,
+        )
+        .and_then(|fd| rustix::io::fcntl_setfd(&fd, rustix::io::FdFlags::CLOEXEC).map(|()| fd));
+        let stream = UnixStream::from(fd.map_err(|_| node_unavailable())?);
         stream
             .set_nonblocking(true)
             .map_err(|_| node_unavailable())?;
-        let result = unsafe {
-            libc::connect(
-                fd,
-                (&address as *const libc::sockaddr_un).cast(),
-                std::mem::size_of_val(&address) as _,
-            )
-        };
-        if result < 0 {
-            let error = std::io::Error::last_os_error();
-            if !matches!(
-                error.raw_os_error(),
-                Some(libc::EINPROGRESS | libc::EWOULDBLOCK | libc::EALREADY)
-            ) {
-                return Err(node_unavailable());
+        match rustix::net::connect(&stream, &address) {
+            Ok(()) => {}
+            Err(
+                rustix::io::Errno::INPROGRESS
+                | rustix::io::Errno::WOULDBLOCK
+                | rustix::io::Errno::ALREADY,
+            ) => {
+                poll_fd(&stream, rustix::event::PollFlags::OUT, processes, deadline)?;
+                if stream
+                    .take_error()
+                    .map_err(|_| node_unavailable())?
+                    .is_some()
+                {
+                    return Err(node_unavailable());
+                }
             }
-            poll_fd(stream.as_raw_fd(), libc::POLLOUT, processes, deadline)?;
-            if stream
-                .take_error()
-                .map_err(|_| node_unavailable())?
-                .is_some()
-            {
-                return Err(node_unavailable());
-            }
+            Err(_) => return Err(node_unavailable()),
         }
         let mut wire = Vec::new();
         command
@@ -321,7 +318,7 @@ pub fn connect_seed(
                 Ok(0) => return Err(node_unavailable()),
                 Ok(n) => pending = &pending[n..],
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                    poll_fd(stream.as_raw_fd(), libc::POLLOUT, processes, deadline)?
+                    poll_fd(&stream, rustix::event::PollFlags::OUT, processes, deadline)?;
                 }
                 Err(_) => return Err(node_unavailable()),
             }
@@ -339,7 +336,7 @@ pub fn connect_seed(
                 Ok(_) if response.len() >= 64 * 1024 => return Err(node_unavailable()),
                 Ok(_) => response.push(byte[0]),
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                    poll_fd(stream.as_raw_fd(), libc::POLLIN, processes, deadline)?
+                    poll_fd(&stream, rustix::event::PollFlags::IN, processes, deadline)?;
                 }
                 Err(_) => return Err(node_unavailable()),
             }
@@ -361,6 +358,11 @@ pub fn connect_seed(
             CommandResult::Error { .. } => Err(node_unavailable()),
         }
     }
+    processes.check_cancelled()?;
+    if std::time::Instant::now() >= deadline {
+        return Err(node_deadline());
+    }
+
     let socket = &prepared.socket;
     let connected = call::<Option<::radicle::node::Session>>(
         socket,
@@ -446,15 +448,15 @@ impl crate::registry::flow::Announce for PreparedSeedConnection {
 /// A failed native control exchange is retryable while the confirmation
 /// deadline remains live. Deadline and cancellation errors must escape so the
 /// caller does not turn them into another attempt.
-pub fn retryable_seed_connection(error: &Error) -> bool {
+pub(crate) fn retryable_seed_connection(error: &Error) -> bool {
     error.code == crate::report::ErrorCode::NodeUnavailable
         && error.message
             == "The selected native seed connection is unavailable; local work remains usable, then resume."
 }
 
 fn poll_fd(
-    fd: std::os::fd::RawFd,
-    events: i16,
+    stream: &impl std::os::fd::AsFd,
+    events: rustix::event::PollFlags,
     processes: &Processes,
     deadline: std::time::Instant,
 ) -> Result<(), Error> {
@@ -463,18 +465,15 @@ fn poll_fd(
     if remaining.is_zero() {
         return Err(node_deadline());
     }
-    let mut descriptor = libc::pollfd {
-        fd,
-        events,
-        revents: 0,
-    };
-    let timeout = remaining.min(Duration::from_millis(50)).as_millis() as i32;
-    if unsafe { libc::poll(&mut descriptor, 1, timeout) } < 0
-        && std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted
-    {
-        return Err(node_unavailable());
+    let timeout = rustix::event::Timespec::try_from(remaining.min(Duration::from_millis(50)))
+        .map_err(|_| node_unavailable())?;
+    match rustix::event::poll(
+        &mut [rustix::event::PollFd::new(stream, events)],
+        Some(&timeout),
+    ) {
+        Ok(_) | Err(rustix::io::Errno::INTR) => Ok(()),
+        Err(_) => Err(node_unavailable()),
     }
-    Ok(())
 }
 
 fn node_deadline() -> Error {
@@ -496,11 +495,16 @@ pub struct StartupService {
     pub name: String,
     pub path: PathBuf,
     pub bytes: Vec<u8>,
-    pub profile: PathBuf,
-    pub executable: PathBuf,
+    pub(crate) profile: PathBuf,
+    pub(crate) executable: PathBuf,
 }
 
 impl StartupService {
+    /// Build a systemd registration for the profile.
+    ///
+    /// # Errors
+    ///
+    /// Returns `state_conflict` when the executable or profile path is not absolute.
     pub fn systemd(home: &Path, exe: &Path, profile: &Path) -> Result<Self, Error> {
         if !exe.is_absolute() || !profile.is_absolute() {
             return Err(Error::new(
@@ -529,6 +533,11 @@ impl StartupService {
         })
     }
 
+    /// Build a launchd registration for the profile.
+    ///
+    /// # Errors
+    ///
+    /// Returns `state_conflict` when the executable or profile path is not absolute.
     pub fn launchd(home: &Path, exe: &Path, profile: &Path) -> Result<Self, Error> {
         if !exe.is_absolute() || !profile.is_absolute() {
             return Err(Error::new(
@@ -572,18 +581,40 @@ fn escape_systemd(path: &Path) -> String {
     for byte in path.as_os_str().as_encoded_bytes() {
         match *byte {
             b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'/' | b'_' | b'-' | b'.' => {
-                escaped.push(*byte as char)
+                escaped.push(*byte as char);
             }
             b'%' => escaped.push_str("%%"),
-            other => escaped.push_str(&format!("\\x{other:02x}")),
+            other => {
+                // Writing to a String cannot fail.
+                let _ = write!(escaped, "\\x{other:02x}");
+            }
         }
     }
     escaped
 }
 
 pub trait ServiceAdapter {
+    /// Check whether the user service manager is available.
+    ///
+    /// # Errors
+    ///
+    /// Errors depend on the adapter. The native adapter reports unavailable managers
+    /// as `Ok(false)` and does not return errors.
     fn available(&mut self, platform: Platform) -> Result<bool, Error>;
+    /// Read an existing service registration.
+    ///
+    /// # Errors
+    ///
+    /// Errors depend on the adapter. The native adapter returns `state_conflict` for
+    /// a foreign registration, a non-file path or a filesystem failure.
     fn read(&mut self, path: &Path) -> Result<Option<Vec<u8>>, Error>;
+    /// Find an existing registration compatible with this profile.
+    ///
+    /// # Errors
+    ///
+    /// The default implementation does not return errors. Overrides may return
+    /// adapter errors; the native adapter returns `state_conflict` for conflicting
+    /// registrations or filesystem failures.
     fn find_compatible(
         &mut self,
         _platform: Platform,
@@ -591,11 +622,37 @@ pub trait ServiceAdapter {
     ) -> Result<Option<StartupService>, Error> {
         Ok(None)
     }
+    /// Install a service registration without replacing an existing file.
+    ///
+    /// # Errors
+    ///
+    /// Errors depend on the adapter. The native adapter returns `state_conflict` for
+    /// invalid paths or filesystem failures, including an existing registration.
     fn install(&mut self, path: &Path, bytes: &[u8]) -> Result<(), Error>;
+    /// Activate the profile service through its user service manager.
+    ///
+    /// # Errors
+    ///
+    /// Errors depend on the adapter. The native adapter returns
+    /// `startup_unavailable` when activation is rejected and `state_conflict` for a
+    /// non-UTF-8 `LaunchAgent` path, and passes through process execution errors.
     fn activate(&mut self, platform: Platform, name: &str, path: &Path) -> Result<(), Error>;
+    /// Check whether the service is registered.
+    ///
+    /// # Errors
+    ///
+    /// Passes through errors from `Self::active` by default. The native adapter also
+    /// passes through process execution errors when checking systemd registration.
     fn registered(&mut self, platform: Platform, name: &str) -> Result<bool, Error> {
         self.active(platform, name)
     }
+    /// Check whether the service is active.
+    ///
+    /// # Errors
+    ///
+    /// The default implementation does not return errors. Overrides may return
+    /// adapter errors; the native adapter passes through process execution errors
+    /// for systemd and reports launchd failures as `Ok(false)`.
     fn active(&mut self, _platform: Platform, _name: &str) -> Result<bool, Error> {
         Ok(false)
     }
@@ -621,6 +678,12 @@ pub enum NodeAction {
     WaitForUnlock,
 }
 
+/// Choose the next action from node health and signer availability.
+///
+/// # Errors
+///
+/// Returns `state_conflict` when another identity owns the socket, or
+/// `missing_prerequisite` when an externally managed node is stopped.
 pub fn decide_node(
     state: NodeState,
     signer: SignerState,
@@ -641,6 +704,13 @@ pub fn decide_node(
     }
 }
 
+/// Ensure the profile service is installed and running.
+///
+/// # Errors
+///
+/// Passes through `ensure_startup_with` errors: `startup_unavailable` when the
+/// manager is unavailable or activation does not report a running service,
+/// `state_conflict` for a foreign registration, and errors from the service adapter.
 pub fn ensure_startup(
     adapter: &mut dyn ServiceAdapter,
     platform: Platform,
@@ -649,7 +719,7 @@ pub fn ensure_startup(
     ensure_startup_with(adapter, platform, registration, true)
 }
 
-pub fn ensure_startup_with(
+pub(crate) fn ensure_startup_with(
     adapter: &mut dyn ServiceAdapter,
     platform: Platform,
     registration: &StartupService,
@@ -692,15 +762,7 @@ pub fn ensure_startup_with(
     Ok(state)
 }
 
-pub fn startup_ready(
-    adapter: &mut dyn ServiceAdapter,
-    platform: Platform,
-    registration: &StartupService,
-) -> Result<bool, Error> {
-    startup_ready_with(adapter, platform, registration, true)
-}
-
-pub fn startup_ready_with(
+pub(crate) fn startup_ready_with(
     adapter: &mut dyn ServiceAdapter,
     platform: Platform,
     registration: &StartupService,
@@ -733,7 +795,10 @@ impl ServiceAdapter for NativeServices<'_> {
             Platform::MacOs => self.processes.execute(
                 Path::new("/"),
                 "launchctl",
-                &["print", &format!("gui/{}", unsafe { libc::geteuid() })],
+                &[
+                    "print",
+                    &format!("gui/{}", rustix::process::geteuid().as_raw()),
+                ],
                 Duration::from_secs(10),
             ),
             _ => self.processes.execute(
@@ -752,13 +817,13 @@ impl ServiceAdapter for NativeServices<'_> {
                 if systemd_drop_in_exists(path)? {
                     return Err(foreign_registration());
                 }
-                fs::read(path).map(Some).map_err(state::io_error)
+                fs::read(path).map(Some).map_err(|e| state::io_error(&e))
             }
             Ok(_) => Err(state::conflict(
                 "Startup registration path is not an ordinary file; preserve it and use external management.",
             )),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(error) => Err(state::io_error(error)),
+            Err(error) => Err(state::io_error(&error)),
         }
     }
 
@@ -773,18 +838,18 @@ impl ServiceAdapter for NativeServices<'_> {
         let entries = match fs::read_dir(parent) {
             Ok(entries) => entries,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(state::io_error(error)),
+            Err(error) => return Err(state::io_error(&error)),
         };
         for entry in entries {
-            let path = entry.map_err(state::io_error)?.path();
+            let path = entry.map_err(|e| state::io_error(&e))?.path();
             if path == registration.path {
                 continue;
             }
-            let metadata = fs::symlink_metadata(&path).map_err(state::io_error)?;
+            let metadata = fs::symlink_metadata(&path).map_err(|e| state::io_error(&e))?;
             if !metadata.is_file() {
                 continue;
             }
-            let bytes = fs::read(&path).map_err(state::io_error)?;
+            let bytes = fs::read(&path).map_err(|e| state::io_error(&e))?;
             match compatible_name(
                 platform,
                 &path,
@@ -820,15 +885,15 @@ impl ServiceAdapter for NativeServices<'_> {
             .recursive(true)
             .mode(0o700)
             .create(parent)
-            .map_err(state::io_error)?;
+            .map_err(|e| state::io_error(&e))?;
         let mut file = fs::OpenOptions::new()
             .write(true)
             .create_new(true)
             .mode(0o600)
             .open(path)
-            .map_err(state::io_error)?;
-        file.write_all(bytes).map_err(state::io_error)?;
-        file.sync_all().map_err(state::io_error)?;
+            .map_err(|e| state::io_error(&e))?;
+        file.write_all(bytes).map_err(|e| state::io_error(&e))?;
+        file.sync_all().map_err(|e| state::io_error(&e))?;
         state::sync_dir(parent)
     }
 
@@ -841,41 +906,38 @@ impl ServiceAdapter for NativeServices<'_> {
                 )
             })
         };
-        match platform {
-            Platform::MacOs => {
-                let domain = format!("gui/{}", unsafe { libc::geteuid() });
-                let path = path
-                    .to_str()
-                    .ok_or_else(|| state::conflict("LaunchAgent path is not UTF-8."))?;
-                if !self.active(platform, name)? {
-                    success(self.processes.execute(
-                        Path::new("/"),
-                        "launchctl",
-                        &["bootstrap", &domain, path],
-                        Duration::from_secs(10),
-                    )?)?;
-                }
+        if platform == Platform::MacOs {
+            let domain = format!("gui/{}", rustix::process::geteuid().as_raw());
+            let path = path
+                .to_str()
+                .ok_or_else(|| state::conflict("LaunchAgent path is not UTF-8."))?;
+            if !self.active(platform, name)? {
                 success(self.processes.execute(
                     Path::new("/"),
                     "launchctl",
-                    &["kickstart", &format!("{domain}/{name}")],
-                    Duration::from_secs(10),
-                )?)
-            }
-            _ => {
-                success(self.processes.execute(
-                    Path::new("/"),
-                    "systemctl",
-                    &["--user", "daemon-reload"],
+                    &["bootstrap", &domain, path],
                     Duration::from_secs(10),
                 )?)?;
-                success(self.processes.execute(
-                    Path::new("/"),
-                    "systemctl",
-                    &["--user", "enable", "--now", &format!("{name}.service")],
-                    Duration::from_secs(10),
-                )?)
             }
+            success(self.processes.execute(
+                Path::new("/"),
+                "launchctl",
+                &["kickstart", &format!("{domain}/{name}")],
+                Duration::from_secs(10),
+            )?)
+        } else {
+            success(self.processes.execute(
+                Path::new("/"),
+                "systemctl",
+                &["--user", "daemon-reload"],
+                Duration::from_secs(10),
+            )?)?;
+            success(self.processes.execute(
+                Path::new("/"),
+                "systemctl",
+                &["--user", "enable", "--now", &format!("{name}.service")],
+                Duration::from_secs(10),
+            )?)
         }
     }
 
@@ -901,38 +963,37 @@ impl ServiceAdapter for NativeServices<'_> {
     }
 
     fn active(&mut self, platform: Platform, name: &str) -> Result<bool, Error> {
-        match platform {
-            Platform::MacOs => Ok(self
+        if platform == Platform::MacOs {
+            Ok(self
                 .processes
                 .execute(
                     Path::new("/"),
                     "launchctl",
                     &[
                         "print",
-                        &format!("gui/{}/{}", unsafe { libc::geteuid() }, name),
+                        &format!("gui/{}/{}", rustix::process::geteuid().as_raw(), name),
                     ],
                     Duration::from_secs(10),
                 )
-                .is_ok_and(|output| output.status.success())),
-            _ => {
-                let unit = format!("{name}.service");
-                let enabled = self.processes.execute(
-                    Path::new("/"),
-                    "systemctl",
-                    &["--user", "is-enabled", "--quiet", &unit],
-                    Duration::from_secs(10),
-                )?;
-                if !enabled.status.success() {
-                    return Ok(false);
-                }
-                let active = self.processes.execute(
-                    Path::new("/"),
-                    "systemctl",
-                    &["--user", "is-active", "--quiet", &unit],
-                    Duration::from_secs(10),
-                )?;
-                Ok(active.status.success())
+                .is_ok_and(|output| output.status.success()))
+        } else {
+            let unit = format!("{name}.service");
+            let enabled = self.processes.execute(
+                Path::new("/"),
+                "systemctl",
+                &["--user", "is-enabled", "--quiet", &unit],
+                Duration::from_secs(10),
+            )?;
+            if !enabled.status.success() {
+                return Ok(false);
             }
+            let active = self.processes.execute(
+                Path::new("/"),
+                "systemctl",
+                &["--user", "is-active", "--quiet", &unit],
+                Duration::from_secs(10),
+            )?;
+            Ok(active.status.success())
         }
     }
 }
@@ -968,9 +1029,10 @@ fn systemd_drop_in_exists(path: &Path) -> Result<bool, Error> {
         roots.push(home.join(".local/share/systemd/user"));
     }
     roots.extend([
-        PathBuf::from(format!("/run/user/{}/systemd/user", unsafe {
-            libc::geteuid()
-        })),
+        PathBuf::from(format!(
+            "/run/user/{}/systemd/user",
+            rustix::process::geteuid().as_raw()
+        )),
         PathBuf::from("/etc/systemd/user"),
         PathBuf::from("/run/systemd/user"),
         PathBuf::from("/usr/local/lib/systemd/user"),
@@ -993,7 +1055,7 @@ fn systemd_drop_in_exists(path: &Path) -> Result<bool, Error> {
             match fs::symlink_metadata(root.join(drop_in)) {
                 Ok(_) => return Ok(true),
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(error) => return Err(state::io_error(error)),
+                Err(error) => return Err(state::io_error(&error)),
             }
         }
         if systemd_type_drop_in_changes_execution(&root.join("service.d"))? {
@@ -1007,14 +1069,14 @@ fn systemd_type_drop_in_changes_execution(path: &Path) -> Result<bool, Error> {
     let entries = match fs::read_dir(path) {
         Ok(entries) => entries,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-        Err(error) => return Err(state::io_error(error)),
+        Err(error) => return Err(state::io_error(&error)),
     };
     for entry in entries {
-        let path = entry.map_err(state::io_error)?.path();
+        let path = entry.map_err(|e| state::io_error(&e))?.path();
         if path.extension().and_then(|extension| extension.to_str()) != Some("conf") {
             continue;
         }
-        let bytes = fs::read(path).map_err(state::io_error)?;
+        let bytes = fs::read(path).map_err(|e| state::io_error(&e))?;
         let text = std::str::from_utf8(&bytes).map_err(|_| {
             state::conflict(
                 "A systemd service drop-in is not valid UTF-8; preserve and inspect it.",
@@ -1324,6 +1386,13 @@ fn decode_xml(text: &str) -> Option<String> {
     Some(decoded)
 }
 
+/// Observe whether the native node belongs to the expected identity.
+///
+/// # Errors
+///
+/// Returns `state_conflict` when the Radicle executable path is not UTF-8. Passes
+/// through process execution errors; a non-successful status command reports a
+/// stopped node.
 pub fn probe(
     processes: &Processes,
     rad: &Path,
@@ -1353,7 +1422,7 @@ pub fn probe(
     }
 }
 
-pub fn start(
+pub(crate) fn start(
     processes: &Processes,
     rad: &Path,
     profile: &Path,
@@ -1382,6 +1451,13 @@ pub fn start(
     })
 }
 
+/// Start a protected node and wait for its identity to become healthy.
+///
+/// # Errors
+///
+/// Returns `state_conflict` for filesystem failures or a foreign node socket, and
+/// `node_unavailable` when startup exits or times out without becoming healthy.
+/// Passes through cancellation, node probe and process termination errors.
 pub fn start_protected(
     processes: &Processes,
     node: &Path,
@@ -1401,7 +1477,7 @@ pub fn start_protected(
         .stderr(Stdio::null())
         .process_group(0)
         .spawn()
-        .map_err(state::io_error)?;
+        .map_err(|e| state::io_error(&e))?;
     let deadline = std::time::Instant::now() + Duration::from_secs(30);
     let result = (|| loop {
         if let Err(error) = processes.check_cancelled() {
@@ -1415,7 +1491,7 @@ pub fn start_protected(
             Err(error) => break Err(error),
             _ => {}
         }
-        if child.try_wait().map_err(state::io_error)?.is_some()
+        if child.try_wait().map_err(|e| state::io_error(&e))?.is_some()
             || std::time::Instant::now() >= deadline
         {
             if probe(processes, rad, profile, did)? == NodeState::Healthy {
@@ -1435,7 +1511,7 @@ pub fn start_protected(
 }
 
 /// Whether this profile's artifact daemon answers `rad-artifact node status`.
-pub fn artifact_running(
+pub(crate) fn artifact_running(
     processes: &Processes,
     rad_artifact: &Path,
     profile: &Path,
@@ -1459,10 +1535,10 @@ pub(crate) fn artifact_running_with_timeout(
 }
 
 /// Run the daemon `rad-artifact node start` would launch, in its own process
-/// group. WeForge runs it directly because detached `node start` gives up
+/// group. `WeForge` runs it directly because detached `node start` gives up
 /// after 6 s, before a daemon without relay connectivity is ready. A second
 /// daemon for the same profile refuses to run, so a duplicate is harmless.
-pub fn spawn_artifact_daemon(
+pub(crate) fn spawn_artifact_daemon(
     processes: &Processes,
     rad_artifact_node: &Path,
     profile: &Path,
@@ -1481,13 +1557,13 @@ pub fn spawn_artifact_daemon(
     if let Some(passphrase) = passphrase {
         command.env("RAD_PASSPHRASE", passphrase);
     }
-    command.spawn().map_err(state::io_error)
+    command.spawn().map_err(|e| state::io_error(&e))
 }
 
 /// Start the artifact daemon for this session and wait up to `wait` for it
 /// to answer. `false` means downloads are unavailable; setup reports that
 /// rather than failing.
-pub fn start_artifact_daemon(
+pub(crate) fn start_artifact_daemon(
     processes: &Processes,
     tools: &BTreeMap<String, PathBuf>,
     profile: &Path,
@@ -1520,7 +1596,7 @@ pub fn start_artifact_daemon(
             Ok(None) => {}
             Err(error) => {
                 crate::process::terminate(&mut child)?;
-                return Err(state::io_error(error));
+                return Err(state::io_error(&error));
             }
         }
         if std::time::Instant::now() >= deadline {
@@ -1593,12 +1669,28 @@ fn keep_artifact_daemon(
     }
 }
 
+/// Supervise the profile node using its saved or discovered toolset.
+///
+/// # Errors
+///
+/// Returns `state_conflict` for filesystem failures, invalid saved tools or PATH, an
+/// absent profile or a foreign socket; `busy` when another runner holds the profile
+/// lock; `unlock_required` when a protected node lacks a passphrase; and
+/// `node_unavailable` for a persistent socket or failed node exec. Passes through
+/// tool discovery, validation, execution configuration, profile inspection and node
+/// probe errors.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one recovery-sensitive flow, kept in one piece rather than split to meet a line count"
+)]
 pub fn run_runner(profile: &Path) -> Result<(), Error> {
-    let profile = fs::canonicalize(profile).map_err(state::io_error)?;
+    let profile = fs::canonicalize(profile).map_err(|e| state::io_error(&e))?;
     let home = std::env::var_os("HOME")
         .filter(|value| !value.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| profile.parent().unwrap_or(Path::new("/")).to_path_buf());
+        .map_or_else(
+            || profile.parent().unwrap_or(Path::new("/")).to_path_buf(),
+            PathBuf::from,
+        );
     let mut processes = Processes::new(&home);
     processes
         .variables
@@ -1621,12 +1713,12 @@ pub fn run_runner(profile: &Path) -> Result<(), Error> {
                 artifact.insert(name.to_owned(), path);
             }
         }
-        let mut selected = crate::tools::validate_composed(paths, &processes)?;
+        let mut selected = crate::tools::validate_composed(&paths, &processes)?;
         if !artifact.is_empty() {
             let mut candidates = selected.paths.clone();
             candidates.extend(artifact);
             let accepted = crate::tools::manifest()?.artifact_tools.accepted_versions;
-            match crate::tools::validate_composed_with(candidates, &accepted, &processes) {
+            match crate::tools::validate_composed_with(&candidates, &accepted, &processes) {
                 Ok(with_artifact) => selected = with_artifact,
                 Err(error) => eprintln!(
                     "artifact_daemon: {}",
@@ -1651,18 +1743,17 @@ pub fn run_runner(profile: &Path) -> Result<(), Error> {
     // Serialize WeForge runners for this profile. A native node remains governed
     // by its own socket lock; never stop a reused process to take ownership.
     let lock_path = saved.with_extension("lock");
-    fs::create_dir_all(lock_path.parent().unwrap()).map_err(state::io_error)?;
+    fs::create_dir_all(runner_tools_dir(&home)).map_err(|e| state::io_error(&e))?;
     let lock = fs::OpenOptions::new()
         .create(true)
         .truncate(false)
         .read(true)
         .write(true)
         .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW)
+        .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits().cast_signed())
         .open(lock_path)
-        .map_err(state::io_error)?;
-    use std::os::fd::AsRawFd;
-    if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+        .map_err(|e| state::io_error(&e))?;
+    if rustix::fs::flock(&lock, rustix::fs::FlockOperation::NonBlockingLockExclusive).is_err() {
         return Err(Error::new(
             crate::report::ErrorCode::Busy,
             "A runner already supervises this profile.",
@@ -1747,18 +1838,25 @@ pub fn run_runner(profile: &Path) -> Result<(), Error> {
     }
 }
 
+fn runner_tools_dir(home: &Path) -> PathBuf {
+    state::state_home(home).join("node-tools")
+}
+
 fn runner_tools_path(home: &Path, profile: &Path) -> PathBuf {
     let key = format!(
         "{:x}",
         Sha256::digest(profile.as_os_str().as_encoded_bytes())
     );
-    state::root(home)
-        .parent()
-        .unwrap()
-        .join("node-tools")
-        .join(format!("{key}.json"))
+    runner_tools_dir(home).join(format!("{key}.json"))
 }
 
+/// Save the selected tools for the profile runner.
+///
+/// # Errors
+///
+/// Returns `state_conflict` when tool paths cannot be serialized or the tools
+/// directory cannot be created. Passes through path validation and atomic write
+/// errors (`state_conflict`).
 pub fn save_runner_tools(
     home: &Path,
     profile: &Path,
@@ -1766,7 +1864,7 @@ pub fn save_runner_tools(
 ) -> Result<(), Error> {
     let path = runner_tools_path(home, profile);
     state::plain_path(&path)?;
-    fs::create_dir_all(path.parent().unwrap()).map_err(state::io_error)?;
+    fs::create_dir_all(runner_tools_dir(home)).map_err(|e| state::io_error(&e))?;
     state::atomic_write(
         &path,
         &serde_json::to_vec(paths)

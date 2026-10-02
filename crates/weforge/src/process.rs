@@ -5,13 +5,13 @@ use std::{
     collections::BTreeMap,
     ffi::OsString,
     io::{self, Read, Write},
-    os::fd::AsRawFd,
+    os::fd::AsFd,
     os::unix::process::CommandExt,
     path::Path,
     process::{Child, Command, ExitStatus, Stdio},
     sync::{
         Arc,
-        atomic::{AtomicI32, Ordering},
+        atomic::{AtomicUsize, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -21,12 +21,13 @@ pub struct ProcessOutput {
     pub stdout: String,
 }
 pub struct Processes {
-    pub tools: BTreeMap<String, std::path::PathBuf>,
+    pub(crate) tools: BTreeMap<String, std::path::PathBuf>,
     pub variables: BTreeMap<OsString, OsString>,
-    pub cancelled: Arc<AtomicI32>,
+    pub cancelled: Arc<AtomicUsize>,
     pub probe_timeout: Duration,
 }
 impl Processes {
+    #[must_use]
     pub fn new(home: &Path) -> Self {
         let mut variables = BTreeMap::new();
         variables.insert("PATH".into(), std::env::var_os("PATH").unwrap_or_default());
@@ -46,18 +47,20 @@ impl Processes {
         Self {
             tools: BTreeMap::new(),
             variables,
-            cancelled: Arc::new(AtomicI32::new(0)),
+            cancelled: Arc::new(AtomicUsize::new(0)),
             probe_timeout: Duration::from_secs(10),
         }
     }
-    pub fn check_cancelled(&self) -> Result<(), Error> {
-        let signal = self.cancelled.load(Ordering::Relaxed);
-        if signal != 0 {
-            Err(Error::signal(signal))
-        } else {
-            Ok(())
-        }
+    pub(crate) fn check_cancelled(&self) -> Result<(), Error> {
+        cancellation(&self.cancelled)
     }
+    /// Run Git with the selected executable and bounded probe timeout.
+    ///
+    /// # Errors
+    ///
+    /// Returns `state_conflict` when the Git path is not UTF-8. Passes through Git
+    /// discovery errors (`missing_prerequisite`, `interrupted`) and `Self::execute`
+    /// errors.
     pub fn git(&self, cwd: &Path, args: &[&str]) -> Result<ProcessOutput, Error> {
         let program = self.git_program()?;
         self.execute(
@@ -76,11 +79,19 @@ impl Processes {
         crate::tools::discover_git(
             self.variables
                 .get(std::ffi::OsStr::new("PATH"))
-                .map(|p| p.as_os_str())
+                .map(std::ffi::OsString::as_os_str)
                 .unwrap_or_default(),
             self,
         )
     }
+    /// Run a native command with bounded time and captured output.
+    ///
+    /// # Errors
+    ///
+    /// Passes through command execution errors: `missing_prerequisite` when the
+    /// executable is absent, `tool_failed` for spawn, capture, timeout, output or
+    /// child cleanup failures, and `interrupted` on cancellation. A completed
+    /// command with a nonzero exit status is returned as output.
     pub fn execute(
         &self,
         cwd: &Path,
@@ -89,7 +100,7 @@ impl Processes {
         timeout: Duration,
     ) -> Result<ProcessOutput, Error> {
         self.execute_command(
-            WorkingDirectory::Path(cwd),
+            &WorkingDirectory::Path(cwd),
             program,
             args,
             timeout,
@@ -97,7 +108,7 @@ impl Processes {
             &self.variables,
         )
     }
-    pub fn execute_with_stdin_file(
+    pub(crate) fn execute_with_stdin_file(
         &self,
         cwd: &Path,
         program: &str,
@@ -106,7 +117,7 @@ impl Processes {
         input: &Path,
     ) -> Result<ProcessOutput, Error> {
         self.execute_command(
-            WorkingDirectory::Path(cwd),
+            &WorkingDirectory::Path(cwd),
             program,
             args,
             timeout,
@@ -114,6 +125,14 @@ impl Processes {
             &self.variables,
         )
     }
+    /// Run a native command with the supplied bytes on standard input.
+    ///
+    /// # Errors
+    ///
+    /// Passes through command execution errors: `missing_prerequisite` when the
+    /// executable is absent, `tool_failed` for input, spawn, capture, timeout,
+    /// output or child cleanup failures, and `interrupted` on cancellation. A
+    /// completed command with a nonzero exit status is returned as output.
     pub fn execute_with_input(
         &self,
         cwd: &Path,
@@ -123,7 +142,7 @@ impl Processes {
         input: &[u8],
     ) -> Result<ProcessOutput, Error> {
         self.execute_command(
-            WorkingDirectory::Path(cwd),
+            &WorkingDirectory::Path(cwd),
             program,
             args,
             timeout,
@@ -131,7 +150,7 @@ impl Processes {
             &self.variables,
         )
     }
-    pub fn execute_with_variable(
+    pub(crate) fn execute_with_variable(
         &self,
         cwd: &Path,
         program: &str,
@@ -143,7 +162,7 @@ impl Processes {
         let mut variables = self.variables.clone();
         variables.insert(key.to_owned(), value.to_owned());
         self.execute_command(
-            WorkingDirectory::Path(cwd),
+            &WorkingDirectory::Path(cwd),
             program,
             args,
             timeout,
@@ -163,7 +182,7 @@ impl Processes {
             variables.insert("GIT_INDEX_FILE".into(), index.as_os_str().to_owned());
         }
         self.execute_command(
-            WorkingDirectory::Descriptor(directory),
+            &WorkingDirectory::Descriptor(directory),
             self.git_program()?
                 .to_str()
                 .ok_or_else(|| crate::state::conflict("Git path is not UTF-8."))?,
@@ -173,9 +192,13 @@ impl Processes {
             &variables,
         )
     }
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one recovery-sensitive flow, kept in one piece rather than split to meet a line count"
+    )]
     fn execute_command(
         &self,
-        cwd: WorkingDirectory<'_>,
+        cwd: &WorkingDirectory<'_>,
         program: &str,
         args: &[&str],
         timeout: Duration,
@@ -196,24 +219,29 @@ impl Processes {
         let selected = self
             .tools
             .get(program)
-            .map(|p| p.as_os_str())
-            .unwrap_or_else(|| std::ffi::OsStr::new(program));
+            .map_or_else(|| std::ffi::OsStr::new(program), |p| p.as_os_str());
         let mut command = Command::new(selected);
         match cwd {
             WorkingDirectory::Path(path) => {
                 command.current_dir(path);
             }
             WorkingDirectory::Descriptor(directory) => {
-                let fd = directory.as_raw_fd();
-                // fchdir is async-signal-safe. The borrowed descriptor stays open
-                // through spawn; CLOEXEC closes it only after the cwd is pinned.
+                // The child changes into the directory this process holds open,
+                // so Git's working directory is never looked up by path again.
+                // The duplicate shares the open directory, stays open until the
+                // command is dropped, and closes on exec.
+                let directory = directory
+                    .try_clone()
+                    .map_err(|e| crate::state::io_error(&e))?;
+                // SAFETY: the closure runs between fork and exec and calls only
+                // fchdir, which is async-signal-safe and does not allocate.
+                #[expect(
+                    unsafe_code,
+                    reason = "pre_exec is the only way to fchdir into a held directory before Git starts"
+                )]
                 unsafe {
                     command.pre_exec(move || {
-                        if libc::fchdir(fd) == 0 {
-                            Ok(())
-                        } else {
-                            Err(io::Error::last_os_error())
-                        }
+                        rustix::process::fchdir(&directory).map_err(io::Error::from)
                     });
                 }
             }
@@ -260,8 +288,15 @@ impl Processes {
                 return Err(error);
             }
         }
-        let mut stdout = Capture::new(child.stdout.take().expect("piped stdout"), true);
-        let mut stderr = Capture::new(child.stderr.take().expect("piped stderr"), false);
+        let (Some(stdout), Some(stderr)) = (child.stdout.take(), child.stderr.take()) else {
+            terminate(&mut child)?;
+            return Err(Error::new(
+                crate::report::ErrorCode::ToolFailed,
+                "Cannot capture native output.",
+            ));
+        };
+        let mut stdout = Capture::new(stdout, true);
+        let mut stderr = Capture::new(stderr, false);
         if let Err(error) = stdout.nonblocking().and_then(|()| stderr.nonblocking()) {
             terminate(&mut child)?;
             return Err(Error::new(
@@ -327,6 +362,15 @@ impl Processes {
     }
 }
 
+/// The signal handlers store the number of the signal that arrived; zero means
+/// none has.
+pub(crate) fn cancellation(flag: &AtomicUsize) -> Result<(), Error> {
+    match flag.load(Ordering::Relaxed) {
+        0 => Ok(()),
+        signal => Err(i32::try_from(signal).map_or_else(|_| Error::interrupted(), Error::signal)),
+    }
+}
+
 enum WorkingDirectory<'a> {
     Path(&'a Path),
     Descriptor(&'a std::fs::File),
@@ -350,7 +394,7 @@ struct Capture<T> {
     overflow: bool,
     eof: bool,
 }
-impl<T: Read + AsRawFd> Capture<T> {
+impl<T: Read + AsFd> Capture<T> {
     fn new(pipe: T, retain: bool) -> Self {
         Self {
             pipe,
@@ -362,11 +406,8 @@ impl<T: Read + AsRawFd> Capture<T> {
         }
     }
     fn nonblocking(&self) -> io::Result<()> {
-        let fd = self.pipe.as_raw_fd();
-        let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
-        if flags < 0 || unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 {
-            return Err(io::Error::last_os_error());
-        }
+        let flags = rustix::fs::fcntl_getfl(&self.pipe)?;
+        rustix::fs::fcntl_setfl(&self.pipe, flags | rustix::fs::OFlags::NONBLOCK)?;
         Ok(())
     }
     fn drain(&mut self) -> io::Result<()> {
@@ -386,7 +427,7 @@ impl<T: Read + AsRawFd> Capture<T> {
                     }
                 }
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
-                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
                 Err(error) => return Err(error),
             }
         }
@@ -398,11 +439,8 @@ pub(crate) fn terminate(child: &mut Child) -> Result<(), Error> {
     terminate_with(
         child,
         |pid| {
-            if unsafe { libc::killpg(pid as i32, libc::SIGKILL) } == 0 {
-                Ok(())
-            } else {
-                Err(io::Error::last_os_error())
-            }
+            rustix::process::kill_process_group(pid, rustix::process::Signal::KILL)
+                .map_err(io::Error::from)
         },
         Child::wait,
     )
@@ -410,7 +448,7 @@ pub(crate) fn terminate(child: &mut Child) -> Result<(), Error> {
 // System-call seam for failure tests; no public or environment-driven hook.
 fn terminate_with(
     child: &mut Child,
-    kill_group: impl FnOnce(u32) -> io::Result<()>,
+    kill_group: impl FnOnce(rustix::process::Pid) -> io::Result<()>,
     reap: impl FnOnce(&mut Child) -> io::Result<ExitStatus>,
 ) -> Result<(), Error> {
     let cleanup_error = |detail: String| {
@@ -421,15 +459,19 @@ fn terminate_with(
             ),
         )
     };
-    let group_failure = match kill_group(child.id()) {
+    let group_failure = match kill_group(rustix::process::Pid::from_child(child)) {
         Ok(()) => None,
-        Err(error) if error.raw_os_error() == Some(libc::ESRCH) => match child.try_wait() {
-            Ok(Some(_)) => None,
-            Ok(None) => Some("process group is missing but its child is still running".to_owned()),
-            Err(wait_error) => Some(format!(
-                "group is missing and child exit could not be verified: {wait_error}"
-            )),
-        },
+        Err(error) if error.raw_os_error() == Some(rustix::io::Errno::SRCH.raw_os_error()) => {
+            match child.try_wait() {
+                Ok(Some(_)) => None,
+                Ok(None) => {
+                    Some("process group is missing but its child is still running".to_owned())
+                }
+                Err(wait_error) => Some(format!(
+                    "group is missing and child exit could not be verified: {wait_error}"
+                )),
+            }
+        }
         Err(error) => Some(format!(
             "could not stop process group {}: {error}",
             child.id()
@@ -470,8 +512,34 @@ fn terminate_with(
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+    #[test]
+    fn descriptor_working_directory_survives_a_rename_of_its_path() {
+        let temp = tempfile::tempdir().unwrap();
+        let held = temp.path().join("held");
+        std::fs::create_dir(&held).unwrap();
+        let directory = std::fs::File::open(&held).unwrap();
+        let moved = temp.path().join("moved");
+        std::fs::rename(&held, &moved).unwrap();
+        std::fs::create_dir(&held).unwrap();
+        let processes = Processes::new(temp.path());
+        let output = processes
+            .execute_command(
+                &WorkingDirectory::Descriptor(&directory),
+                "sh",
+                &["-c", "pwd -P"],
+                Duration::from_secs(10),
+                Input::Null,
+                &processes.variables,
+            )
+            .unwrap();
+        assert_eq!(
+            output.stdout.trim_end(),
+            std::fs::canonicalize(&moved).unwrap().to_str().unwrap()
+        );
+    }
     fn child() -> Child {
         Command::new("sh")
             .args(["-c", "exit 0"])
@@ -489,7 +557,7 @@ mod tests {
         let mut child = child();
         let result = terminate_with(
             &mut child,
-            |_| Err(io::Error::from_raw_os_error(libc::EPERM)),
+            |_| Err(io::Error::from(rustix::io::Errno::PERM)),
             Child::wait,
         );
         assert!(
@@ -508,7 +576,7 @@ mod tests {
         let result = terminate_with(
             &mut child,
             |_| Ok(()),
-            |_| Err(io::Error::from_raw_os_error(libc::ECHILD)),
+            |_| Err(io::Error::from(rustix::io::Errno::CHILD)),
         );
         assert!(result.is_err(), "failed child reaping must be surfaced");
         let error = result.unwrap_err();
@@ -529,7 +597,7 @@ mod tests {
             .unwrap();
         let error = terminate_with(
             &mut child,
-            |_| Err(io::Error::from_raw_os_error(libc::ESRCH)),
+            |_| Err(io::Error::from(rustix::io::Errno::SRCH)),
             Child::wait,
         )
         .unwrap_err();
@@ -544,7 +612,7 @@ mod tests {
         assert!(
             terminate_with(
                 &mut child,
-                |_| Err(io::Error::from_raw_os_error(libc::ESRCH)),
+                |_| Err(io::Error::from(rustix::io::Errno::SRCH)),
                 Child::wait
             )
             .is_ok()

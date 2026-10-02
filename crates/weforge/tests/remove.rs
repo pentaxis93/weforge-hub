@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used)]
+
 mod support;
 
 use std::{fs, path::Path};
@@ -60,7 +62,7 @@ fn removing_an_unlisted_repository_reports_not_hosted() {
     let f = Fixture::new();
     let stub = StubRegistry::start(|_| status(false, None));
     let mut env = environment(&f, &stub);
-    let removed = remove::run(request(false), &mut env).unwrap();
+    let removed = remove::run(&request(false), &mut env).unwrap();
     assert_eq!(removed.report.status, "not_hosted");
     assert_eq!(removed.exit, 0);
     assert_eq!(stub.count("GET"), 1);
@@ -99,7 +101,7 @@ fn a_delegate_removes_a_hosted_repository_with_yes() {
     });
     let mut env = f.env();
     env.registry = Some(stub.config());
-    let removed = remove::run(request(true), &mut env).unwrap();
+    let removed = remove::run(&request(true), &mut env).unwrap();
     assert_eq!(removed.report.status, "removed");
     assert_eq!(removed.exit, 0);
     assert!(
@@ -125,7 +127,7 @@ fn a_non_delegate_is_told_to_use_a_delegate_key() {
     });
     let mut env = environment(&f, &stub);
     let nid = fs::read_to_string(f.home.join(".radicle/.test-nid")).unwrap();
-    let error = remove::run(request(true), &mut env).unwrap_err();
+    let error = remove::run(&request(true), &mut env).unwrap_err();
     assert_eq!(error.code, ErrorCode::PublicUnavailable);
     assert!(error.message.contains(&nid));
     let report = error.report();
@@ -138,7 +140,7 @@ fn confirmation_is_required_without_a_terminal() {
     let f = Fixture::new();
     let stub = StubRegistry::start(|_| status(true, None));
     let mut env = environment(&f, &stub);
-    let error = remove::run(request(false), &mut env).unwrap_err();
+    let error = remove::run(&request(false), &mut env).unwrap_err();
     assert_eq!(error.code, ErrorCode::InvalidInput);
     assert_eq!(error.exit_code(), 2);
     assert_eq!(stub.requests().len(), 1);
@@ -152,7 +154,7 @@ fn json_output_requires_yes_even_at_a_terminal() {
     env.interactive = true;
     let mut req = request(false);
     req.json = true;
-    let error = remove::run(req, &mut env).unwrap_err();
+    let error = remove::run(&req, &mut env).unwrap_err();
     assert_eq!(error.code, ErrorCode::InvalidInput);
     assert_eq!(stub.requests().len(), 1);
 }
@@ -164,10 +166,10 @@ fn remove_without_a_rid_needs_a_radicle_checkout() {
     let mut env = environment(&f, &stub);
     let mut req = request(true);
     req.rid = None;
-    let error = remove::run(req.clone(), &mut env).unwrap_err();
+    let error = remove::run(&req, &mut env).unwrap_err();
     assert_eq!(error.code, ErrorCode::NotGit);
     git_ok(&f, &f.parent, &["init"]);
-    let error = remove::run(req, &mut env).unwrap_err();
+    let error = remove::run(&req, &mut env).unwrap_err();
     assert_eq!(error.code, ErrorCode::InvalidInput);
     assert!(error.message.contains("remote.rad.url"));
     assert!(stub.requests().is_empty());
@@ -187,7 +189,7 @@ fn the_checkout_selects_its_repository() {
     fs::create_dir_all(f.home.join(".radicle/storage").join(STORAGE_ID)).unwrap();
     let mut req = request(false);
     req.rid = None;
-    let removed = remove::run(req, &mut env).unwrap();
+    let removed = remove::run(&req, &mut env).unwrap();
     assert_eq!(removed.report.path.as_deref(), Some(f.parent.as_path()));
     assert_eq!(
         stub.requests()[0].path(),
@@ -203,7 +205,7 @@ fn a_non_canonical_rid_is_invalid_input() {
     for rid in ["did:key:z6Mkbad", STORAGE_ID, "rad:zzz"] {
         let mut req = request(true);
         req.rid = Some(rid.into());
-        let error = remove::run(req, &mut env).unwrap_err();
+        let error = remove::run(&req, &mut env).unwrap_err();
         assert_eq!(error.code, ErrorCode::InvalidInput, "{rid}");
     }
     assert!(stub.requests().is_empty());
@@ -216,7 +218,7 @@ fn a_timeout_is_incomplete_with_a_resume_command() {
     let mut env = environment(&f, &stub);
     let mut req = request(true);
     req.timeout = Some("100ms".into());
-    let error = remove::run(req, &mut env).unwrap_err();
+    let error = remove::run(&req, &mut env).unwrap_err();
     assert_eq!(error.code, ErrorCode::ToolFailed);
     let report = error.report();
     assert_eq!(report.status, "incomplete");
@@ -233,7 +235,7 @@ fn a_lookup_timeout_does_not_skip_confirmation_on_resume() {
     let mut env = environment(&f, &stub);
     let mut req = request(false);
     req.timeout = Some("100ms".into());
-    let error = remove::run(req, &mut env).unwrap_err();
+    let error = remove::run(&req, &mut env).unwrap_err();
     assert_eq!(error.code, ErrorCode::ToolFailed);
     let report = error.report();
     assert_eq!(report.status, "incomplete");
@@ -246,7 +248,7 @@ fn the_retired_variable_is_refused() {
     let stub = StubRegistry::start(|_| panic!("no registry request expected"));
     let mut env = environment(&f, &stub);
     env.retired_seed_config = true;
-    let error = remove::run(request(true), &mut env).unwrap_err();
+    let error = remove::run(&request(true), &mut env).unwrap_err();
     assert_eq!(error.code, ErrorCode::InvalidInput);
     assert!(error.message.contains("WEFORGE_REGISTRY_CONFIG"));
     assert!(stub.requests().is_empty());

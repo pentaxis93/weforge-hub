@@ -4,19 +4,21 @@ use crate::{
     setup::{Boundary, Environment},
     state::{self, AppendEvidence, ScaffoldAction, ScaffoldPath, Setup, Transition},
 };
+use rustix::{
+    fs::{AtFlags, FileType, Mode, OFlags},
+    io::Errno,
+};
 use sha2::{Digest, Sha256};
 use std::{
     ffi::CString,
     fs::File,
     io::{Read, Seek, SeekFrom, Write},
-    os::{
-        fd::{AsRawFd, FromRawFd},
-        unix::{ffi::OsStrExt, fs::MetadataExt},
-    },
+    os::unix::{ffi::OsStrExt, fs::MetadataExt},
 };
 
 const MAX_DOCUMENT_BYTES: u64 = 1024 * 1024;
 
+#[must_use]
 pub fn digest(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
@@ -85,17 +87,11 @@ struct ObservedFile {
 impl Parent {
     fn open(setup: &Setup, path: &str, create: bool) -> Result<Option<Self>, Error> {
         let root = CString::new(setup.path.as_os_str().as_bytes()).map_err(|_| collision(path))?;
-        let fd = unsafe {
-            libc::open(
-                root.as_ptr(),
-                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
-            )
-        };
-        if fd < 0 {
-            return Err(collision(path));
-        }
-        let mut dir = unsafe { File::from_raw_fd(fd) };
-        let meta = dir.metadata().map_err(state::io_error)?;
+        let directory = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+        let mut dir = File::from(
+            rustix::fs::open(&root, directory, Mode::empty()).map_err(|_| collision(path))?,
+        );
+        let meta = dir.metadata().map_err(|e| state::io_error(&e))?;
         if setup
             .directory
             .as_ref()
@@ -112,93 +108,68 @@ impl Parent {
             if parts.peek().is_none() {
                 return Ok(Some(Self { dir, leaf: part }));
             }
-            let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
-            let mut fd = unsafe { libc::openat(dir.as_raw_fd(), part.as_ptr(), flags) };
-            if fd < 0 && std::io::Error::last_os_error().kind() == std::io::ErrorKind::NotFound {
+            let mut opened = rustix::fs::openat(&dir, &part, directory, Mode::empty());
+            if matches!(opened, Err(Errno::NOENT)) {
                 if !create {
                     return Ok(None);
                 }
-                let result = unsafe { libc::mkdirat(dir.as_raw_fd(), part.as_ptr(), 0o755) };
-                if result < 0
-                    && std::io::Error::last_os_error().kind() != std::io::ErrorKind::AlreadyExists
-                {
-                    return Err(collision(path));
+                match rustix::fs::mkdirat(&dir, &part, Mode::from_raw_mode(0o755)) {
+                    Ok(()) | Err(Errno::EXIST) => {}
+                    Err(_) => return Err(collision(path)),
                 }
-                dir.sync_all().map_err(state::io_error)?;
-                fd = unsafe { libc::openat(dir.as_raw_fd(), part.as_ptr(), flags) };
+                dir.sync_all().map_err(|e| state::io_error(&e))?;
+                opened = rustix::fs::openat(&dir, &part, directory, Mode::empty());
             }
-            if fd < 0 {
-                return Err(collision(path));
-            }
-            dir = unsafe { File::from_raw_fd(fd) };
+            dir = File::from(opened.map_err(|_| collision(path))?);
         }
         Err(collision(path))
     }
     fn read(&self, path: &str, mode: &str) -> Result<Option<Vec<u8>>, Error> {
-        let mut stat = std::mem::MaybeUninit::<libc::stat>::uninit();
-        if unsafe {
-            libc::fstatat(
-                self.dir.as_raw_fd(),
-                self.leaf.as_ptr(),
-                stat.as_mut_ptr(),
-                libc::AT_SYMLINK_NOFOLLOW,
-            )
-        } < 0
-        {
-            return if std::io::Error::last_os_error().kind() == std::io::ErrorKind::NotFound {
-                Ok(None)
-            } else {
-                Err(collision(path))
-            };
-        }
-        let stat = unsafe { stat.assume_init() };
-        if mode == "120000" && stat.st_mode & libc::S_IFMT == libc::S_IFLNK {
-            let mut buf = vec![0; 4096];
-            let n = unsafe {
-                libc::readlinkat(
-                    self.dir.as_raw_fd(),
-                    self.leaf.as_ptr(),
-                    buf.as_mut_ptr().cast(),
-                    buf.len(),
-                )
-            };
-            if n < 0 || n as usize == buf.len() {
+        let stat = match rustix::fs::statat(&self.dir, &self.leaf, AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(stat) => stat,
+            Err(Errno::NOENT) => return Ok(None),
+            Err(_) => return Err(collision(path)),
+        };
+        let kind = FileType::from_raw_mode(stat.st_mode);
+        if mode == "120000" && kind == FileType::Symlink {
+            let target = rustix::fs::readlinkat(&self.dir, &self.leaf, Vec::new())
+                .map_err(|_| collision(path))?;
+            // The old 4096-byte buffer refused a target it might have truncated.
+            if target.as_bytes().len() >= 4096 {
                 return Err(collision(path));
             }
-            buf.truncate(n as usize);
-            return Ok(Some(buf));
+            return Ok(Some(target.into_bytes()));
         }
         if mode != "100644"
-            || stat.st_mode & libc::S_IFMT != libc::S_IFREG
+            || kind != FileType::RegularFile
             || stat.st_mode & 0o111 != 0
             || stat.st_nlink != 1
-            || stat.st_size < 0
-            || stat.st_size as u64 > MAX_DOCUMENT_BYTES
+            || !u64::try_from(stat.st_size).is_ok_and(|size| size <= MAX_DOCUMENT_BYTES)
         {
             return Err(collision(path));
         }
-        let fd = unsafe {
-            libc::openat(
-                self.dir.as_raw_fd(),
-                self.leaf.as_ptr(),
-                libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC,
+        let mut file = File::from(
+            rustix::fs::openat(
+                &self.dir,
+                &self.leaf,
+                OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+                Mode::empty(),
             )
-        };
-        if fd < 0 {
-            return Err(collision(path));
-        }
-        let mut file = unsafe { File::from_raw_fd(fd) };
-        let meta = file.metadata().map_err(state::io_error)?;
+            .map_err(|_| collision(path))?,
+        );
+        let meta = file.metadata().map_err(|e| state::io_error(&e))?;
+        let held = rustix::fs::fstat(&file).map_err(state::errno_error)?;
         if !meta.is_file()
-            || meta.ino() != stat.st_ino
-            || meta.dev() != stat.st_dev
+            || held.st_ino != stat.st_ino
+            || held.st_dev != stat.st_dev
             || meta.nlink() != 1
             || meta.len() > MAX_DOCUMENT_BYTES
         {
             return Err(collision(path));
         }
         let mut bytes = Vec::new();
-        file.read_to_end(&mut bytes).map_err(state::io_error)?;
+        file.read_to_end(&mut bytes)
+            .map_err(|e| state::io_error(&e))?;
         if bytes.len() as u64 != meta.len() {
             return Err(collision(path));
         }
@@ -207,81 +178,62 @@ impl Parent {
     fn create(&self, path: &str, record: &ScaffoldPath) -> Result<(), Error> {
         if record.mode == "120000" {
             let target = CString::new(record.content.as_str()).map_err(|_| collision(path))?;
-            if unsafe { libc::symlinkat(target.as_ptr(), self.dir.as_raw_fd(), self.leaf.as_ptr()) }
-                < 0
-            {
-                return Err(collision(path));
-            }
+            rustix::fs::symlinkat(&target, &self.dir, &self.leaf).map_err(|_| collision(path))?;
         } else {
-            let fd = unsafe {
-                libc::openat(
-                    self.dir.as_raw_fd(),
-                    self.leaf.as_ptr(),
-                    libc::O_WRONLY
-                        | libc::O_CREAT
-                        | libc::O_EXCL
-                        | libc::O_NOFOLLOW
-                        | libc::O_CLOEXEC,
-                    0o644,
+            let mut file = File::from(
+                rustix::fs::openat(
+                    &self.dir,
+                    &self.leaf,
+                    OFlags::WRONLY
+                        | OFlags::CREATE
+                        | OFlags::EXCL
+                        | OFlags::NOFOLLOW
+                        | OFlags::CLOEXEC,
+                    Mode::from_raw_mode(0o644),
                 )
-            };
-            if fd < 0 {
-                return Err(collision(path));
-            }
-            let mut file = unsafe { File::from_raw_fd(fd) };
+                .map_err(|_| collision(path))?,
+            );
             file.write_all(record.content.as_bytes())
-                .map_err(state::io_error)?;
-            file.sync_all().map_err(state::io_error)?;
+                .map_err(|e| state::io_error(&e))?;
+            file.sync_all().map_err(|e| state::io_error(&e))?;
         }
-        self.dir.sync_all().map_err(state::io_error)
+        self.dir.sync_all().map_err(|e| state::io_error(&e))
     }
     fn regular(&self, path: &str) -> Result<Option<ObservedFile>, Error> {
-        let mut stat = std::mem::MaybeUninit::<libc::stat>::uninit();
-        if unsafe {
-            libc::fstatat(
-                self.dir.as_raw_fd(),
-                self.leaf.as_ptr(),
-                stat.as_mut_ptr(),
-                libc::AT_SYMLINK_NOFOLLOW,
-            )
-        } < 0
-        {
-            return if std::io::Error::last_os_error().kind() == std::io::ErrorKind::NotFound {
-                Ok(None)
-            } else {
-                Err(collision(path))
-            };
-        }
-        let stat = unsafe { stat.assume_init() };
-        if stat.st_mode & libc::S_IFMT != libc::S_IFREG
-            || stat.st_nlink != 1
-            || stat.st_size < 0
-            || stat.st_size as u64 > MAX_DOCUMENT_BYTES
-        {
-            return Err(collision(path));
-        }
-        let fd = unsafe {
-            libc::openat(
-                self.dir.as_raw_fd(),
-                self.leaf.as_ptr(),
-                libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC,
-            )
+        let stat = match rustix::fs::statat(&self.dir, &self.leaf, AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(stat) => stat,
+            Err(Errno::NOENT) => return Ok(None),
+            Err(_) => return Err(collision(path)),
         };
-        if fd < 0 {
+        let kind = FileType::from_raw_mode(stat.st_mode);
+        if kind != FileType::RegularFile
+            || stat.st_nlink != 1
+            || !u64::try_from(stat.st_size).is_ok_and(|size| size <= MAX_DOCUMENT_BYTES)
+        {
             return Err(collision(path));
         }
-        let mut file = unsafe { File::from_raw_fd(fd) };
-        let meta = file.metadata().map_err(state::io_error)?;
+        let mut file = File::from(
+            rustix::fs::openat(
+                &self.dir,
+                &self.leaf,
+                OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+                Mode::empty(),
+            )
+            .map_err(|_| collision(path))?,
+        );
+        let meta = file.metadata().map_err(|e| state::io_error(&e))?;
+        let held = rustix::fs::fstat(&file).map_err(state::errno_error)?;
         if !meta.is_file()
-            || meta.ino() != stat.st_ino
-            || meta.dev() != stat.st_dev
+            || held.st_ino != stat.st_ino
+            || held.st_dev != stat.st_dev
             || meta.nlink() != 1
             || meta.len() > MAX_DOCUMENT_BYTES
         {
             return Err(collision(path));
         }
         let mut bytes = Vec::new();
-        file.read_to_end(&mut bytes).map_err(state::io_error)?;
+        file.read_to_end(&mut bytes)
+            .map_err(|e| state::io_error(&e))?;
         if bytes.len() as u64 != meta.len() || bytes.len() as u64 > MAX_DOCUMENT_BYTES {
             return Err(collision(path));
         }
@@ -298,21 +250,16 @@ impl Parent {
         }))
     }
     fn append(&self, path: &str, mode: &str, evidence: &AppendEvidence) -> Result<(), Error> {
-        let fd = unsafe {
-            libc::openat(
-                self.dir.as_raw_fd(),
-                self.leaf.as_ptr(),
-                libc::O_RDWR | libc::O_APPEND | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+        let mut file = File::from(
+            rustix::fs::openat(
+                &self.dir,
+                &self.leaf,
+                OFlags::RDWR | OFlags::APPEND | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+                Mode::empty(),
             )
-        };
-        if fd < 0 {
-            return Err(append_conflict(
-                path,
-                "working file could not be reopened safely",
-            ));
-        }
-        let mut file = unsafe { File::from_raw_fd(fd) };
-        let meta = file.metadata().map_err(state::io_error)?;
+            .map_err(|_| append_conflict(path, "working file could not be reopened safely"))?,
+        );
+        let meta = file.metadata().map_err(|e| state::io_error(&e))?;
         let expected_mode = if meta.mode() & 0o111 == 0 {
             "100644"
         } else {
@@ -346,9 +293,9 @@ impl Parent {
             return Err(append_conflict(path, "working content changed"));
         }
         file.write_all(evidence.suffix.as_bytes())
-            .map_err(state::io_error)?;
-        file.sync_all().map_err(state::io_error)?;
-        if file.metadata().map_err(state::io_error)?.len() > MAX_DOCUMENT_BYTES {
+            .map_err(|e| state::io_error(&e))?;
+        file.sync_all().map_err(|e| state::io_error(&e))?;
+        if file.metadata().map_err(|e| state::io_error(&e))?.len() > MAX_DOCUMENT_BYTES {
             return Err(append_conflict(
                 path,
                 "working file exceeds the safe size bound after append",
@@ -364,30 +311,21 @@ impl Parent {
         Ok(())
     }
     fn same_entry(&self, file: &File) -> Result<bool, Error> {
-        let mut stat = std::mem::MaybeUninit::<libc::stat>::uninit();
-        if unsafe {
-            libc::fstatat(
-                self.dir.as_raw_fd(),
-                self.leaf.as_ptr(),
-                stat.as_mut_ptr(),
-                libc::AT_SYMLINK_NOFOLLOW,
-            )
-        } < 0
-        {
+        let Ok(entry) = rustix::fs::statat(&self.dir, &self.leaf, AtFlags::SYMLINK_NOFOLLOW) else {
             return Ok(false);
-        }
-        let stat = unsafe { stat.assume_init() };
-        let held = file.metadata().map_err(state::io_error)?;
-        Ok(stat.st_dev == held.dev() && stat.st_ino == held.ino())
+        };
+        let held = rustix::fs::fstat(file).map_err(state::errno_error)?;
+        Ok(entry.st_dev == held.st_dev && entry.st_ino == held.st_ino)
     }
 }
 
 fn read_bounded_descriptor(file: &mut File, path: &str) -> Result<Vec<u8>, Error> {
-    file.seek(SeekFrom::Start(0)).map_err(state::io_error)?;
+    file.seek(SeekFrom::Start(0))
+        .map_err(|e| state::io_error(&e))?;
     let mut bytes = Vec::new();
     file.take(MAX_DOCUMENT_BYTES + 1)
         .read_to_end(&mut bytes)
-        .map_err(state::io_error)?;
+        .map_err(|e| state::io_error(&e))?;
     if bytes.len() as u64 > MAX_DOCUMENT_BYTES {
         return Err(append_conflict(
             path,
@@ -411,9 +349,9 @@ fn link_target_ready(setup: &Setup) -> bool {
     } else {
         record.content.as_bytes()
     };
-    matches!(Parent::open(setup, path, false).and_then(|parent| parent.map(|p| p.read(path, "100644")).unwrap_or(Ok(None))), Ok(Some(bytes)) if bytes == expected)
+    matches!(Parent::open(setup, path, false).and_then(|parent| parent.map_or(Ok(None), |p| p.read(path, "100644"))), Ok(Some(bytes)) if bytes == expected)
 }
-pub fn matches(setup: &Setup, path: &str, record: &ScaffoldPath) -> Result<bool, Error> {
+pub(crate) fn matches(setup: &Setup, path: &str, record: &ScaffoldPath) -> Result<bool, Error> {
     if record.mode == "120000" && !link_target_ready(setup) {
         return Ok(false);
     }
@@ -437,7 +375,7 @@ fn ignored(setup: &Setup, env: &Environment, path: &str) -> Result<bool, Error> 
         ))),
     }
 }
-pub fn check_ignored(setup: &Setup, env: &Environment, path: &str) -> Result<(), Error> {
+pub(crate) fn check_ignored(setup: &Setup, env: &Environment, path: &str) -> Result<(), Error> {
     if ignored(setup, env, path)? {
         Err(collision(path))
     } else {
@@ -460,7 +398,7 @@ fn reconcile_owned_write(setup: &mut Setup, env: &Environment, path: &str) -> Re
         let resolution =
             crate::git::scaffold_resolution(setup, env, path, record, record.content.as_bytes())?
                 .ok_or_else(|| collision(path))?;
-        setup.scaffold.get_mut(path).unwrap().manual_resolution = Some(resolution);
+        setup.scaffold_mut(path)?.manual_resolution = Some(resolution);
     }
     Ok(())
 }
@@ -792,6 +730,10 @@ fn exact_shared_path(
         && observed.as_deref() == Some(content.as_bytes()))
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "one recovery-sensitive flow, kept in one piece rather than split to meet a line count"
+)]
 fn plan_guidance(
     setup: &mut Setup,
     env: &Environment,
@@ -807,17 +749,14 @@ fn plan_guidance(
             "the path is ignored by Git",
         ));
     }
-    let parent = match Parent::open(setup, path, false) {
-        Ok(parent) => parent,
-        Err(_) => {
-            return Ok(skip_record(
-                setup,
-                path,
-                content,
-                "100644",
-                "the path has an unsafe ancestor",
-            ));
-        }
+    let Ok(parent) = Parent::open(setup, path, false) else {
+        return Ok(skip_record(
+            setup,
+            path,
+            content,
+            "100644",
+            "the path has an unsafe ancestor",
+        ));
     };
     let working = match parent
         .as_ref()
@@ -854,17 +793,14 @@ fn plan_guidance(
             None,
         ));
     };
-    let working_text = match String::from_utf8(working.bytes.clone()) {
-        Ok(text) => text,
-        Err(_) => {
-            return Ok(skip_record(
-                setup,
-                path,
-                content,
-                &working.mode,
-                "the working document is not UTF-8 text",
-            ));
-        }
+    let Ok(working_text) = String::from_utf8(working.bytes.clone()) else {
+        return Ok(skip_record(
+            setup,
+            path,
+            content,
+            &working.mode,
+            "the working document is not UTF-8 text",
+        ));
     };
     if setup.choices.no_commit {
         let unmerged = git_stdout(
@@ -894,13 +830,12 @@ fn plan_guidance(
         return append_or_satisfied(setup, path, content, &working, working_text, None);
     }
     let head = current_head(setup, env, path)?;
-    let head_view = head
-        .as_deref()
-        .map(|head| head_entry(setup, env, head, path))
-        .transpose()?
-        .flatten();
+    let committed = match head {
+        Some(head) => head_entry(setup, env, &head, path)?.map(|view| (head, view)),
+        None => None,
+    };
     let index = index_entry(setup, env, path)?;
-    match (&head_view, &index) {
+    let ((head, head_view), index) = match (committed, index) {
         (None, None) => {
             return Err(append_conflict(
                 path,
@@ -922,10 +857,8 @@ fn plan_guidance(
                 "the tracked document is deleted from the index",
             ));
         }
-        (Some(_), Some(_)) => {}
-    }
-    let head_view = head_view.unwrap();
-    let index = index.unwrap();
+        (Some(committed), Some(index)) => (committed, index),
+    };
     if index.flags != "ordinary"
         || !matches!(head_view.mode.as_str(), "100644" | "100755")
         || head_view.mode != index.entry.mode
@@ -1030,7 +963,7 @@ fn plan_guidance(
         content,
         &working,
         working_text,
-        Some((head.unwrap(), head_view, index)),
+        Some((head, head_view, index)),
     )
 }
 
@@ -1445,7 +1378,7 @@ fn ensure_append(setup: &mut Setup, env: &mut Environment, path: &str) -> Result
     if let Some(resolution) =
         find_manual_append_resolution(setup, env, path, &record.mode, evidence)?
     {
-        let record = setup.scaffold.get_mut(path).unwrap();
+        let record = setup.scaffold_mut(path)?;
         record.manual_resolution = Some(resolution);
         record.transition = Transition::Complete;
         setup.save()?;
@@ -1471,7 +1404,7 @@ fn ensure_append(setup: &mut Setup, env: &mut Environment, path: &str) -> Result
     if record.transition == Transition::Uncertain {
         if identity_matches && observed.bytes == evidence.working_after.as_bytes() {
             revalidate_append_baseline(setup, env, path, evidence)?;
-            setup.scaffold.get_mut(path).unwrap().transition = Transition::Complete;
+            setup.scaffold_mut(path)?.transition = Transition::Complete;
             setup.save()?;
             return Ok(());
         }
@@ -1489,7 +1422,7 @@ fn ensure_append(setup: &mut Setup, env: &mut Environment, path: &str) -> Result
     }
     env.checkpoint(Boundary::ScaffoldIntent, setup)?;
     revalidate_append_baseline(setup, env, path, evidence)?;
-    setup.scaffold.get_mut(path).unwrap().transition = Transition::Uncertain;
+    setup.scaffold_mut(path)?.transition = Transition::Uncertain;
     setup.save()?;
     env.checkpoint(Boundary::BeforeScaffoldAppend, setup)?;
     Parent::open(setup, path, false)
@@ -1512,7 +1445,7 @@ fn ensure_append(setup: &mut Setup, env: &mut Environment, path: &str) -> Result
             "append result changed before completion",
         ));
     }
-    setup.scaffold.get_mut(path).unwrap().transition = Transition::Complete;
+    setup.scaffold_mut(path)?.transition = Transition::Complete;
     setup.save()
 }
 
@@ -1538,7 +1471,7 @@ fn ensure_create_action(setup: &mut Setup, env: &mut Environment, path: &str) ->
                 if record.mode == "120000" && !link_target_ready(setup) {
                     return Err(collision(path));
                 }
-                setup.scaffold.get_mut(path).unwrap().transition = Transition::Uncertain;
+                setup.scaffold_mut(path)?.transition = Transition::Uncertain;
                 setup.save()?;
                 Parent::open(setup, path, true)?
                     .ok_or_else(|| collision(path))?
@@ -1551,13 +1484,13 @@ fn ensure_create_action(setup: &mut Setup, env: &mut Environment, path: &str) ->
             Some(bytes) => {
                 let commit = crate::git::scaffold_resolution(setup, env, path, &record, &bytes)?
                     .ok_or_else(|| collision(path))?;
-                let record = setup.scaffold.get_mut(path).unwrap();
+                let record = setup.scaffold_mut(path)?;
                 record.manual_resolution = Some(commit);
             }
         }
     }
     reconcile_owned_write(setup, env, path)?;
-    setup.scaffold.get_mut(path).unwrap().transition = Transition::Complete;
+    setup.scaffold_mut(path)?.transition = Transition::Complete;
     setup.save()
 }
 
@@ -1575,7 +1508,7 @@ fn shadow_warnings(setup: &mut Setup) {
     ] {
         if !matches!(
             Parent::open(setup, path, false)
-                .and_then(|parent| parent.map(|p| p.read(path, "100644")).unwrap_or(Ok(None))),
+                .and_then(|parent| parent.map_or(Ok(None), |p| p.read(path, "100644"))),
             Ok(None)
         ) {
             let warning = format!(
@@ -1621,6 +1554,13 @@ fn ensure_actions(setup: &mut Setup, env: &mut Environment) -> Result<(), Error>
     env.checkpoint(Boundary::ScaffoldComplete, setup)
 }
 
+/// Ensure the selected scaffold actions are recorded and complete.
+///
+/// # Errors
+///
+/// Passes through scaffold planning and write errors (`state_conflict` for invalid
+/// records, changed state or conflicting generated paths), Git execution errors,
+/// journal errors and checkpoint errors.
 pub fn ensure(setup: &mut Setup, env: &mut Environment) -> Result<(), Error> {
     if setup.schema_version == 2 || (setup.schema_version == 6 && !setup.choices.no_update_existing)
     {
@@ -1630,6 +1570,10 @@ pub fn ensure(setup: &mut Setup, env: &mut Environment) -> Result<(), Error> {
     }
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "one recovery-sensitive flow, kept in one piece rather than split to meet a line count"
+)]
 fn ensure_legacy(setup: &mut Setup, env: &mut Environment) -> Result<(), Error> {
     if setup.template_version.as_deref().is_some_and(|v| v != "1") {
         return Err(state::conflict(
@@ -1660,7 +1604,7 @@ fn ensure_legacy(setup: &mut Setup, env: &mut Environment) -> Result<(), Error> 
                         if record.mode == "120000" && !link_target_ready(setup) {
                             return Err(collision(path));
                         }
-                        setup.scaffold.get_mut(path).unwrap().transition = Transition::Uncertain;
+                        setup.scaffold_mut(path)?.transition = Transition::Uncertain;
                         setup.save()?;
                         Parent::open(setup, path, true)?
                             .ok_or_else(|| collision(path))?
@@ -1673,7 +1617,7 @@ fn ensure_legacy(setup: &mut Setup, env: &mut Environment) -> Result<(), Error> 
                         let commit =
                             crate::git::scaffold_resolution(setup, env, path, record, &bytes)?
                                 .ok_or_else(|| collision(path))?;
-                        let record = setup.scaffold.get_mut(path).unwrap();
+                        let record = setup.scaffold_mut(path)?;
                         record.content = String::from_utf8(bytes).map_err(|_| collision(path))?;
                         record.digest = digest(record.content.as_bytes());
                         record.manual_resolution = Some(commit);
@@ -1681,7 +1625,7 @@ fn ensure_legacy(setup: &mut Setup, env: &mut Environment) -> Result<(), Error> 
                 }
             }
             reconcile_owned_write(setup, env, path)?;
-            setup.scaffold.get_mut(path).unwrap().transition = Transition::Complete;
+            setup.scaffold_mut(path)?.transition = Transition::Complete;
             setup.save()?;
             continue;
         }
@@ -1737,7 +1681,7 @@ fn ensure_legacy(setup: &mut Setup, env: &mut Environment) -> Result<(), Error> 
             } else {
                 format!("Skipped occupied {path}; generated collaboration guidance may be unavailable. Inspect agent instruction discovery manually.")
             });
-            setup.scaffold.get_mut(path).unwrap().transition = Transition::Complete;
+            setup.scaffold_mut(path)?.transition = Transition::Complete;
             setup.save()?;
             continue;
         }
@@ -1749,7 +1693,7 @@ fn ensure_legacy(setup: &mut Setup, env: &mut Environment) -> Result<(), Error> 
         if mode == "120000" && !link_target_ready(setup) {
             return Err(collision(path));
         }
-        setup.scaffold.get_mut(path).unwrap().transition = Transition::Uncertain;
+        setup.scaffold_mut(path)?.transition = Transition::Uncertain;
         setup.save()?;
         Parent::open(setup, path, true)?
             .ok_or_else(|| collision(path))?
@@ -1759,7 +1703,7 @@ fn ensure_legacy(setup: &mut Setup, env: &mut Environment) -> Result<(), Error> 
             return Err(collision(path));
         }
         reconcile_owned_write(setup, env, path)?;
-        setup.scaffold.get_mut(path).unwrap().transition = Transition::Complete;
+        setup.scaffold_mut(path)?.transition = Transition::Complete;
         setup.save()?;
     }
     for path in [
@@ -1776,7 +1720,7 @@ fn ensure_legacy(setup: &mut Setup, env: &mut Environment) -> Result<(), Error> 
         // Read-only traversal; a symlink is also a reason to warn, never follow it.
         if !matches!(
             Parent::open(setup, path, false)
-                .and_then(|p| p.map(|p| p.read(path, "100644")).unwrap_or(Ok(None))),
+                .and_then(|p| p.map_or(Ok(None), |p| p.read(path, "100644"))),
             Ok(None)
         ) {
             let warning = format!(

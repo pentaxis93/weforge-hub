@@ -13,21 +13,26 @@ use std::{
     str::FromStr,
 };
 
-pub const MARKER: &str = ".weforge-owner";
-pub const POINTER: &str = "weforge.operation";
+pub(crate) const MARKER: &str = ".weforge-owner";
+pub(crate) const POINTER: &str = "weforge.operation";
 /// The choices a setup recorded when it started and keeps on every resume.
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent yes-or-no choices, each its own flag"
+)]
 pub struct Choices {
     pub private: bool,
-    pub alias: String,
-    pub protect_key: bool,
-    pub no_install: bool,
-    pub no_startup: bool,
-    pub external_node: bool,
-    pub no_commit: bool,
+    pub(crate) alias: String,
+    pub(crate) protect_key: bool,
+    pub(crate) no_install: bool,
+    pub(crate) no_startup: bool,
+    pub(crate) external_node: bool,
+    pub(crate) no_commit: bool,
     pub no_update_existing: bool,
 }
 impl Choices {
+    #[must_use]
     pub fn from_request(r: &SetupRequest) -> Self {
         Self {
             private: r.private.unwrap_or(true),
@@ -40,7 +45,7 @@ impl Choices {
             no_update_existing: r.no_update_existing.unwrap_or(false),
         }
     }
-    pub fn check(&self, r: &SetupRequest) -> Result<(), Error> {
+    pub(crate) fn check(&self, r: &SetupRequest) -> Result<(), Error> {
         for (name, explicit, recorded) in [
             ("visibility", r.private, self.private),
             ("protect-key", r.protect_key, self.protect_key),
@@ -84,9 +89,15 @@ pub struct FileIdentity {
     pub inode: u64,
 }
 impl FileIdentity {
+    /// Read the identity of a directory owned by the current user.
+    ///
+    /// # Errors
+    ///
+    /// Returns `state_conflict` if metadata cannot be read or the path is not an
+    /// ordinary directory owned by the current user.
     pub fn read(p: &Path) -> Result<Self, Error> {
-        let m = fs::symlink_metadata(p).map_err(io_error)?;
-        if !m.is_dir() || m.uid() != unsafe { libc::geteuid() } {
+        let m = fs::symlink_metadata(p).map_err(|e| io_error(&e))?;
+        if !m.is_dir() || m.uid() != rustix::process::geteuid().as_raw() {
             return Err(conflict("Directory is not an owned ordinary directory."));
         }
         Ok(Self {
@@ -113,20 +124,20 @@ pub enum ScaffoldAction {
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct AppendEvidence {
-    pub head_commit: Option<String>,
-    pub head_blob: Option<String>,
-    pub head_mode: Option<String>,
-    pub index_blob: Option<String>,
-    pub index_mode: Option<String>,
-    pub index_flags: String,
+    pub(crate) head_commit: Option<String>,
+    pub(crate) head_blob: Option<String>,
+    pub(crate) head_mode: Option<String>,
+    pub(crate) index_blob: Option<String>,
+    pub(crate) index_mode: Option<String>,
+    pub(crate) index_flags: String,
     pub working_before: String,
-    pub working_before_digest: String,
+    pub(crate) working_before_digest: String,
     pub working_after: String,
-    pub working_after_digest: String,
+    pub(crate) working_after_digest: String,
     pub suffix: String,
-    pub suffix_digest: String,
-    pub device: u64,
-    pub inode: u64,
+    pub(crate) suffix_digest: String,
+    pub(crate) device: u64,
+    pub(crate) inode: u64,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ScaffoldPath {
@@ -137,9 +148,9 @@ pub struct ScaffoldPath {
     #[serde(default)]
     pub manual_resolution: Option<String>,
     pub content: String,
-    pub mode: String,
+    pub(crate) mode: String,
     pub digest: String,
-    pub skipped: bool,
+    pub(crate) skipped: bool,
     pub transition: Transition,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -151,9 +162,9 @@ pub struct CommitTransaction {
     pub new_index: Vec<u8>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct NodePolicy {
-    pub no_startup: bool,
-    pub external_node: bool,
+pub(crate) struct NodePolicy {
+    pub(crate) no_startup: bool,
+    pub(crate) external_node: bool,
 }
 
 /// The immutable initial state a public operation asks the seed to verify.
@@ -241,9 +252,9 @@ impl<'de> Deserialize<'de> for PublicSeedState {
 
 const PUBLIC_SEED_FIELDS: &[&str] = &["registry", "target", "confirmation"];
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct PolicyUpdate {
-    pub before: NodePolicy,
-    pub after: NodePolicy,
+pub(crate) struct PolicyUpdate {
+    pub(crate) before: NodePolicy,
+    pub(crate) after: NodePolicy,
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -265,43 +276,51 @@ pub struct Setup {
     pub id: String,
     pub path: PathBuf,
     pub parent: PathBuf,
-    pub name: String,
+    pub(crate) name: String,
     pub home: PathBuf,
-    pub parent_identity: FileIdentity,
+    pub(crate) parent_identity: FileIdentity,
     pub directory: Option<FileIdentity>,
     pub git_directory: Option<FileIdentity>,
     pub prepared_directory: Option<FileIdentity>,
-    pub temporary: PathBuf,
+    pub(crate) temporary: PathBuf,
     #[serde(rename = "policy")]
     pub choices: Choices,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub public_seed: Option<PublicSeedState>,
     #[serde(default)]
-    pub policy_updates: Vec<PolicyUpdate>,
-    pub branch: Option<String>,
+    pub(crate) policy_updates: Vec<PolicyUpdate>,
+    pub(crate) branch: Option<String>,
     pub tools: BTreeMap<String, PathBuf>,
     pub profile: Option<PathBuf>,
     pub did: Option<String>,
-    pub template_version: Option<String>,
-    pub path_intents: BTreeMap<PathBuf, String>,
+    pub(crate) template_version: Option<String>,
+    pub(crate) path_intents: BTreeMap<PathBuf, String>,
     #[serde(default)]
     pub scaffold: BTreeMap<String, ScaffoldPath>,
     #[serde(default)]
-    pub attribution: BTreeMap<String, String>,
+    pub(crate) attribution: BTreeMap<String, String>,
     #[serde(default)]
     pub commit_transaction: Option<CommitTransaction>,
     pub initial_commit: Option<String>,
     pub prepared_identity: Option<serde_json::Value>,
     pub rid: Option<String>,
     #[serde(default)]
-    pub native_staging: Option<FileIdentity>,
+    pub(crate) native_staging: Option<FileIdentity>,
     #[serde(default)]
     pub native_directory: Option<FileIdentity>,
     pub transitions: BTreeMap<String, Transition>,
     pub warnings: Vec<String>,
 }
 impl Setup {
-    pub fn new(
+    /// The recorded scaffold path, or a state conflict when the journal no
+    /// longer records the path being reconciled.
+    pub(crate) fn scaffold_mut(&mut self, path: &str) -> Result<&mut ScaffoldPath, Error> {
+        self.scaffold.get_mut(path).ok_or_else(|| {
+            conflict("The setup journal no longer records a generated path it is reconciling; inspect the journal before resuming.")
+        })
+    }
+
+    pub(crate) fn new(
         parent: PathBuf,
         name: String,
         home: PathBuf,
@@ -344,8 +363,15 @@ impl Setup {
             warnings: vec![],
         })
     }
+    /// Record adoption of an existing project and its Git directory.
+    ///
+    /// # Errors
+    ///
+    /// Returns `state_conflict` when the project has no parent or its basename is
+    /// not UTF-8. Passes through setup creation and directory identity errors
+    /// (`state_conflict`).
     pub fn adopt(
-        path: PathBuf,
+        path: &Path,
         home: PathBuf,
         choices: Choices,
         branch: String,
@@ -363,7 +389,7 @@ impl Setup {
         if !setup.choices.no_update_existing {
             setup.schema_version = 2;
         }
-        setup.directory = Some(FileIdentity::read(&path)?);
+        setup.directory = Some(FileIdentity::read(path)?);
         setup.git_directory = Some(FileIdentity::read(&path.join(".git"))?);
         setup.branch = Some(branch);
         setup.starting_head = starting_head;
@@ -372,7 +398,7 @@ impl Setup {
             .insert("adoption".into(), Transition::Intent);
         Ok(setup)
     }
-    pub fn update_node_policy(&mut self, request: &SetupRequest) -> Result<(), Error> {
+    pub(crate) fn update_node_policy(&mut self, request: &SetupRequest) -> Result<(), Error> {
         self.choices.check(request)?;
         let before = NodePolicy {
             no_startup: self.choices.no_startup,
@@ -402,54 +428,81 @@ impl Setup {
         self.choices.private = false;
         self.public_seed = Some(seed);
     }
+    #[must_use]
     pub fn journal(&self) -> PathBuf {
         journal_path(&self.home, &self.path)
     }
+    /// Write the setup journal durably.
+    ///
+    /// # Errors
+    ///
+    /// Returns `state_conflict` when the journal cannot be serialized. Passes
+    /// through atomic write errors (`state_conflict`).
     pub fn save(&self) -> Result<(), Error> {
         atomic_write(
             &self.journal(),
             &serde_json::to_vec_pretty(self).map_err(|_| conflict("Cannot serialize journal."))?,
         )
     }
+    /// Record a stage transition and save the journal.
+    ///
+    /// # Errors
+    ///
+    /// Passes through journal serialization and atomic write errors from
+    /// `Self::save` (`state_conflict`).
     pub fn transition(&mut self, name: &str, value: Transition) -> Result<(), Error> {
         self.transitions.insert(name.into(), value);
         self.save()
     }
+    #[must_use]
     pub fn complete(&self, name: &str) -> bool {
         self.transitions.get(name) == Some(&Transition::Complete)
     }
 }
-pub fn root(home: &Path) -> PathBuf {
+/// The directory that holds `WeForge`'s state root and its sibling records.
+pub(crate) fn state_home(home: &Path) -> PathBuf {
     if cfg!(target_os = "macos") {
-        home.join("Library/Application Support/WeForge")
+        home.join("Library/Application Support")
     } else {
-        home.join(".local/state/weforge")
+        home.join(".local/state")
     }
 }
-pub fn journal_path(home: &Path, target: &Path) -> PathBuf {
-    let hash = format!("{:x}", Sha256::digest(target.as_os_str().as_bytes()));
-    root(home)
-        .join("operations")
-        .join(hash)
-        .join("operation.json")
+pub(crate) fn root(home: &Path) -> PathBuf {
+    state_home(home).join(if cfg!(target_os = "macos") {
+        "WeForge"
+    } else {
+        "weforge"
+    })
 }
-pub fn io_error(e: std::io::Error) -> Error {
+pub(crate) fn operation_dir(home: &Path, target: &Path) -> PathBuf {
+    let hash = format!("{:x}", Sha256::digest(target.as_os_str().as_bytes()));
+    root(home).join("operations").join(hash)
+}
+#[must_use]
+pub fn journal_path(home: &Path, target: &Path) -> PathBuf {
+    operation_dir(home, target).join("operation.json")
+}
+#[must_use]
+pub fn io_error(e: &std::io::Error) -> Error {
     Error::new(
         crate::report::ErrorCode::StateConflict,
         format!("Filesystem operation failed: {e}. Inspect the recorded paths before resuming."),
     )
 }
-pub fn conflict(message: &str) -> Error {
+pub(crate) fn errno_error(e: rustix::io::Errno) -> Error {
+    io_error(&e.into())
+}
+pub(crate) fn conflict(message: &str) -> Error {
     Error::new(crate::report::ErrorCode::StateConflict, message)
 }
-pub fn exists(p: &Path) -> Result<bool, Error> {
+pub(crate) fn exists(p: &Path) -> Result<bool, Error> {
     match fs::symlink_metadata(p) {
         Ok(_) => Ok(true),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
-        Err(e) => Err(io_error(e)),
+        Err(e) => Err(io_error(&e)),
     }
 }
-pub fn plain_path(p: &Path) -> Result<(), Error> {
+pub(crate) fn plain_path(p: &Path) -> Result<(), Error> {
     if !p.is_absolute() {
         return Err(conflict("An absolute path is required."));
     }
@@ -464,27 +517,39 @@ pub fn plain_path(p: &Path) -> Result<(), Error> {
     }
     Ok(())
 }
+/// Create missing path components as private directories.
+///
+/// # Errors
+///
+/// Returns `state_conflict` for filesystem failures or a non-directory destination.
+/// Passes through path validation, recursive directory creation and directory sync
+/// errors (`state_conflict`).
 pub fn private_dir(p: &Path) -> Result<(), Error> {
     plain_path(p)?;
     if !exists(p)? {
-        if let Some(parent) = p.parent() {
+        let parent = p.parent();
+        if let Some(parent) = parent {
             private_dir(parent)?;
         }
         match fs::DirBuilder::new().mode(0o700).create(p) {
-            Ok(()) => sync_dir(p.parent().unwrap())?,
+            Ok(()) => {
+                if let Some(parent) = parent {
+                    sync_dir(parent)?;
+                }
+            }
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(e) => return Err(io_error(e)),
+            Err(e) => return Err(io_error(&e)),
         }
     }
-    if !fs::symlink_metadata(p).map_err(io_error)?.is_dir() {
+    if !fs::symlink_metadata(p).map_err(|e| io_error(&e))?.is_dir() {
         return Err(conflict("State directory is not an ordinary directory."));
     }
     Ok(())
 }
 fn verify_private_dir(p: &Path) -> Result<(), Error> {
     plain_path(p)?;
-    let m = fs::symlink_metadata(p).map_err(io_error)?;
-    if !m.is_dir() || m.uid() != unsafe { libc::geteuid() } || m.mode() & 0o777 != 0o700 {
+    let m = fs::symlink_metadata(p).map_err(|e| io_error(&e))?;
+    if !m.is_dir() || m.uid() != rustix::process::geteuid().as_raw() || m.mode() & 0o777 != 0o700 {
         return Err(conflict(
             "Recovery directory must be owned by this user with mode 0700; restore its private permissions.",
         ));
@@ -495,15 +560,15 @@ fn secure_dir(p: &Path) -> Result<(), Error> {
     private_dir(p)?;
     verify_private_dir(p)
 }
-pub fn secure_file(p: &Path) -> Result<File, Error> {
+pub(crate) fn secure_file(p: &Path) -> Result<File, Error> {
     let f = OpenOptions::new()
         .read(true)
-        .custom_flags(libc::O_NOFOLLOW)
+        .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits().cast_signed())
         .open(p)
-        .map_err(io_error)?;
-    let m = f.metadata().map_err(io_error)?;
+        .map_err(|e| io_error(&e))?;
+    let m = f.metadata().map_err(|e| io_error(&e))?;
     if !m.is_file()
-        || m.uid() != unsafe { libc::geteuid() }
+        || m.uid() != rustix::process::geteuid().as_raw()
         || m.permissions().mode() & 0o077 != 0
         || m.nlink() != 1
     {
@@ -513,6 +578,14 @@ pub fn secure_file(p: &Path) -> Result<File, Error> {
     }
     Ok(f)
 }
+/// Read a setup journal and validate its schema and recorded evidence.
+///
+/// # Errors
+///
+/// Returns `state_conflict` for filesystem failures, malformed or unsupported
+/// journals, inconsistent paths or identity, or invalid adoption evidence. Passes
+/// through path, directory, secure file and schema validation errors
+/// (`state_conflict`).
 pub fn load(p: &Path) -> Result<Setup, Error> {
     plain_path(p)?;
     verify_private_dir(
@@ -521,7 +594,7 @@ pub fn load(p: &Path) -> Result<Setup, Error> {
     )?;
     let mut f = secure_file(p)?;
     let mut bytes = Vec::new();
-    std::io::Read::read_to_end(&mut f, &mut bytes).map_err(io_error)?;
+    std::io::Read::read_to_end(&mut f, &mut bytes).map_err(|e| io_error(&e))?;
     let raw: serde_json::Value = serde_json::from_slice(&bytes).map_err(|_| {
         conflict(
             "Malformed or unsupported setup journal; restore the recorded state and use a compatible WeForge version before resuming.",
@@ -562,11 +635,14 @@ pub fn load(p: &Path) -> Result<Setup, Error> {
     if setup.origin == Origin::Adopted {
         plain_path(&setup.path)?;
         plain_path(&setup.parent)?;
-        if fs::canonicalize(&setup.path).map_err(io_error)? != setup.path
-            || fs::canonicalize(&setup.parent).map_err(io_error)? != setup.parent
+        if fs::canonicalize(&setup.path).map_err(|e| io_error(&e))? != setup.path
+            || fs::canonicalize(&setup.parent).map_err(|e| io_error(&e))? != setup.parent
             || setup.directory.is_none()
             || setup.git_directory.is_none()
-            || setup.branch.as_ref().is_none_or(|b| b.is_empty())
+            || setup
+                .branch
+                .as_ref()
+                .is_none_or(std::string::String::is_empty)
         {
             return Err(conflict(
                 "Adoption journal paths or ownership evidence are invalid; restore the original record.",
@@ -731,11 +807,15 @@ fn validate_confirmation(confirmation: &SeedConfirmation) -> Result<(), Error> {
 }
 
 /// The status `url` is recorded verbatim: it must only be present and bounded.
-pub fn valid_confirmation_url(url: &str) -> bool {
+pub(crate) fn valid_confirmation_url(url: &str) -> bool {
     !url.is_empty() && url.len() <= MAX_CONFIRMATION_URL_BYTES
 }
-pub const MAX_CONFIRMATION_URL_BYTES: usize = 4096;
+pub(crate) const MAX_CONFIRMATION_URL_BYTES: usize = 4096;
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "one recovery-sensitive flow, kept in one piece rather than split to meet a line count"
+)]
 fn validate_action_records(setup: &Setup) -> Result<(), Error> {
     for (path, record) in &setup.scaffold {
         if record
@@ -860,8 +940,7 @@ fn validate_seed_target(target: &SeedTarget, setup: &Setup) -> Result<(), Error>
         || !valid_public_object_id(&target.initial_commit)
         || !target.branch.starts_with("refs/heads/")
         || !::radicle::identity::Did::from_str(&format!("did:key:{}", target.creator_nid))
-            .map(|did| did.to_string() == format!("did:key:{}", target.creator_nid))
-            .unwrap_or(false)
+            .is_ok_and(|did| did.to_string() == format!("did:key:{}", target.creator_nid))
     {
         return Err(conflict(
             "Public immutable target does not match the recorded project; restore the original record.",
@@ -890,7 +969,7 @@ fn valid_branch_name(value: &str) -> bool {
                 && !part.is_empty()
                 && !part.starts_with('.')
                 && !part.ends_with('.')
-                && !part.ends_with(".lock")
+                && Path::new(part).extension() != Some(std::ffi::OsStr::new("lock"))
         })
 }
 
@@ -916,50 +995,59 @@ fn invalid_action(path: &str) -> Error {
         "Malformed or unsupported scaffold action for {path}; use a compatible WeForge version and restore the original journal."
     ))
 }
+/// Atomically replace a record with a synced private file.
+///
+/// # Errors
+///
+/// Returns `state_conflict` when the record has no parent or a filesystem operation
+/// fails. Passes through parent path validation and directory sync errors
+/// (`state_conflict`).
 pub fn atomic_write(p: &Path, bytes: &[u8]) -> Result<(), Error> {
     let parent = p
         .parent()
         .ok_or_else(|| conflict("Record has no parent."))?;
     plain_path(parent)?;
-    let mut temp = tempfile::NamedTempFile::new_in(parent).map_err(io_error)?;
+    let mut temp = tempfile::NamedTempFile::new_in(parent).map_err(|e| io_error(&e))?;
     temp.as_file()
         .set_permissions(fs::Permissions::from_mode(0o600))
-        .map_err(io_error)?;
-    temp.write_all(bytes).map_err(io_error)?;
-    temp.as_file().sync_all().map_err(io_error)?;
-    temp.persist(p).map_err(|e| io_error(e.error))?;
+        .map_err(|e| io_error(&e))?;
+    temp.write_all(bytes).map_err(|e| io_error(&e))?;
+    temp.as_file().sync_all().map_err(|e| io_error(&e))?;
+    temp.persist(p).map_err(|e| io_error(&e.error))?;
     sync_dir(parent)
 }
-pub fn sync_dir(p: &Path) -> Result<(), Error> {
-    File::open(p).and_then(|f| f.sync_all()).map_err(io_error)
+pub(crate) fn sync_dir(p: &Path) -> Result<(), Error> {
+    File::open(p)
+        .and_then(|f| f.sync_all())
+        .map_err(|e| io_error(&e))
 }
-pub fn sync_file(p: &Path) -> Result<(), Error> {
-    File::open(p).and_then(|f| f.sync_all()).map_err(io_error)
+pub(crate) fn sync_file(p: &Path) -> Result<(), Error> {
+    File::open(p)
+        .and_then(|f| f.sync_all())
+        .map_err(|e| io_error(&e))
 }
 struct LockedFile(File);
 impl Drop for LockedFile {
     fn drop(&mut self) {
         // An unrelated thread may fork while we hold this descriptor. Explicit
         // unlock avoids transient retention by that child before its exec closes it.
-        unsafe {
-            libc::flock(std::os::fd::AsRawFd::as_raw_fd(&self.0), libc::LOCK_UN);
-        }
+        let _ = rustix::fs::flock(&self.0, rustix::fs::FlockOperation::Unlock);
     }
 }
-pub struct Locks {
+pub(crate) struct Locks {
     // Drop in reverse acquisition order.
     _operation: LockedFile,
     _installation: LockedFile,
 }
 impl Locks {
-    pub fn acquire(home: &Path, target: &Path) -> Result<Self, Error> {
+    pub(crate) fn acquire(home: &Path, target: &Path) -> Result<Self, Error> {
         let root = root(home);
         secure_dir(&root)?;
         let installation = lock(&root.join("installation-profile.lock"))?;
-        let journal = journal_path(home, target);
         secure_dir(&root.join("operations"))?;
-        secure_dir(journal.parent().unwrap())?;
-        let operation = lock(&journal.parent().unwrap().join("operation.lock"))?;
+        let operation = operation_dir(home, target);
+        secure_dir(&operation)?;
+        let operation = lock(&operation.join("operation.lock"))?;
         Ok(Self {
             _installation: installation,
             _operation: operation,
@@ -983,12 +1071,12 @@ fn open_lock(p: &Path) -> Result<File, Error> {
         .create(true)
         .truncate(false)
         .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW)
+        .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits().cast_signed())
         .open(p)
-        .map_err(io_error)?;
-    let m = f.metadata().map_err(io_error)?;
+        .map_err(|e| io_error(&e))?;
+    let m = f.metadata().map_err(|e| io_error(&e))?;
     if !m.is_file()
-        || m.uid() != unsafe { libc::geteuid() }
+        || m.uid() != rustix::process::geteuid().as_raw()
         || m.mode() & 0o077 != 0
         || m.nlink() != 1
     {
@@ -999,23 +1087,16 @@ fn open_lock(p: &Path) -> Result<File, Error> {
 /// flock is nonblocking and releases when the last descriptor closes or the
 /// process dies. `Ok(false)` means another holder has it.
 fn try_lock(f: &File) -> Result<bool, Error> {
-    if unsafe {
-        libc::flock(
-            std::os::fd::AsRawFd::as_raw_fd(f),
-            libc::LOCK_EX | libc::LOCK_NB,
-        )
-    } == 0
-    {
-        return Ok(true);
-    }
-    let e = std::io::Error::last_os_error();
-    if e.kind() == std::io::ErrorKind::WouldBlock {
-        Ok(false)
-    } else {
-        Err(Error::new(
+    match rustix::fs::flock(f, rustix::fs::FlockOperation::NonBlockingLockExclusive) {
+        Ok(()) => Ok(true),
+        Err(rustix::io::Errno::WOULDBLOCK) => Ok(false),
+        Err(e) => Err(Error::new(
             crate::report::ErrorCode::UnsupportedEnvironment,
-            format!("Required advisory locking is unavailable: {e}"),
-        ))
+            format!(
+                "Required advisory locking is unavailable: {}",
+                std::io::Error::from(e)
+            ),
+        )),
     }
 }
 /// Held while this user's toolchain changes.
@@ -1025,6 +1106,12 @@ pub struct ToolchainLock {
 /// Wait for the per-user toolchain lock so concurrent runs serialize: the
 /// later run then finds the earlier run's work done. Cancellation and `wait`
 /// bound the wait.
+///
+/// # Errors
+///
+/// Returns `busy` when another process still holds the lock after the wait. Passes
+/// through directory and lock file errors (`state_conflict`), unavailable advisory
+/// locking (`unsupported_environment`) and cancellation (`interrupted`).
 pub fn toolchain_lock(
     home: &Path,
     processes: &crate::process::Processes,
@@ -1050,27 +1137,24 @@ pub fn toolchain_lock(
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
 }
-pub fn publish(from: &Path, to: &Path) -> Result<(), Error> {
+pub(crate) fn publish(from: &Path, to: &Path) -> Result<(), Error> {
     let from = std::ffi::CString::new(from.as_os_str().as_bytes())
         .map_err(|_| conflict("Invalid temporary path."))?;
     let to = std::ffi::CString::new(to.as_os_str().as_bytes())
         .map_err(|_| conflict("Invalid target path."))?;
-    #[cfg(target_os = "linux")]
-    let result = unsafe {
-        libc::renameat2(
-            libc::AT_FDCWD,
-            from.as_ptr(),
-            libc::AT_FDCWD,
-            to.as_ptr(),
-            libc::RENAME_NOREPLACE,
-        )
-    };
-    #[cfg(target_os = "macos")]
-    let result = unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_EXCL) };
+    // renameat2(RENAME_NOREPLACE) on Linux, renameatx_np(RENAME_EXCL) on macOS.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let result = rustix::fs::renameat_with(
+        rustix::fs::CWD,
+        &from,
+        rustix::fs::CWD,
+        &to,
+        rustix::fs::RenameFlags::NOREPLACE,
+    )
+    .map_err(std::io::Error::from);
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-    let result = -1;
-    if result != 0 {
-        let e = std::io::Error::last_os_error();
+    let result: std::io::Result<()> = Err(std::io::ErrorKind::Unsupported.into());
+    if let Err(e) = result {
         return Err(Error::new(
             if e.kind() == std::io::ErrorKind::AlreadyExists {
                 crate::report::ErrorCode::PathConflict
@@ -1083,4 +1167,27 @@ pub fn publish(from: &Path, to: &Path) -> Result<(), Error> {
         ));
     }
     Ok(())
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::{LockedFile, open_lock, try_lock};
+
+    #[test]
+    fn dropping_a_held_lock_releases_it_while_a_duplicate_descriptor_stays_open() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("operation.lock");
+        let held = open_lock(&path).unwrap();
+        assert!(try_lock(&held).unwrap());
+        // A child forked while the lock is held keeps a duplicate like this one.
+        let inherited = held.try_clone().unwrap();
+        drop(LockedFile(held));
+        let next = open_lock(&path).unwrap();
+        assert!(
+            try_lock(&next).unwrap(),
+            "the explicit unlock must release a lock a duplicate descriptor still shares"
+        );
+        drop(inherited);
+    }
 }

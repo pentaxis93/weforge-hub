@@ -10,9 +10,10 @@ pub const CONFIG_ENV: &str = "WEFORGE_REGISTRY_CONFIG";
 pub const RETIRED_CONFIG_ENV: &str = "WEFORGE_DEV_SEED_CONFIG";
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(180);
 pub const PRODUCTION_URL: &str = "https://seed.weforge.build/registry/v1";
+const PRODUCTION_HOST: &str = "seed.weforge.build";
 pub const PRODUCTION_SEED_NID: &str = "z6MkusZXALaFL46hkVKbJEXNV3VHz3yd2qNBdD6t6rt8RHo2";
 pub const PRODUCTION_SEED_ADDRESS: &str = "seed.weforge.build:8776";
-pub const MAX_CONFIG_BYTES: usize = 16 * 1024;
+pub(crate) const MAX_CONFIG_BYTES: usize = 16 * 1024;
 const PATH_SUFFIX: &str = "/registry/v1";
 
 /// The effective endpoint recorded with a public operation.
@@ -41,11 +42,24 @@ struct ConfigFile {
 }
 
 impl RegistryConfig {
+    #[must_use]
     pub fn production() -> Self {
-        Self::new(PRODUCTION_URL, PRODUCTION_SEED_NID, PRODUCTION_SEED_ADDRESS)
-            .expect("built-in registry values are valid")
+        Self {
+            binding: RegistryBinding {
+                url: PRODUCTION_URL.to_owned(),
+                host: PRODUCTION_HOST.to_owned(),
+                seed_nid: PRODUCTION_SEED_NID.to_owned(),
+                seed_address: PRODUCTION_SEED_ADDRESS.to_owned(),
+            },
+            loopback: false,
+        }
     }
 
+    /// Validate an endpoint and its seed identity and address.
+    ///
+    /// # Errors
+    ///
+    /// Returns `invalid_input` when the URL, node ID or seed address is invalid.
     pub fn new(url: &str, seed_nid: &str, seed_address: &str) -> Result<Self, Error> {
         let (url, host, loopback) = parse_url(url).ok_or_else(|| {
             invalid("Registry url must be https://<host>/…/registry/v1 without credentials, query, fragment or trailing slash; http is allowed only for http://127.0.0.1.")
@@ -72,11 +86,20 @@ impl RegistryConfig {
     }
 
     /// A recorded binding is valid only if validating its values reproduces it.
+    #[must_use]
     pub fn from_binding(binding: &RegistryBinding) -> Option<Self> {
         let config = Self::new(&binding.url, &binding.seed_nid, &binding.seed_address).ok()?;
         (config.binding == *binding).then_some(config)
     }
 
+    /// Read and validate an override configuration file.
+    ///
+    /// # Errors
+    ///
+    /// Returns `invalid_input` for a relative path, non-file, oversized or malformed
+    /// configuration, unknown fields or unsupported version; `missing_prerequisite`
+    /// when the file cannot be inspected or read. Passes through endpoint validation
+    /// errors (`invalid_input`).
     pub fn from_path(path: &Path) -> Result<Self, Error> {
         if !path.is_absolute() {
             return Err(invalid(&format!(
@@ -118,28 +141,40 @@ impl RegistryConfig {
         Self::new(&file.url, &file.seed_nid, &file.seed_address)
     }
 
+    #[must_use]
     pub fn binding(&self) -> &RegistryBinding {
         &self.binding
     }
+    #[must_use]
     pub fn url(&self) -> &str {
         &self.binding.url
     }
+    #[must_use]
     pub fn host(&self) -> &str {
         &self.binding.host
     }
+    #[must_use]
     pub fn seed_nid(&self) -> &str {
         &self.binding.seed_nid
     }
+    #[must_use]
     pub fn seed_address(&self) -> &str {
         &self.binding.seed_address
     }
     /// True only for the `http://127.0.0.1` development override.
+    #[must_use]
     pub fn is_loopback(&self) -> bool {
         self.loopback
     }
 }
 
 /// Resolve the configuration one invocation uses.
+///
+/// # Errors
+///
+/// Returns `invalid_input` when the retired configuration variable is set. Passes
+/// through `RegistryConfig::from_path` errors (`invalid_input`,
+/// `missing_prerequisite`) when a file override is selected.
 pub fn effective(
     inline: Option<&RegistryConfig>,
     path: Option<&Path>,
@@ -159,6 +194,12 @@ pub fn effective(
     }
 }
 
+/// Parse a positive timeout with an ms, s, m or h suffix.
+///
+/// # Errors
+///
+/// Returns `invalid_input` for missing or unsupported suffixes, non-digit values,
+/// zero, overflow or a duration beyond the monotonic clock range.
 pub fn parse_timeout(value: &str) -> Result<Duration, Error> {
     let (digits, multiplier) = if let Some(value) = value.strip_suffix("ms") {
         (value, 1u64)

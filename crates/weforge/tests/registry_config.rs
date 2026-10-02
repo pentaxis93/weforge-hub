@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used)]
+
 use std::{fs, os::unix::fs::symlink, time::Duration};
 use weforge::registry::config::{
     self, DEFAULT_TIMEOUT, PRODUCTION_SEED_ADDRESS, PRODUCTION_SEED_NID, PRODUCTION_URL,
@@ -5,6 +7,17 @@ use weforge::registry::config::{
 };
 
 const NID: &str = "z6MkiTDW6PdrfSXBWtaCfC6aPt7FrmW1xv8GtYRqGbZ83TWj";
+
+#[test]
+fn production_configuration_is_the_parsed_built_in_values() {
+    use weforge::registry::config::{
+        PRODUCTION_SEED_ADDRESS, PRODUCTION_SEED_NID, PRODUCTION_URL, RegistryConfig,
+    };
+    assert_eq!(
+        RegistryConfig::new(PRODUCTION_URL, PRODUCTION_SEED_NID, PRODUCTION_SEED_ADDRESS).unwrap(),
+        RegistryConfig::production()
+    );
+}
 
 fn write(dir: &tempfile::TempDir, body: &str) -> std::path::PathBuf {
     let path = dir.path().join("registry.json");

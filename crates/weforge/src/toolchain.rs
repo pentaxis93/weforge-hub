@@ -47,9 +47,15 @@ pub struct Toolchain {
 }
 
 /// `weforge tools`: install or repair the toolchain and report each tool.
-pub fn run(request: ToolsRequest, env: &mut Environment) -> Result<(Report, i32), Error> {
+///
+/// # Errors
+///
+/// Returns `state_conflict` when HOME cannot be canonicalized and passes through
+/// `interrupted` from toolchain convergence. Other convergence errors are returned
+/// in the report with their exit status.
+pub fn run(request: &ToolsRequest, env: &mut Environment) -> Result<(Report, i32), Error> {
     env.automated = request.json || !env.interactive;
-    let home = fs::canonicalize(&env.home).map_err(state::io_error)?;
+    let home = fs::canonicalize(&env.home).map_err(|e| state::io_error(&e))?;
     let mut toolchain = Toolchain::default();
     match ensure(env, &home, true, &mut toolchain) {
         Ok(_) => Ok((
@@ -87,6 +93,12 @@ struct Selection {
     installed: BTreeSet<String>,
 }
 
+/// Converge the required tools using the embedded manifest.
+///
+/// # Errors
+///
+/// Passes through manifest errors (`tool_verification_failed`) and `ensure_with`
+/// errors from tool discovery, installation, validation and locking.
 pub fn ensure(
     env: &Environment,
     home: &Path,
@@ -96,6 +108,14 @@ pub fn ensure(
     ensure_with(&tools::manifest()?, env, home, allow_install, report)
 }
 
+/// Converge the required tools and record their outcomes.
+///
+/// # Errors
+///
+/// Passes through convergence errors: `missing_prerequisite` when required tools are
+/// absent and installation is disabled, tool discovery, installation and validation
+/// errors, lock errors (`busy`, `state_conflict`, `unsupported_environment`) and
+/// cancellation (`interrupted`).
 pub fn ensure_with(
     manifest: &ToolchainManifest,
     env: &Environment,
@@ -194,7 +214,7 @@ fn converge(
             install_artifact_tools(manifest, env, home, selection, warnings)?;
         }
     }
-    let paths = tools::validate_composed_with(selection.paths.clone(), accepted, processes)?.paths;
+    let paths = tools::validate_composed_with(&selection.paths, accepted, processes)?.paths;
     if let Some(warning) = shadowing(&path, &paths["rad-artifact"], processes)? {
         warnings.push(warning);
     }
@@ -249,7 +269,7 @@ fn install_system_prerequisites(
     let host = crate::setup::detect_host(&env.cwd, env)?;
     let command = crate::platform::prerequisite_command(
         host.platform,
-        unsafe { libc::geteuid() } == 0,
+        rustix::process::geteuid().is_root(),
         env.automated,
     )?;
     let args: Vec<_> = command.args.iter().map(String::as_str).collect();
@@ -314,7 +334,7 @@ fn install_artifact_tools(
 }
 
 /// `rad artifact` in the user's shell runs the first `rad-artifact` on their
-/// PATH. Name it when it is not the one WeForge selected.
+/// PATH. Name it when it is not the one `WeForge` selected.
 fn shadowing(
     path: &OsStr,
     selected: &Path,

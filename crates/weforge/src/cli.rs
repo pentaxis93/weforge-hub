@@ -57,6 +57,10 @@ enum Command {
         options: Options,
     },
     /// Remove a repository from the WeForge seed. Your local repository and other nodes' copies are not changed.
+    #[expect(
+        clippy::doc_markdown,
+        reason = "clap uses this documentation verbatim as command help"
+    )]
     Remove {
         /// Repository ID (rad:z…); defaults to the repository of the current checkout.
         rid: Option<String>,
@@ -84,6 +88,10 @@ enum Command {
     },
 }
 #[derive(Args, Default)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent yes-or-no choices, each its own flag"
+)]
 struct Options {
     #[arg(long, conflicts_with = "public")]
     private: bool,
@@ -113,6 +121,7 @@ struct Options {
     timeout: Option<String>,
 }
 impl Cli {
+    #[must_use]
     pub fn invocation(self) -> Invocation {
         let (name, o) = match self.command {
             Command::New { name, options } => (Some(name), options),
@@ -154,7 +163,7 @@ impl Cli {
         })
     }
 }
-pub fn validate_name(name: &str) -> Result<(), Error> {
+pub(crate) fn validate_name(name: &str) -> Result<(), Error> {
     // Native ProjectName rules at Heartwood 7e1cb406, plus single-component safety.
     if name.is_empty()
         || name.len() > 255
@@ -170,7 +179,7 @@ pub fn validate_name(name: &str) -> Result<(), Error> {
     }
     Ok(())
 }
-pub fn validate_alias(alias: &str) -> Result<(), Error> {
+pub(crate) fn validate_alias(alias: &str) -> Result<(), Error> {
     if alias.is_empty()
         || alias.len() > 32
         || alias

@@ -1,5 +1,6 @@
 #![allow(dead_code)]
 
+use std::fmt::Write as _;
 use std::{
     io::{Read, Write},
     net::{TcpListener, TcpStream},
@@ -76,10 +77,10 @@ impl StubRegistry {
                     Ok((stream, _)) => {
                         let requests = shared_requests.clone();
                         let handler = handler.clone();
-                        thread::spawn(move || serve(stream, requests, handler));
+                        thread::spawn(move || serve(stream, &requests, &handler));
                     }
                     Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                        thread::sleep(Duration::from_millis(10))
+                        thread::sleep(Duration::from_millis(10));
                     }
                     Err(error) => panic!("stub accept: {error}"),
                 }
@@ -119,8 +120,8 @@ impl Drop for StubRegistry {
 
 fn serve(
     mut stream: TcpStream,
-    requests: Arc<Mutex<Vec<Recorded>>>,
-    handler: Arc<Mutex<impl FnMut(&Recorded) -> Script>>,
+    requests: &Mutex<Vec<Recorded>>,
+    handler: &Mutex<impl FnMut(&Recorded) -> Script>,
 ) {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
     let mut bytes = Vec::new();
@@ -180,24 +181,25 @@ fn serve(
     requests.lock().unwrap().push(request.clone());
     let script = handler.lock().unwrap()(&request);
     match script {
-        Script::Respond { status, body } => write_response(&mut stream, status, body, &[]),
+        Script::Respond { status, body } => write_response(&mut stream, status, &body, &[]),
         Script::RespondWithHeaders {
             status,
             body,
             headers,
-        } => write_response(&mut stream, status, body, &headers),
+        } => write_response(&mut stream, status, &body, &headers),
         Script::Close => {}
         Script::Hang(duration) => thread::sleep(duration),
     }
 }
 
-fn write_response(stream: &mut TcpStream, status: u16, body: String, headers: &[(String, String)]) {
+fn write_response(stream: &mut TcpStream, status: u16, body: &str, headers: &[(String, String)]) {
     let mut head = format!(
         "HTTP/1.1 {status} Stub\r\nContent-Type: application/json\r\nCache-Control: no-store\r\nContent-Length: {}\r\nConnection: close\r\n",
         body.len()
     );
     for (name, value) in headers {
-        head.push_str(&format!("{name}: {value}\r\n"));
+        // Writing to a String cannot fail.
+        let _ = write!(head, "{name}: {value}\r\n");
     }
     head.push_str("\r\n");
     let _ = stream.write_all(head.as_bytes());

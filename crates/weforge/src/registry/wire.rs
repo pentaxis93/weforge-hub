@@ -5,8 +5,8 @@ use std::{collections::BTreeMap, fmt, str::FromStr};
 use serde::{Deserialize, de::DeserializeOwned};
 
 pub const NAMESPACE: &str = "registry-v1@weforge.build";
-pub const SCHEME: &str = "WeForge-SSHSIG";
-pub const MAX_AUTHORIZATION_BYTES: usize = 2048;
+pub(crate) const SCHEME: &str = "WeForge-SSHSIG";
+pub(crate) const MAX_AUTHORIZATION_BYTES: usize = 2048;
 pub const MAX_BODY_BYTES: usize = 16 * 1024;
 pub const MAX_STATUS_BYTES: usize = 1024 * 1024;
 
@@ -17,7 +17,7 @@ pub enum Action {
 }
 
 impl Action {
-    pub fn as_str(self) -> &'static str {
+    pub(crate) fn as_str(self) -> &'static str {
         match self {
             Self::Add => "add",
             Self::Remove => "remove",
@@ -29,6 +29,7 @@ impl Action {
 pub struct Challenge([u8; 32]);
 
 impl Challenge {
+    #[must_use]
     pub fn from_bytes(bytes: [u8; 32]) -> Self {
         Self(bytes)
     }
@@ -63,6 +64,7 @@ impl FromStr for Challenge {
     }
 }
 
+#[must_use]
 pub fn signed_text(host: &str, action: Action, rid: &str, challenge: &Challenge) -> Vec<u8> {
     format!(
         "weforge-registry-v1\nhost {host}\naction {}\nrid {rid}\nchallenge {challenge}\n",
@@ -71,18 +73,19 @@ pub fn signed_text(host: &str, action: Action, rid: &str, challenge: &Challenge)
     .into_bytes()
 }
 
+#[must_use]
 pub fn authorization(challenge: &Challenge, signature_base64: &str) -> Option<String> {
     let header = format!("{SCHEME} challenge=\"{challenge}\", signature=\"{signature_base64}\"");
     (header.len() <= MAX_AUTHORIZATION_BYTES).then_some(header)
 }
 
+#[must_use]
 pub fn status_query(creator_nid: &str, branch: &str, initial_commit: &str) -> String {
-    let mut url = reqwest::Url::parse("http://query.invalid/").expect("static URL");
-    url.query_pairs_mut()
+    form_urlencoded::Serializer::new(String::new())
         .append_pair("creator_nid", creator_nid)
         .append_pair("branch", branch)
-        .append_pair("initial_commit", initial_commit);
-    url.query().unwrap_or_default().to_owned()
+        .append_pair("initial_commit", initial_commit)
+        .finish()
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -168,6 +171,7 @@ pub enum PredicateCode {
 }
 
 impl PredicateCode {
+    #[must_use]
     pub fn as_str(&self) -> &'static str {
         match self {
             Self::ContentUnavailable => "content-unavailable",
@@ -267,6 +271,7 @@ fn broken<T>(detail: &str) -> Reply<T> {
     }
 }
 
+#[must_use]
 pub fn classify_challenge(status: u16, body: &[u8]) -> Reply<Challenge> {
     if status != 201 {
         return classify_non_success(status, body);
@@ -280,6 +285,7 @@ pub fn classify_challenge(status: u16, body: &[u8]) -> Reply<Challenge> {
     }
 }
 
+#[must_use]
 pub fn classify_add(status: u16, body: &[u8], rid: &str, signer: &str) -> Reply<Added> {
     if status != 200 {
         return classify_non_success(status, body);
@@ -295,6 +301,7 @@ pub fn classify_add(status: u16, body: &[u8], rid: &str, signer: &str) -> Reply<
     })
 }
 
+#[must_use]
 pub fn classify_remove(status: u16, body: &[u8], rid: &str, signer: &str) -> Reply<Removed> {
     if status != 200 {
         return classify_non_success(status, body);
@@ -310,6 +317,7 @@ pub fn classify_remove(status: u16, body: &[u8], rid: &str, signer: &str) -> Rep
     })
 }
 
+#[must_use]
 pub fn classify_status(status: u16, body: &[u8], with_target: bool) -> Reply<Status> {
     if status != 200 {
         return match classify_non_success(status, body) {
@@ -396,6 +404,7 @@ fn classify_error<T>(status: u16, body: &[u8]) -> Reply<T> {
     }
 }
 
+#[must_use]
 pub fn sanitize_message(message: &str) -> String {
     message
         .chars()

@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used)]
+
 mod support;
 use std::{fs, os::unix::fs::PermissionsExt};
 use tempfile::TempDir;
@@ -5,7 +7,7 @@ use weforge::radicle::{self, ProfileState, SignerState};
 
 const ARTIFACT_SOURCE: &str = "/tmp/weforge-radicle-artifact-0.20.0-verify";
 
-/// The verified 0.20.0 Linux x86_64 pair as `rad-artifact` and
+/// The verified 0.20.0 Linux `x86_64` pair as `rad-artifact` and
 /// `rad-artifact-node`, checked against the manifest's pins.
 fn artifact_bin() -> TempDir {
     let manifest = weforge::tools::manifest().unwrap();
@@ -1097,6 +1099,7 @@ fn append_existing_private_end_to_end_1_10_3() {
     );
 }
 
+#[expect(clippy::too_many_lines, reason = "one scenario, read top to bottom")]
 fn private_end_to_end(version: &str) {
     use std::time::{Duration, Instant};
     use weforge::{
@@ -1179,7 +1182,7 @@ fn private_end_to_end(version: &str) {
             json: true,
             ..Default::default()
         };
-        env.cwd = work.clone();
+        env.cwd.clone_from(&work);
         env.fault_hook = Some(Box::new(move |b, _| {
             if format!("{b:?}") == boundary {
                 Err(Error::interrupted())
@@ -1199,7 +1202,7 @@ fn private_end_to_end(version: &str) {
         assert_eq!(ready.status, "ready");
         assert_eq!(ready.rid, before.rid);
         let p = work.join(&name);
-        env.cwd = p.clone();
+        env.cwd.clone_from(&p);
         assert_eq!(
             run(
                 SetupRequest {
@@ -1329,7 +1332,7 @@ fn private_end_to_end(version: &str) {
             let collision = run(request.clone(), &mut env).unwrap_err();
             assert_eq!(collision.code, "state_conflict");
             assert!(collision.message.contains("choose another name"));
-            env.cwd = p.clone();
+            env.cwd.clone_from(&p);
         }
         // A later owner's public visibility is preserved, never restored to private.
         if index == 0 {
@@ -1488,6 +1491,7 @@ fn managed_artifact_tools_resolve_through_rad_plugin_dispatch() {
 
 #[test]
 #[ignore = "starts native Radicle and artifact daemons in a disposable profile"]
+#[expect(clippy::too_many_lines, reason = "one scenario, read top to bottom")]
 fn offline_artifact_seed_and_download_round_trip() {
     use std::time::{Duration, Instant};
     use weforge::{

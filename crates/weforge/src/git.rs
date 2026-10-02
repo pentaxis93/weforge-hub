@@ -5,14 +5,12 @@ use crate::{
     setup::{Boundary, Environment},
     state::{self, CommitTransaction, ScaffoldAction, ScaffoldPath, Setup, Transition},
 };
+use rustix::fs::{AtFlags, Mode, OFlags};
 use std::{
     ffi::{CString, OsStr},
     fs::{File, OpenOptions},
     io::{Read, Write},
-    os::{
-        fd::{AsRawFd, FromRawFd},
-        unix::fs::{MetadataExt, OpenOptionsExt},
-    },
+    os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
 };
 
@@ -30,15 +28,15 @@ fn output(
     let directory = OwnedDirectory::git(setup)?;
     // These commands operate on objects and explicit index entries only. Keep
     // Git's setup_work_tree from chdir-ing back through the mutable root path.
-    let mut argv = vec![
+    let mut arguments = vec![
         "--git-dir=.",
         "--work-tree=.",
         "-c",
         "core.hooksPath=/dev/null",
     ];
-    argv.extend_from_slice(args);
+    arguments.extend_from_slice(args);
     env.processes
-        .git_in_directory(&directory.file, &argv, index)
+        .git_in_directory(&directory.file, &arguments, index)
 }
 fn git(
     env: &Environment,
@@ -262,9 +260,13 @@ impl OwnedDirectory {
         state::plain_path(&setup.path.join(".git/config"))?;
         let file = OpenOptions::new()
             .read(true)
-            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+            .custom_flags(
+                (OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC)
+                    .bits()
+                    .cast_signed(),
+            )
             .open(&setup.path)
-            .map_err(state::io_error)?;
+            .map_err(|e| state::io_error(&e))?;
         let root = Self { file };
         root.verify_identity(setup.directory.as_ref())?;
         let git = root.child(".git")?;
@@ -272,7 +274,7 @@ impl OwnedDirectory {
         Ok(git)
     }
     fn verify_identity(&self, expected: Option<&state::FileIdentity>) -> Result<(), Error> {
-        let m = self.file.metadata().map_err(state::io_error)?;
+        let m = self.file.metadata().map_err(|e| state::io_error(&e))?;
         if expected.is_none_or(|e| e.device != m.dev() || e.inode != m.ino()) {
             return Err(conflict());
         }
@@ -284,73 +286,57 @@ impl OwnedDirectory {
         }
         CString::new(name).map_err(|_| conflict())
     }
-    fn open(&self, name: &str, flags: i32) -> Result<File, std::io::Error> {
+    fn open(&self, name: &str, flags: OFlags) -> Result<File, std::io::Error> {
         let name = Self::name(name).map_err(std::io::Error::other)?;
-        let fd = unsafe {
-            libc::openat(
-                self.file.as_raw_fd(),
-                name.as_ptr(),
-                flags | libc::O_NOFOLLOW | libc::O_CLOEXEC,
-                0o600,
-            )
-        };
-        if fd < 0 {
-            return Err(std::io::Error::last_os_error());
-        }
-        Ok(unsafe { File::from_raw_fd(fd) })
+        Ok(File::from(rustix::fs::openat(
+            &self.file,
+            &name,
+            flags | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::from_raw_mode(0o600),
+        )?))
     }
     fn child(&self, name: &str) -> Result<Self, Error> {
         Ok(Self {
             file: self
-                .open(name, libc::O_RDONLY | libc::O_DIRECTORY)
-                .map_err(state::io_error)?,
+                .open(name, OFlags::RDONLY | OFlags::DIRECTORY)
+                .map_err(|e| state::io_error(&e))?,
         })
     }
     fn read(&self, name: &str) -> Result<Option<Vec<u8>>, Error> {
-        let mut file = match self.open(name, libc::O_RDONLY | libc::O_NONBLOCK) {
+        let mut file = match self.open(name, OFlags::RDONLY | OFlags::NONBLOCK) {
             Ok(file) => file,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(_) => return Err(conflict()),
         };
-        if !file.metadata().map_err(state::io_error)?.is_file() {
+        if !file.metadata().map_err(|e| state::io_error(&e))?.is_file() {
             return Err(conflict());
         }
         let mut bytes = Vec::new();
-        file.read_to_end(&mut bytes).map_err(state::io_error)?;
+        file.read_to_end(&mut bytes)
+            .map_err(|e| state::io_error(&e))?;
         Ok(Some(bytes))
     }
     fn create(&self, name: &str) -> Result<File, Error> {
-        self.open(name, libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL)
+        self.open(name, OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL)
             .map_err(|_| conflict())
     }
     fn same_entry(&self, name: &str, file: &File) -> Result<bool, Error> {
         let name = Self::name(name)?;
-        let mut stat = std::mem::MaybeUninit::<libc::stat>::uninit();
-        if unsafe {
-            libc::fstatat(
-                self.file.as_raw_fd(),
-                name.as_ptr(),
-                stat.as_mut_ptr(),
-                libc::AT_SYMLINK_NOFOLLOW,
-            )
-        } < 0
-        {
+        let Ok(entry) = rustix::fs::statat(&self.file, &name, AtFlags::SYMLINK_NOFOLLOW) else {
             return Ok(false);
-        }
-        let stat = unsafe { stat.assume_init() };
-        let held = file.metadata().map_err(state::io_error)?;
-        Ok(stat.st_dev == held.dev() && stat.st_ino == held.ino())
+        };
+        // Compare raw stat fields of one type: on Apple st_dev is i32, while
+        // MetadataExt::dev() is u64.
+        let held = rustix::fs::fstat(file).map_err(state::errno_error)?;
+        Ok(entry.st_dev == held.st_dev && entry.st_ino == held.st_ino)
     }
-    fn unlink(&self, name: &str, flags: i32) -> Result<(), Error> {
+    fn unlink(&self, name: &str, flags: AtFlags) -> Result<(), Error> {
         let name = Self::name(name)?;
-        if unsafe { libc::unlinkat(self.file.as_raw_fd(), name.as_ptr(), flags) } < 0 {
-            return Err(state::io_error(std::io::Error::last_os_error()));
-        }
-        Ok(())
+        rustix::fs::unlinkat(&self.file, &name, flags).map_err(state::errno_error)
     }
 }
-fn index_digest(bytes: &Option<Vec<u8>>) -> Option<String> {
-    bytes.as_deref().map(scaffold::digest)
+fn index_digest(bytes: Option<&[u8]>) -> Option<String> {
+    bytes.map(scaffold::digest)
 }
 struct IndexLock {
     directory: OwnedDirectory,
@@ -378,8 +364,10 @@ impl IndexLock {
     }
     fn publish(&mut self, bytes: &[u8], setup: &Setup, env: &mut Environment) -> Result<(), Error> {
         self.verify()?;
-        self.file.write_all(bytes).map_err(state::io_error)?;
-        self.file.sync_all().map_err(state::io_error)?;
+        self.file
+            .write_all(bytes)
+            .map_err(|e| state::io_error(&e))?;
+        self.file.sync_all().map_err(|e| state::io_error(&e))?;
         env.checkpoint(Boundary::BeforeIndexRename, setup)?;
         let transaction = setup.commit_transaction.as_ref().ok_or_else(conflict)?;
         branch(env, setup)?;
@@ -387,22 +375,24 @@ impl IndexLock {
             return Err(conflict());
         }
         revalidate_append_inputs(setup, env, false)?;
-        if index_digest(&self.index()?) != transaction.old_index_digest {
+        if index_digest(self.index()?.as_deref()) != transaction.old_index_digest {
             return Err(conflict());
         }
         worktree_unchanged(setup, env)?;
-        let fd = self.directory.file.as_raw_fd();
-        if unsafe { libc::renameat(fd, c"index.lock".as_ptr(), fd, c"index".as_ptr()) } < 0 {
-            return Err(state::io_error(std::io::Error::last_os_error()));
-        }
+        let directory = &self.directory.file;
+        rustix::fs::renameat(directory, c"index.lock", directory, c"index")
+            .map_err(state::errno_error)?;
         self.published = true;
-        self.directory.file.sync_all().map_err(state::io_error)
+        self.directory
+            .file
+            .sync_all()
+            .map_err(|e| state::io_error(&e))
     }
 }
 impl Drop for IndexLock {
     fn drop(&mut self) {
         if !self.published && self.verify().is_ok() {
-            let _ = self.directory.unlink("index.lock", 0);
+            let _ = self.directory.unlink("index.lock", AtFlags::empty());
         }
     }
 }
@@ -416,14 +406,13 @@ impl CommitScratch {
     fn create(parent: &OwnedDirectory) -> Result<Self, Error> {
         let name = format!("weforge-commit-{}", uuid::Uuid::new_v4());
         let c_name = OwnedDirectory::name(&name)?;
-        if unsafe { libc::mkdirat(parent.file.as_raw_fd(), c_name.as_ptr(), 0o700) } < 0 {
-            return Err(state::io_error(std::io::Error::last_os_error()));
-        }
-        parent.file.sync_all().map_err(state::io_error)?;
+        rustix::fs::mkdirat(&parent.file, &c_name, Mode::from_raw_mode(0o700))
+            .map_err(state::errno_error)?;
+        parent.file.sync_all().map_err(|e| state::io_error(&e))?;
         Ok(Self {
             directory: parent.child(&name)?,
             parent: OwnedDirectory {
-                file: parent.file.try_clone().map_err(state::io_error)?,
+                file: parent.file.try_clone().map_err(|e| state::io_error(&e))?,
             },
             name,
             files: vec![
@@ -440,20 +429,20 @@ impl CommitScratch {
     fn write(&mut self, name: &str, bytes: &[u8]) -> Result<(), Error> {
         self.files.push(name.into());
         let mut file = self.directory.create(name)?;
-        file.write_all(bytes).map_err(state::io_error)
+        file.write_all(bytes).map_err(|e| state::io_error(&e))
     }
 }
 impl Drop for CommitScratch {
     fn drop(&mut self) {
         for name in &self.files {
-            let _ = self.directory.unlink(name, 0);
+            let _ = self.directory.unlink(name, AtFlags::empty());
         }
         if self
             .parent
             .same_entry(&self.name, &self.directory.file)
             .unwrap_or(false)
         {
-            let _ = self.parent.unlink(&self.name, libc::AT_REMOVEDIR);
+            let _ = self.parent.unlink(&self.name, AtFlags::REMOVEDIR);
         }
     }
 }
@@ -749,6 +738,19 @@ pub(crate) fn verify_starting_head(setup: &Setup, env: &Environment) -> Result<(
     Ok(())
 }
 
+/// Create or recover the recorded setup commit.
+///
+/// # Errors
+///
+/// Returns `state_conflict` when HEAD, the index, generated paths or attribution
+/// conflict with the record; `initial_commit_required` when a required manual commit
+/// is absent; `credential_required` when Git signing fails; and `tool_failed` when
+/// commit creation fails without signing. Passes through filesystem, Git execution,
+/// scaffold validation, journal and checkpoint errors.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one recovery-sensitive flow, kept in one piece rather than split to meet a line count"
+)]
 pub fn ensure_commit(setup: &mut Setup, env: &mut Environment) -> Result<(), Error> {
     verify_starting_head(setup, env)?;
     let current = head(env, setup)?;
@@ -1025,7 +1027,7 @@ pub fn ensure_commit(setup: &mut Setup, env: &mut Environment) -> Result<(), Err
     let tx = CommitTransaction {
         parent: current,
         candidate,
-        old_index_digest: index_digest(&old_index),
+        old_index_digest: index_digest(old_index.as_deref()),
         new_index_digest: scaffold::digest(&bytes),
         new_index: bytes,
     };
@@ -1052,7 +1054,7 @@ fn publish_locked(
     validate_append_transaction(setup, env, tx, &lock.directory)?;
     let reference = branch(env, setup)?;
     let observed = head(env, setup)?;
-    let digest = index_digest(&lock.index()?);
+    let digest = index_digest(lock.index()?.as_deref());
     let published = match &observed {
         Some(h) => ancestor(env, setup, &tx.candidate, h)?,
         None => false,
@@ -1098,12 +1100,12 @@ fn publish_locked(
             return Err(conflict());
         }
     }
-    if index_digest(&lock.index()?) != tx.old_index_digest {
+    if index_digest(lock.index()?.as_deref()) != tx.old_index_digest {
         return Err(conflict());
     }
     lock.publish(&tx.new_index, setup, env)?;
     env.checkpoint(Boundary::IndexPublished, setup)?;
-    if index_digest(&lock.index()?).as_deref() != Some(&tx.new_index_digest) {
+    if index_digest(lock.index()?.as_deref()).as_deref() != Some(&tx.new_index_digest) {
         return Err(conflict());
     }
     // The index readback is anchored to the original directory. Also ensure

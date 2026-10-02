@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used)]
+
 mod support;
 use std::{
     fs,
@@ -855,7 +857,8 @@ fn no_commit_rejects_wrong_scaffold_modes_and_link_targets() {
                 symlink(&f.home, &link).unwrap();
             }
             "executable-readme" => {
-                fs::set_permissions(p.join("README.md"), fs::Permissions::from_mode(0o755)).unwrap()
+                fs::set_permissions(p.join("README.md"), fs::Permissions::from_mode(0o755))
+                    .unwrap();
             }
             _ => {
                 fs::remove_file(p.join("README.md")).unwrap();
@@ -1176,7 +1179,7 @@ fn uncertain_scaffold_accepts_verified_manual_commit_without_overwrite() {
 
 fn adopted_env(f: &Fixture, root: &Path) -> weforge::setup::Environment {
     let mut env = f.env();
-    env.cwd = root.to_owned();
+    root.clone_into(&mut env.cwd);
     env
 }
 fn adopt_pause(f: &Fixture, root: &Path, boundary: Boundary) {
@@ -1209,7 +1212,7 @@ fn default_operation(f: &Fixture, root: &Path, no_commit: bool) -> Setup {
         .success()
         .then(|| git(f, root, &["rev-parse", "HEAD"]));
     let setup = Setup::adopt(
-        root.to_owned(),
+        root,
         f.home.clone(),
         Choices::from_request(&request),
         branch,
@@ -1322,6 +1325,7 @@ fn default_scaffold_journals_and_appends_clean_and_mixed_tracked_guidance() {
 }
 
 #[test]
+#[expect(clippy::too_many_lines, reason = "one scenario, read top to bottom")]
 fn default_adoption_commits_only_suffixes_and_preserves_separate_user_states() {
     let f = Fixture::new();
     let p = independent(&f, true);
@@ -1556,11 +1560,11 @@ fn default_adoption_handles_unborn_automatic_and_manual_prerequisites() {
         } else {
             let ready = outcome.unwrap();
             let head = ready.initial_commit.unwrap();
-            assert!(
+            assert_ne!(
                 f.git(&p, &["show", &format!("{head}:user.txt")])
                     .status
-                    .code()
-                    != Some(0)
+                    .code(),
+                Some(0)
             );
             assert_eq!(git(&f, &p, &["show", ":user.txt"]), "original");
             assert_eq!(fs::read(p.join("user.txt")).unwrap(), b"dirty work\n");
@@ -1967,7 +1971,7 @@ fn default_manual_scaffold_skips_every_exceptional_target_index_flag() {
                 );
             }
             _ => unreachable!(),
-        };
+        }
         let before = fs::read(p.join("AGENTS.md")).unwrap();
         let index = fs::read(p.join(".git/index")).unwrap();
 
@@ -2252,13 +2256,13 @@ fn adopted_no_commit_selects_existing_or_later_user_head_without_staging_guidanc
             before_head
         );
         assert_eq!(fs::read(p.join(".git/index")).unwrap(), index);
-        if !committed {
+        if committed {
+            assert_eq!(outcome.unwrap().status, "ready");
+        } else {
             let error = outcome.unwrap_err();
             assert_eq!(error.code, "initial_commit_required");
             assert!(f.state()["rid"].is_null());
             git(&f, &p, &["commit", "-m", "User first commit"]);
-        } else {
-            assert_eq!(outcome.unwrap().status, "ready");
         }
         let head = git(&f, &p, &["rev-parse", "HEAD"]);
         let index = fs::read(p.join(".git/index")).unwrap();
@@ -2401,9 +2405,12 @@ fn adopted_occupied_guidance_skips_persist_without_following_unsafe_paths() {
             "dangling-link" => symlink("absent", p.join(path)).unwrap(),
             "directory-leaf" => fs::create_dir(p.join(path)).unwrap(),
             "fifo" => {
-                use std::os::unix::ffi::OsStrExt;
-                let name = std::ffi::CString::new(p.join(path).as_os_str().as_bytes()).unwrap();
-                assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+                let status = std::process::Command::new("mkfifo")
+                    .args(["-m", "600"])
+                    .arg(p.join(path))
+                    .status()
+                    .unwrap();
+                assert!(status.success());
             }
             _ => {
                 fs::write(p.join(path), "custom\n").unwrap();

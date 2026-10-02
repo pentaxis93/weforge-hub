@@ -1,10 +1,14 @@
 use clap::Parser;
-use std::{io::IsTerminal, sync::atomic::Ordering};
+use std::io::IsTerminal;
 use weforge::{
     cli::{Cli, Invocation},
-    report::{Error, render},
+    report::{Error, render_with_exit},
     setup::Environment,
 };
+#[expect(
+    clippy::too_many_lines,
+    reason = "one recovery-sensitive flow, kept in one piece rather than split to meet a line count"
+)]
 fn main() {
     let args: Vec<_> = std::env::args_os().collect();
     let json = args.iter().any(|a| a == "--json")
@@ -24,8 +28,9 @@ fn main() {
                 weforge::report::ErrorCode::InvalidInput,
                 "Invalid or missing command arguments. Run weforge --help or weforge new --help for usage.",
             );
-            println!("{}", render(&error.report(), json));
-            std::process::exit(2);
+            let (text, exit) = render_with_exit(&error.report(), json, error.exit_code());
+            println!("{text}");
+            std::process::exit(exit);
         }
     };
     let mut invocation = cli.invocation();
@@ -52,7 +57,7 @@ fn main() {
         request.json = json;
     }
     let result = (|| {
-        let cwd = std::env::current_dir().map_err(weforge::state::io_error)?;
+        let cwd = std::env::current_dir().map_err(|e| weforge::state::io_error(&e))?;
         let home = std::env::var_os("HOME")
             .filter(|h| !h.is_empty())
             .ok_or_else(|| {
@@ -95,23 +100,23 @@ fn main() {
                 env.processes.variables.insert(key.into(), value);
             }
         }
-        for signal in [libc::SIGINT, libc::SIGTERM] {
-            let cancelled = env.processes.cancelled.clone();
-            // The signal handler performs only a lock-free atomic store.
-            unsafe {
-                signal_hook::low_level::register(signal, move || {
-                    cancelled.store(signal, Ordering::Relaxed);
-                })
-            }
-            .map_err(weforge::state::io_error)?;
+        for signal in [signal_hook::consts::SIGINT, signal_hook::consts::SIGTERM] {
+            let value = usize::try_from(signal).map_err(|_| {
+                Error::new(
+                    weforge::report::ErrorCode::UnsupportedEnvironment,
+                    "Signal numbers must be positive.",
+                )
+            })?;
+            signal_hook::flag::register_usize(signal, env.processes.cancelled.clone(), value)
+                .map_err(|e| weforge::state::io_error(&e))?;
         }
         match invocation {
             Invocation::Setup(request) => {
                 weforge::setup::run(request, &mut env).map(|report| (report, 0))
             }
-            Invocation::Remove(request) => weforge::remove::run(request, &mut env)
+            Invocation::Remove(request) => weforge::remove::run(&request, &mut env)
                 .map(|removal| (removal.report, removal.exit)),
-            Invocation::Tools(request) => weforge::toolchain::run(request, &mut env),
+            Invocation::Tools(request) => weforge::toolchain::run(&request, &mut env),
             Invocation::NodeRunner(_) => unreachable!(),
         }
     })();
@@ -119,6 +124,7 @@ fn main() {
         Ok(result) => result,
         Err(error) => (error.report(), error.exit_code()),
     };
-    println!("{}", render(&report, json));
+    let (text, exit) = render_with_exit(&report, json, exit);
+    println!("{text}");
     std::process::exit(exit);
 }

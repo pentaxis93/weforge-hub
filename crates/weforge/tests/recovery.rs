@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used)]
+
 mod support;
 use std::{
     fs,
@@ -26,7 +28,7 @@ fn default_scaffold_operation(f: &Fixture, root: &std::path::Path) -> Setup {
     let branch = text(f.git(root, &["branch", "--show-current"]));
     let head = text(f.git(root, &["rev-parse", "HEAD"]));
     let setup = Setup::adopt(
-        root.to_owned(),
+        root,
         f.home.clone(),
         Choices::from_request(&request),
         branch,
@@ -221,7 +223,7 @@ fn schema_two_actions_load_without_changing_schema_one_meaning_and_reject_tamper
     let branch = text(adopted.git(&root, &["branch", "--show-current"]));
     let head = text(adopted.git(&root, &["rev-parse", "HEAD"]));
     let old = Setup::adopt(
-        root.clone(),
+        &root,
         adopted.home.clone(),
         Choices::from_request(&adoption_request()),
         branch,
@@ -701,6 +703,7 @@ fn partial_append_can_be_manually_resolved_and_later_work_is_preserved() {
 }
 
 #[test]
+#[expect(clippy::too_many_lines, reason = "one scenario, read top to bottom")]
 fn append_write_races_preserve_bytes_and_accept_explicit_manual_resolution() {
     for kind in ["deletion", "inode", "hard-link", "unsafe-ancestor"] {
         let f = Fixture::new();
@@ -980,6 +983,7 @@ fn recorded_setup_candidate_defers_append_recovery_to_task_two_evidence() {
 }
 
 #[test]
+#[expect(clippy::too_many_lines, reason = "one scenario, read top to bottom")]
 fn append_candidate_and_ref_publication_resume_with_recorded_three_view_evidence() {
     for boundary in [
         Boundary::CommitPrepared,
@@ -1166,6 +1170,7 @@ fn append_candidate_ancestor_preserves_later_commit_index_and_worktree() {
 }
 
 #[test]
+#[expect(clippy::too_many_lines, reason = "one scenario, read top to bottom")]
 fn append_candidate_reports_changed_dimension_without_leaking_content() {
     for (dimension, boundary) in [
         ("staging", Boundary::CommitPrepared),
@@ -1440,7 +1445,7 @@ fn append_publication_rejects_tampered_candidate_and_replacement_index() {
         let mut setup = state::load(&f.journal()).unwrap();
         let transaction = setup.commit_transaction.as_mut().unwrap();
         if tamper == "candidate" {
-            let tree = text(f.git(&root, &["rev-parse", &format!("{parent}^{{tree}}")])).to_owned();
+            let tree = text(f.git(&root, &["rev-parse", &format!("{parent}^{{tree}}")]));
             let malicious = f.git(
                 &root,
                 &["commit-tree", &tree, "-p", &parent, "-m", "Wrong candidate"],
@@ -1664,7 +1669,10 @@ fn changed_branch_reports_state_conflict_with_resume() {
 #[test]
 fn signals_stop_children_emit_one_result_and_release_locks() {
     use std::time::{Duration, Instant};
-    for (signal, exit) in [(libc::SIGINT, 130), (libc::SIGTERM, 143)] {
+    for (signal, exit) in [
+        (rustix::process::Signal::INT, 130),
+        (rustix::process::Signal::TERM, 143),
+    ] {
         let f = Fixture::new();
         let bin = f.temp.path().join("bin");
         fs::create_dir(&bin).unwrap();
@@ -1701,9 +1709,7 @@ fn signals_stop_children_emit_one_result_and_release_locks() {
             .unwrap()
             .parse()
             .unwrap();
-        unsafe {
-            libc::kill(child.id() as i32, signal);
-        }
+        rustix::process::kill_process(rustix::process::Pid::from_child(&child), signal).unwrap();
         while child.try_wait().unwrap().is_none() && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(10));
         }
@@ -1716,9 +1722,9 @@ fn signals_stop_children_emit_one_result_and_release_locks() {
         assert_eq!(v["status"], "incomplete");
         assert!(!String::from_utf8_lossy(&out.stdout).contains("swordfish-secret"));
         assert!(out.stderr.is_empty());
-        assert_eq!(
-            unsafe { libc::kill(pid, 0) },
-            -1,
+        assert!(
+            rustix::process::test_kill_process(rustix::process::Pid::from_raw(pid).unwrap())
+                .is_err(),
             "owned child must be reaped"
         );
         let id = f.state()["id"].clone();
@@ -1809,39 +1815,30 @@ fn detached_branch_is_a_state_conflict() {
 }
 
 #[test]
-fn completed_invocation_releases_locks_even_during_an_unrelated_fork() {
+fn completed_invocation_releases_locks_even_while_an_unrelated_child_runs() {
+    // The explicit unlock against a forked child's duplicate descriptor is
+    // pinned in state.rs's unit tests; a spawned child closes the lock on exec.
     let f = Fixture::new();
     let mut env = f.env();
-    let pid = Arc::new(std::sync::atomic::AtomicI32::new(0));
-    let child_pid = pid.clone();
+    let child = Arc::new(std::sync::Mutex::new(None));
+    let started = child.clone();
     env.fault_hook = Some(Box::new(move |boundary, _| {
         if boundary == Boundary::IntentSaved {
-            // Child uses only async-signal-safe libc operations between fork/exit.
-            let child = unsafe { libc::fork() };
-            assert!(child >= 0);
-            if child == 0 {
-                unsafe {
-                    libc::sleep(2);
-                    libc::_exit(0);
-                }
-            }
-            child_pid.store(child, std::sync::atomic::Ordering::Relaxed);
+            *started.lock().unwrap() = Some(
+                std::process::Command::new("sleep")
+                    .arg("2")
+                    .spawn()
+                    .unwrap(),
+            );
             return Err(Error::interrupted());
         }
         Ok(())
     }));
     assert_eq!(run(request(), &mut env).unwrap_err().code, "interrupted");
     let resumed = run(request(), &mut f.env());
-    unsafe {
-        libc::kill(
-            pid.load(std::sync::atomic::Ordering::Relaxed),
-            libc::SIGKILL,
-        );
-        libc::waitpid(
-            pid.load(std::sync::atomic::Ordering::Relaxed),
-            std::ptr::null_mut(),
-            0,
-        );
+    if let Some(mut child) = child.lock().unwrap().take() {
+        let _ = child.kill();
+        let _ = child.wait();
     }
     assert_eq!(resumed.unwrap().status, "ready");
 }
@@ -1889,9 +1886,10 @@ fn kill_releases_kernel_locks_and_resumes_published_operation() {
     child.kill().unwrap();
     child.wait().unwrap();
     // SIGKILL cannot run cleanup. Stop the intentionally parked test tool ourselves.
-    unsafe {
-        libc::kill(-pid, libc::SIGKILL);
-    }
+    let _ = rustix::process::kill_process_group(
+        rustix::process::Pid::from_raw(pid).unwrap(),
+        rustix::process::Signal::KILL,
+    );
     assert_eq!(run(request(), &mut f.env()).unwrap().status, "ready");
     assert_eq!(f.state()["id"], id);
 }
@@ -2060,7 +2058,11 @@ fn descendant_held_output_obeys_deadline_and_group_cleanup() {
         loop {
             match fs::read_to_string(format!("/proc/{pid}/stat")) {
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => break,
-                Ok(stat) if stat.split_once(") ").unwrap().1.starts_with('Z') => break,
+                Ok(process_status)
+                    if process_status.split_once(") ").unwrap().1.starts_with('Z') =>
+                {
+                    break;
+                }
                 _ if std::time::Instant::now() >= deadline => {
                     panic!("descendant still running after cleanup")
                 }
@@ -2155,7 +2157,9 @@ fn adoption_ownership_resumes_from_subdirectory_preserving_user_history() {
                 }
             }));
             assert_eq!(
-                run(Default::default(), &mut env).unwrap_err().code,
+                run(weforge::cli::SetupRequest::default(), &mut env)
+                    .unwrap_err()
+                    .code,
                 "interrupted"
             );
             assert_eq!(f.state()["id"], setup["id"]);
@@ -2175,6 +2179,7 @@ fn adoption_ownership_resumes_from_subdirectory_preserving_user_history() {
 }
 
 #[test]
+#[expect(clippy::too_many_lines, reason = "one scenario, read top to bottom")]
 fn adoption_rejects_changed_ownership_without_effects() {
     for change in [
         "root",
@@ -2388,7 +2393,7 @@ fn adoption_checks_history_again_before_commit_selection() {
             .code,
         "state_conflict"
     );
-    assert!(snapshot(f.temp.path()) == before);
+    assert_eq!(snapshot(f.temp.path()), before);
     assert!(setup.initial_commit.is_none());
 }
 
@@ -2416,10 +2421,12 @@ fn adoption_pre_pointer_resume_rejects_intervening_native_setup() {
     );
     let before = snapshot(f.temp.path());
     assert_eq!(
-        run(Default::default(), &mut env).unwrap_err().code,
+        run(weforge::cli::SetupRequest::default(), &mut env)
+            .unwrap_err()
+            .code,
         "state_conflict"
     );
-    assert!(snapshot(f.temp.path()) == before);
+    assert_eq!(snapshot(f.temp.path()), before);
 }
 
 #[test]
@@ -2457,7 +2464,9 @@ fn adoption_rejects_malformed_recorded_paths_without_effects() {
         fs::write(f.journal(), serde_json::to_vec(&journal).unwrap()).unwrap();
         let before = snapshot(f.temp.path());
         assert_eq!(
-            run(Default::default(), &mut env).unwrap_err().code,
+            run(weforge::cli::SetupRequest::default(), &mut env)
+                .unwrap_err()
+                .code,
             "state_conflict",
             "{field}"
         );
@@ -2512,6 +2521,6 @@ fi"#,
     );
     env.cwd = root;
 
-    let error = run(Default::default(), &mut env).unwrap_err();
+    let error = run(weforge::cli::SetupRequest::default(), &mut env).unwrap_err();
     assert_eq!(error.code, "tool_failed", "{error}");
 }

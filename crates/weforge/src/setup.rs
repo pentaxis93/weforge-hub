@@ -53,13 +53,17 @@ pub enum Boundary {
     SeedConfirmed,
     ReadySaved,
 }
-pub type FaultHook = Box<dyn FnMut(Boundary, &Setup) -> Result<(), Error> + Send>;
+pub(crate) type FaultHook = Box<dyn FnMut(Boundary, &Setup) -> Result<(), Error> + Send>;
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent yes-or-no choices, each its own flag"
+)]
 pub struct Environment {
     pub cwd: PathBuf,
-    pub home: PathBuf,
+    pub(crate) home: PathBuf,
     pub processes: Processes,
     pub interactive: bool,
-    pub automated: bool,
+    pub(crate) automated: bool,
     pub passphrase_present: bool,
     pub passphrase: Option<String>,
     pub host: Option<crate::platform::Host>,
@@ -71,13 +75,14 @@ pub struct Environment {
     /// Whether the retired `WEFORGE_DEV_SEED_CONFIG` is set.
     pub retired_seed_config: bool,
     pub seed_timeout: Duration,
-    /// How long a toolchain change waits for another WeForge process's.
+    /// How long a toolchain change waits for another `WeForge` process's.
     pub toolchain_wait: Duration,
     /// How long setup waits for the artifact daemon to answer.
     pub artifact_wait: Duration,
 }
 impl Environment {
     /// Explicit HOME and child environment keep library callers/test fixtures isolated.
+    #[must_use]
     pub fn new(cwd: PathBuf, home: PathBuf) -> Self {
         Self {
             processes: Processes::new(&home),
@@ -105,31 +110,21 @@ impl Environment {
         self.processes.check_cancelled()
     }
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Stage {
-    Ownership,
-    Tools,
-    Identity,
-    Git,
-    Node,
-    Scaffold,
-    Commit,
-    Radicle,
-    Verify,
-}
-/// Ordered setup stages; readiness requires native readback of every prerequisite.
-pub const STAGES: &[Stage] = &[
-    Stage::Ownership,
-    Stage::Tools,
-    Stage::Identity,
-    Stage::Git,
-    Stage::Node,
-    Stage::Scaffold,
-    Stage::Commit,
-    Stage::Radicle,
-    Stage::Verify,
-];
-
+/// Run or resume project creation or adoption.
+///
+/// # Errors
+///
+/// Returns `invalid_input` for a missing or unsupported project name or missing
+/// automated alias, `choice_conflict` when requested identity choices disagree with
+/// an existing profile, `existing_path` for an unowned creation target,
+/// `credential_required` when automated key protection lacks a passphrase, and
+/// `state_conflict` for filesystem failures or inconsistent recorded origin, HOME,
+/// paths or adoption pointers. Passes through input, host, adoption, registry,
+/// profile, prompt, lock, journal, checkpoint and reconciliation errors.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one recovery-sensitive flow, kept in one piece rather than split to meet a line count"
+)]
 pub fn run(mut request: SetupRequest, env: &mut Environment) -> Result<Report, Error> {
     env.automated = request.json || !env.interactive;
     env.seed_timeout = request
@@ -145,8 +140,8 @@ pub fn run(mut request: SetupRequest, env: &mut Environment) -> Result<Report, E
         validate_alias(alias)?;
     }
     state::plain_path(&env.cwd)?;
-    let cwd = fs::canonicalize(&env.cwd).map_err(state::io_error)?;
-    let home = fs::canonicalize(&env.home).map_err(state::io_error)?;
+    let cwd = fs::canonicalize(&env.cwd).map_err(|e| state::io_error(&e))?;
+    let home = fs::canonicalize(&env.home).map_err(|e| state::io_error(&e))?;
     validate_environment(&cwd, env)?;
     let (target, journal) = if let Some(name) = &request.name {
         let target = cwd.join(name);
@@ -181,7 +176,7 @@ pub fn run(mut request: SetupRequest, env: &mut Environment) -> Result<Report, E
                     "The project basename is not a supported native project name. Move the project to a directory with a compatible name before adoption.")
             })?;
             adoption = Some(Setup::adopt(
-                target.clone(),
+                &target,
                 home.clone(),
                 Choices::from_request(&request),
                 branch,
@@ -293,7 +288,12 @@ pub fn run(mut request: SetupRequest, env: &mut Environment) -> Result<Report, E
         }
         let mut setup = Setup::new(
             cwd,
-            request.name.clone().unwrap(),
+            request.name.clone().ok_or_else(|| {
+                Error::new(
+                    crate::report::ErrorCode::InvalidInput,
+                    "A project name is required.",
+                )
+            })?,
             home.clone(),
             Choices::from_request(&request),
         )?;
@@ -471,12 +471,20 @@ pub(crate) fn detect_host(cwd: &Path, env: &Environment) -> Result<crate::platfo
     crate::platform::detect(&facts)
 }
 
+/// Resume a durable setup after acquiring its locks and reading its journal.
+///
+/// # Errors
+///
+/// Returns `state_conflict` for filesystem failures or a changed setup identity or
+/// HOME. Passes through lock errors (`busy`, `state_conflict`,
+/// `unsupported_environment`), journal, registry binding, profile inspection and
+/// reconciliation errors.
 pub fn reconcile(setup: &mut Setup, env: &mut Environment) -> Result<Report, Error> {
-    let home = fs::canonicalize(&env.home).map_err(state::io_error)?;
+    let home = fs::canonicalize(&env.home).map_err(|e| state::io_error(&e))?;
     let _locks = acquire_locks(&home, &setup.path)?;
     let mut durable = state::load(&setup.journal())?;
     if durable.id != setup.id
-        || durable.home != fs::canonicalize(&env.home).map_err(state::io_error)?
+        || durable.home != fs::canonicalize(&env.home).map_err(|e| state::io_error(&e))?
     {
         return Err(state::conflict(
             "Setup or HOME changed; restore the recorded state.",
@@ -527,7 +535,7 @@ fn reconcile_locked(setup: &mut Setup, env: &mut Environment) -> Result<Report, 
     }
     if !setup.choices.private {
         let preparation = ensure_public_local_ready(setup, env)?;
-        return confirm_public_seed(setup, env, preparation, observations);
+        return confirm_public_seed(setup, env, preparation, &observations);
     }
     setup.transition("ready", Transition::Complete)?;
     env.checkpoint(Boundary::ReadySaved, setup)?;
@@ -704,14 +712,14 @@ fn confirm_public_seed(
     setup: &mut Setup,
     env: &mut Environment,
     preparation: Option<PublicPreparation>,
-    observations: Observations,
+    observations: &Observations,
 ) -> Result<Report, Error> {
     let Some(mut preparation) = preparation else {
         if !setup.complete("ready") {
             setup.transition("ready", Transition::Complete)?;
             env.checkpoint(Boundary::ReadySaved, setup)?;
         }
-        return public_ready(setup, false, &observations);
+        return public_ready(setup, false, observations);
     };
     let deadline = std::time::Instant::now()
         .checked_add(env.seed_timeout)
@@ -759,7 +767,7 @@ fn confirm_public_seed(
     env.checkpoint(Boundary::SeedConfirmed, setup)?;
     setup.transition("ready", Transition::Complete)?;
     env.checkpoint(Boundary::ReadySaved, setup)?;
-    public_ready(setup, true, &observations)
+    public_ready(setup, true, observations)
 }
 
 /// Timeouts and final refusals keep local work usable: say how to resume.
@@ -827,8 +835,7 @@ pub(crate) fn profile_path(env: &Environment) -> PathBuf {
     env.processes
         .variables
         .get(std::ffi::OsStr::new("RAD_HOME"))
-        .map(PathBuf::from)
-        .unwrap_or_else(|| env.home.join(".radicle"))
+        .map_or_else(|| env.home.join(".radicle"), PathBuf::from)
 }
 
 fn inspect_recorded_profile(setup: &Setup, env: &Environment) -> Result<(), Error> {
@@ -959,6 +966,10 @@ fn ensure_identity(setup: &mut Setup, env: &mut Environment) -> Result<(), Error
     setup.transition("identity", Transition::Complete)
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "one recovery-sensitive flow, kept in one piece rather than split to meet a line count"
+)]
 fn ensure_node(setup: &mut Setup, env: &mut Environment) -> Result<(), Error> {
     let rad = setup
         .tools
@@ -980,8 +991,10 @@ fn ensure_node(setup: &mut Setup, env: &mut Environment) -> Result<(), Error> {
     let mut observed = crate::node::probe(&env.processes, &rad, &profile, &did)?;
     let mut startup_pending = false;
 
-    if !setup.choices.no_startup {
-        let executable = std::env::current_exe().map_err(state::io_error)?;
+    if setup.choices.no_startup {
+        setup.transition("startup", Transition::Complete)?;
+    } else {
+        let executable = std::env::current_exe().map_err(|e| state::io_error(&e))?;
         let platform = detect_host(&setup.path, env)?.platform;
         let registration = if platform == crate::platform::Platform::MacOs {
             crate::node::StartupService::launchd(&setup.home, &executable, &profile)?
@@ -1047,8 +1060,6 @@ fn ensure_node(setup: &mut Setup, env: &mut Environment) -> Result<(), Error> {
             setup.transition("startup", Transition::Complete)?;
             startup_pending = false;
         }
-    } else {
-        setup.transition("startup", Transition::Complete)?;
     }
 
     let node_signer = if identity.encrypted && env.passphrase.is_none() {
@@ -1258,7 +1269,7 @@ fn poll_node(
 }
 fn validate_parent(setup: &Setup) -> Result<(), Error> {
     state::plain_path(&setup.parent)?;
-    if fs::canonicalize(&setup.parent).map_err(state::io_error)? != setup.parent
+    if fs::canonicalize(&setup.parent).map_err(|e| state::io_error(&e))? != setup.parent
         || FileIdentity::read(&setup.parent)? != setup.parent_identity
     {
         return Err(state::conflict(
@@ -1270,7 +1281,8 @@ fn validate_parent(setup: &Setup) -> Result<(), Error> {
 fn marker_matches(path: &Path, setup: &Setup) -> Result<(), Error> {
     let mut file = state::secure_file(&path.join(MARKER))?;
     let mut marker = String::new();
-    file.read_to_string(&mut marker).map_err(state::io_error)?;
+    file.read_to_string(&mut marker)
+        .map_err(|e| state::io_error(&e))?;
     if marker != setup.id {
         return Err(state::conflict(
             "Ownership marker differs; restore the original project directory.",
@@ -1318,17 +1330,17 @@ fn publish_directory(setup: &mut Setup, env: &mut Environment) -> Result<(), Err
         fs::DirBuilder::new()
             .mode(0o700)
             .create(&setup.temporary)
-            .map_err(state::io_error)?;
+            .map_err(|e| state::io_error(&e))?;
         let marker = setup.temporary.join(MARKER);
         let mut file = fs::OpenOptions::new()
             .write(true)
             .create_new(true)
             .mode(0o600)
             .open(marker)
-            .map_err(state::io_error)?;
+            .map_err(|e| state::io_error(&e))?;
         file.write_all(setup.id.as_bytes())
-            .map_err(state::io_error)?;
-        file.sync_all().map_err(state::io_error)?;
+            .map_err(|e| state::io_error(&e))?;
+        file.sync_all().map_err(|e| state::io_error(&e))?;
         state::sync_dir(&setup.temporary)?;
         state::sync_dir(&setup.parent)?;
     }
@@ -1369,7 +1381,7 @@ fn git_ok(env: &Environment, path: &Path, args: &[&str]) -> Result<String, Error
 fn verify_git(setup: &Setup, env: &Environment) -> Result<(), Error> {
     check_root(setup)?;
     if !fs::symlink_metadata(setup.path.join(".git"))
-        .map_err(state::io_error)?
+        .map_err(|e| state::io_error(&e))?
         .is_dir()
     {
         return Err(state::conflict(
@@ -1415,6 +1427,10 @@ fn verify_git(setup: &Setup, env: &Environment) -> Result<(), Error> {
     }
     Ok(())
 }
+#[expect(
+    clippy::too_many_lines,
+    reason = "one recovery-sensitive flow, kept in one piece rather than split to meet a line count"
+)]
 fn initialize_git(setup: &mut Setup, env: &mut Environment) -> Result<(), Error> {
     check_root(setup)?;
     let git_path = setup.path.join(".git");
@@ -1472,7 +1488,10 @@ fn initialize_git(setup: &mut Setup, env: &mut Environment) -> Result<(), Error>
                 "init",
                 "--template=",
                 "--initial-branch",
-                setup.branch.as_deref().unwrap(),
+                setup
+                    .branch
+                    .as_deref()
+                    .ok_or_else(|| state::conflict("Missing recorded branch."))?,
                 ".",
             ],
         )?;
@@ -1528,7 +1547,7 @@ fn initialize_git(setup: &mut Setup, env: &mut Environment) -> Result<(), Error>
     if state::exists(&setup.path.join(MARKER))? {
         marker_matches(&setup.path, setup)?;
         setup.transition("marker_removal", Transition::Intent)?;
-        fs::remove_file(setup.path.join(MARKER)).map_err(state::io_error)?;
+        fs::remove_file(setup.path.join(MARKER)).map_err(|e| state::io_error(&e))?;
         state::sync_dir(&setup.path)?;
     }
     setup.transition("marker_removal", Transition::Complete)?;
@@ -1563,7 +1582,7 @@ fn adoption_topology(root: &Path, env: &Environment) -> Result<(String, Option<S
     };
     state::plain_path(root)?;
     if !fs::symlink_metadata(root.join(".git"))
-        .map_err(state::io_error)?
+        .map_err(|e| state::io_error(&e))?
         .is_dir()
         || state::exists(&root.join(".git/commondir"))?
     {
@@ -1617,6 +1636,10 @@ fn adoption_topology(root: &Path, env: &Environment) -> Result<(String, Option<S
     Ok((branch.into(), head))
 }
 
+#[expect(
+    clippy::case_sensitive_file_extension_comparisons,
+    reason = "the suffixes are Git configuration variable names, which git config prints in lowercase, not file extensions"
+)]
 fn reject_native_start(root: &Path, env: &Environment) -> Result<(), Error> {
     let out = env
         .processes
@@ -1751,37 +1774,34 @@ pub(crate) fn prompt(env: &Environment, message: &str) -> Result<String, Error> 
 
 fn prompt_raw(env: &Environment, message: &str) -> Result<String, Error> {
     eprint!("{message}");
-    std::io::stderr().flush().map_err(state::io_error)?;
+    std::io::stderr().flush().map_err(|e| state::io_error(&e))?;
     let mut answer = Vec::new();
     loop {
         env.processes.check_cancelled()?;
-        let mut fd = libc::pollfd {
-            fd: libc::STDIN_FILENO,
-            events: libc::POLLIN,
-            revents: 0,
+        let stdin = std::io::stdin();
+        let timeout = rustix::event::Timespec {
+            tv_sec: 0,
+            tv_nsec: 100_000_000,
         };
-        let result = unsafe { libc::poll(&mut fd, 1, 100) };
-        if result < 0 {
-            let e = std::io::Error::last_os_error();
-            if e.kind() == std::io::ErrorKind::Interrupted {
-                continue;
-            }
-            return Err(state::io_error(e));
-        }
-        if result == 0 {
-            continue;
+        match rustix::event::poll(
+            &mut [rustix::event::PollFd::new(
+                &stdin,
+                rustix::event::PollFlags::IN,
+            )],
+            Some(&timeout),
+        ) {
+            Ok(0) | Err(rustix::io::Errno::INTR) => continue,
+            Ok(_) => {}
+            Err(e) => return Err(state::errno_error(e)),
         }
         let mut byte = [0];
         // Read the descriptor directly: Stdin buffers ahead, which would make
         // poll miss an alias line already buffered after the visibility answer.
-        let count = unsafe { libc::read(libc::STDIN_FILENO, byte.as_mut_ptr().cast(), 1) };
-        if count < 0 {
-            let error = std::io::Error::last_os_error();
-            if error.kind() == std::io::ErrorKind::Interrupted {
-                continue;
-            }
-            return Err(state::io_error(error));
-        }
+        let count = match rustix::io::read(&stdin, &mut byte) {
+            Ok(count) => count,
+            Err(rustix::io::Errno::INTR) => continue,
+            Err(e) => return Err(state::errno_error(e)),
+        };
         if count == 0 {
             return Err(Error::new(
                 crate::report::ErrorCode::InvalidInput,
@@ -1820,21 +1840,16 @@ fn prompt_confirmed_passphrase(env: &Environment) -> Result<String, Error> {
 }
 
 fn hidden_prompt(env: &Environment, message: &str) -> Result<String, Error> {
-    let mut original = std::mem::MaybeUninit::<libc::termios>::uninit();
-    if unsafe { libc::tcgetattr(libc::STDIN_FILENO, original.as_mut_ptr()) } != 0 {
-        return Err(state::io_error(std::io::Error::last_os_error()));
-    }
-    let original = unsafe { original.assume_init() };
-    let mut hidden = unsafe { std::ptr::read(&original) };
-    hidden.c_lflag &= !libc::ECHO;
-    if unsafe { libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, &hidden) } != 0 {
-        return Err(state::io_error(std::io::Error::last_os_error()));
-    }
+    let stdin = std::io::stdin();
+    let original = rustix::termios::tcgetattr(&stdin).map_err(state::errno_error)?;
+    let mut hidden = original.clone();
+    hidden.local_modes.remove(rustix::termios::LocalModes::ECHO);
+    rustix::termios::tcsetattr(&stdin, rustix::termios::OptionalActions::Now, &hidden)
+        .map_err(state::errno_error)?;
     let answer = prompt_raw(env, message);
-    let restore = unsafe { libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, &original) };
+    let restore =
+        rustix::termios::tcsetattr(&stdin, rustix::termios::OptionalActions::Now, &original);
     eprintln!();
-    if restore != 0 {
-        return Err(state::io_error(std::io::Error::last_os_error()));
-    }
+    restore.map_err(state::errno_error)?;
     answer
 }

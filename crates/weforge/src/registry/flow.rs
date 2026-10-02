@@ -14,13 +14,13 @@ use crate::{
 };
 
 pub const POLL_START: Duration = Duration::from_secs(1);
-pub const POLL_MAX: Duration = Duration::from_secs(5);
-pub const ERROR_START: Duration = Duration::from_secs(1);
-pub const ERROR_MAX: Duration = Duration::from_secs(8);
-pub const JITTER: f64 = 0.2;
-pub const ANNOUNCE_INTERVAL: Duration = Duration::from_secs(10);
-pub const TARGET_RETRY_MIN: Duration = Duration::from_secs(5);
-pub const RECHALLENGE_LIMIT: u32 = 2;
+pub(crate) const POLL_MAX: Duration = Duration::from_secs(5);
+pub(crate) const ERROR_START: Duration = Duration::from_secs(1);
+pub(crate) const ERROR_MAX: Duration = Duration::from_secs(8);
+pub(crate) const JITTER: f64 = 0.2;
+pub(crate) const ANNOUNCE_INTERVAL: Duration = Duration::from_secs(10);
+pub(crate) const TARGET_RETRY_MIN: Duration = Duration::from_secs(5);
+pub(crate) const RECHALLENGE_LIMIT: u32 = 2;
 
 #[derive(Debug)]
 pub struct Confirmed {
@@ -37,6 +37,13 @@ pub enum AnnounceError {
     Fatal(Error),
 }
 pub trait Announce {
+    /// Announce the repository through its native node before the deadline.
+    ///
+    /// # Errors
+    ///
+    /// Errors depend on the announcer and are classified as retryable or fatal. The
+    /// setup announcer returns `node_unavailable` for an unavailable node or expired
+    /// deadline, and passes through cancellation (`interrupted`).
     fn announce(&mut self, processes: &Processes, deadline: Instant) -> Result<(), AnnounceError>;
 }
 
@@ -47,6 +54,7 @@ pub enum AddStep {
     Rejected,
     Add,
 }
+#[must_use]
 pub fn add_step(status: &Status, accepted_add: bool) -> AddStep {
     if status.pending.is_some() {
         AddStep::Wait
@@ -71,15 +79,16 @@ pub enum TargetStep {
     Retry,
     Final(FinalCause),
 }
+#[must_use]
 pub fn target_step(result: &TargetResult) -> TargetStep {
     if result.verification == Verification::Verified {
         return TargetStep::Complete;
     }
-    match result
-        .error_code
-        .as_ref()
-        .expect("wire guarantees a failed target has a code")
-    {
+    // The wire refuses a failed target without a code; were one to arrive, waiting claims nothing about it.
+    let Some(code) = result.error_code.as_ref() else {
+        return TargetStep::Retry;
+    };
+    match code {
         PredicateCode::ContentUnavailable
         | PredicateCode::Timeout
         | PredicateCode::IdentityInspectionFailed
@@ -101,6 +110,7 @@ pub enum RemoveStep {
     Wait,
     Done(SeedRemoval),
 }
+#[must_use]
 pub fn remove_step(status: &Status, accepted_remove: bool, listed_at_start: bool) -> RemoveStep {
     if status.pending.is_some() {
         RemoveStep::Wait
@@ -113,6 +123,7 @@ pub fn remove_step(status: &Status, accepted_remove: bool, listed_at_start: bool
     }
 }
 
+#[must_use]
 pub fn next_poll(previous: Duration, changed: bool) -> Duration {
     if changed {
         POLL_START
@@ -120,6 +131,7 @@ pub fn next_poll(previous: Duration, changed: bool) -> Duration {
         previous.saturating_mul(2).min(POLL_MAX)
     }
 }
+#[must_use]
 pub fn error_backoff(attempt: u32, jitter: f64) -> Duration {
     let multiplier = 2u32.saturating_pow(attempt);
     ERROR_START
@@ -127,9 +139,11 @@ pub fn error_backoff(attempt: u32, jitter: f64) -> Duration {
         .min(ERROR_MAX)
         .mul_f64(1.0 + jitter.clamp(-JITTER, JITTER))
 }
+#[must_use]
 pub fn wait_until(now: Instant, deadline: Instant, delay: Duration) -> Instant {
     now.checked_add(delay).unwrap_or(deadline).min(deadline)
 }
+#[must_use]
 pub fn announce_due(now: Instant, last: Option<Instant>) -> bool {
     last.is_none_or(|last| now.saturating_duration_since(last) >= ANNOUNCE_INTERVAL)
 }
@@ -144,6 +158,7 @@ pub enum Observed {
     Deleting,
 }
 impl Observed {
+    #[must_use]
     pub fn describe(self) -> &'static str {
         match self {
             Self::Unreached => "the seed could not be reached",
@@ -157,7 +172,7 @@ impl Observed {
 }
 
 fn jitter() -> f64 {
-    (uuid::Uuid::new_v4().as_bytes()[0] as f64 / 255.0) * 2.0 * JITTER - JITTER
+    (f64::from(uuid::Uuid::new_v4().as_bytes()[0]) / 255.0) * 2.0 * JITTER - JITTER
 }
 fn sleep_until(processes: &Processes, until: Instant) -> Result<(), Error> {
     loop {
@@ -182,7 +197,7 @@ fn request<T>(
         Err(Failure::Cancelled(error)) => Err(error),
     }
 }
-fn broken(detail: String) -> Error {
+fn broken(detail: &str) -> Error {
     Error::new(
         ErrorCode::ToolVerificationFailed,
         format!(
@@ -190,7 +205,7 @@ fn broken(detail: String) -> Error {
         ),
     )
 }
-fn refused(code: String, message: String) -> Error {
+fn refused(code: &str, message: &str) -> Error {
     Error::new(
         ErrorCode::PublicUnavailable,
         format!(
@@ -285,18 +300,15 @@ fn check(
     }
 }
 fn terminal<T>(reply: Reply<T>, signer: Option<(&str, &str)>) -> Error {
-    match reply {
-        Reply::Broken { detail } => broken(detail),
-        Reply::Refused { code, message: _ } if code == "not-delegate" && signer.is_some() => {
-            let (rid, nid) = signer.unwrap();
-            Error::new(
-                ErrorCode::PublicUnavailable,
-                format!(
-                    "Only a delegate of {rid} can remove it from the seed. This profile's key ({nid}) is not a delegate in the seed's copy."
-                ),
-            )
-        }
-        Reply::Refused { code, message } => refused(code, message),
+    match (reply, signer) {
+        (Reply::Broken { detail }, _) => broken(&detail),
+        (Reply::Refused { code, .. }, Some((rid, nid))) if code == "not-delegate" => Error::new(
+            ErrorCode::PublicUnavailable,
+            format!(
+                "Only a delegate of {rid} can remove it from the seed. This profile's key ({nid}) is not a delegate in the seed's copy."
+            ),
+        ),
+        (Reply::Refused { code, message }, _) => refused(&code, &message),
         _ => unreachable!("only terminal replies reach this helper"),
     }
 }
@@ -417,6 +429,19 @@ fn signed_mutation<S: RequestSigner + ?Sized>(
     }
 }
 
+/// Confirm that the seed holds the public repository and its initial content.
+///
+/// # Errors
+///
+/// Returns `public_unavailable` when the seed rejects the repository or reports a
+/// final target failure, and `tool_verification_failed` for missing target evidence.
+/// Passes through registry protocol errors (`public_unavailable`,
+/// `tool_verification_failed`), deadline errors (`tool_failed`), cancellation
+/// (`interrupted`), signing errors and fatal announcement errors.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one recovery-sensitive flow, kept in one piece rather than split to meet a line count"
+)]
 pub fn confirm_add<S: RequestSigner + ?Sized>(
     client: &Client,
     signer: &S,
@@ -529,10 +554,9 @@ pub fn confirm_add<S: RequestSigner + ?Sized>(
                         status = target_status;
                         continue;
                     }
-                    let result = target_status
-                        .target
-                        .as_ref()
-                        .expect("wire requires target result");
+                    let Some(result) = target_status.target.as_ref() else {
+                        return Err(broken("a listed, settled status carried no target result"));
+                    };
                     match target_step(result) {
                         TargetStep::Complete => {
                             return Ok(Confirmed {
@@ -547,11 +571,10 @@ pub fn confirm_add<S: RequestSigner + ?Sized>(
                             break;
                         }
                         TargetStep::Final(cause) => {
-                            let code = result
-                                .error_code
-                                .as_ref()
-                                .expect("failed target code")
-                                .as_str();
+                            let Some(code) = result.error_code.as_ref() else {
+                                return Err(broken("a failed target carried no error code"));
+                            };
+                            let code = code.as_str();
                             let message = match cause {
                                 FinalCause::HistoryRewritten => format!(
                                     "The creator's branch {} on the WeForge seed no longer contains the initial commit {}; its history was rewritten after setup.",
@@ -617,6 +640,13 @@ pub fn confirm_add<S: RequestSigner + ?Sized>(
     }
 }
 
+/// Read the repository status, retrying transient registry failures.
+///
+/// # Errors
+///
+/// Passes through registry reply errors (`public_unavailable`,
+/// `tool_verification_failed`), deadline errors (`tool_failed`) and cancellation
+/// (`interrupted`).
 pub fn lookup(
     client: &Client,
     rid: &str,
@@ -643,6 +673,13 @@ pub fn lookup(
     }
 }
 
+/// Remove a repository from the seed and confirm that removal settled.
+///
+/// # Errors
+///
+/// Passes through registry reply errors (`public_unavailable`,
+/// `tool_verification_failed`), deadline errors (`tool_failed`), cancellation
+/// (`interrupted`) and authorization or signing errors.
 pub fn remove<S: RequestSigner + ?Sized>(
     client: &Client,
     signer: &S,

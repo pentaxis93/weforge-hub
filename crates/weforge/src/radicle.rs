@@ -19,7 +19,7 @@ pub enum SignerState {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProfileInfo {
-    pub path: PathBuf,
+    pub(crate) path: PathBuf,
     pub alias: String,
     pub did: String,
     pub encrypted: bool,
@@ -33,6 +33,7 @@ pub enum ProfileState {
 }
 
 impl ProfileState {
+    #[must_use]
     pub fn ready(self) -> Option<ProfileInfo> {
         match self {
             Self::Ready(info) => Some(info),
@@ -41,6 +42,13 @@ impl ProfileState {
     }
 }
 
+/// Inspect the native profile and determine whether its signer is available.
+///
+/// # Errors
+///
+/// Passes through profile inspection errors: `profile_partial` for incomplete or
+/// unreadable profile data, `credential_required` when the supplied credential or
+/// signer fails, and `interrupted` on cancellation.
 pub fn inspect_profile(path: &Path, passphrase: Option<&str>) -> Result<ProfileState, Error> {
     let mut processes = Processes::new(path.parent().unwrap_or(Path::new("/tmp")));
     if let Some(socket) = std::env::var_os("SSH_AUTH_SOCK") {
@@ -49,7 +57,7 @@ pub fn inspect_profile(path: &Path, passphrase: Option<&str>) -> Result<ProfileS
     inspect_profile_with(path, passphrase, &processes)
 }
 
-pub fn inspect_profile_with(
+pub(crate) fn inspect_profile_with(
     path: &Path,
     passphrase: Option<&str>,
     processes: &Processes,
@@ -78,7 +86,7 @@ pub fn inspect_profile_with(
                 ));
             }
             exercise_signer(
-                SigningKey::load(&keystore, Some(passphrase.to_owned().into())).map_err(|_| {
+                &SigningKey::load(&keystore, Some(passphrase.to_owned().into())).map_err(|_| {
                     Error::new(
                         crate::report::ErrorCode::CredentialRequired,
                         "The supplied Radicle credential could not load the existing signer.",
@@ -92,7 +100,7 @@ pub fn inspect_profile_with(
             SignerState::Locked
         }
     } else {
-        exercise_signer(SigningKey::load(&keystore, None).map_err(|_| partial())?)?;
+        exercise_signer(&SigningKey::load(&keystore, None).map_err(|_| partial())?)?;
         SignerState::Active
     };
     Ok(ProfileState::Ready(ProfileInfo {
@@ -117,11 +125,11 @@ fn agent_can_sign(
 
 // A scoped native signer with one deadline for connect/write/read. It uses the
 // SSH agent's Ed25519 signing request, never private-key export or agent mutation.
-pub struct NativeSigner {
+pub(crate) struct NativeSigner {
     public: ::radicle::crypto::VerifyingKey,
     key: Option<SigningKey>,
     socket: Option<PathBuf>,
-    cancelled: std::sync::Arc<std::sync::atomic::AtomicI32>,
+    cancelled: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     timeout: std::time::Duration,
 }
 impl AsRef<::radicle::crypto::PublicKey> for NativeSigner {
@@ -153,7 +161,7 @@ impl NativeSigner {
     /// The Ed25519 public key selected by the native profile.  The client uses
     /// this only to construct an SSHSIG envelope; private material never leaves
     /// the native signer.
-    pub fn public_key_bytes(&self) -> [u8; 32] {
+    pub(crate) fn public_key_bytes(&self) -> [u8; 32] {
         let mut key = [0; 32];
         key.copy_from_slice(self.public.public_key().as_ref());
         key
@@ -162,7 +170,7 @@ impl NativeSigner {
     /// Sign a caller supplied SSHSIG preimage without extending its absolute
     /// deadline.  This is intentionally narrower than exposing a key file or
     /// an SSH-agent protocol to the seed client.
-    pub fn sign_before(
+    pub(crate) fn sign_before(
         &self,
         message: &[u8],
         deadline: std::time::Instant,
@@ -195,10 +203,7 @@ impl NativeSigner {
         })
     }
     fn check(&self, deadline: std::time::Instant) -> Result<(), Error> {
-        let signal = self.cancelled.load(std::sync::atomic::Ordering::Relaxed);
-        if signal != 0 {
-            return Err(Error::signal(signal));
-        }
+        crate::process::cancellation(&self.cancelled)?;
         if std::time::Instant::now() >= deadline {
             return Err(Error::new(
                 crate::report::ErrorCode::CredentialRequired,
@@ -210,25 +215,40 @@ impl NativeSigner {
     fn agent_sign(&self, message: &[u8]) -> Result<::radicle::crypto::Signature, Error> {
         self.agent_sign_before(message, std::time::Instant::now() + self.timeout)
     }
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one recovery-sensitive flow, kept in one piece rather than split to meet a line count"
+    )]
     fn agent_sign_before(
         &self,
         message: &[u8],
         deadline: std::time::Instant,
     ) -> Result<::radicle::crypto::Signature, Error> {
+        use ::radicle::crypto::signature::Verifier;
         use std::{
             io::{Read, Write},
-            os::{
-                fd::{AsRawFd, FromRawFd},
-                unix::{ffi::OsStrExt, net::UnixStream},
-            },
+            os::unix::{ffi::OsStrExt, net::UnixStream},
             time::{Duration, Instant},
         };
-        let failed = || {
+        fn failed() -> Error {
             Error::new(
                 crate::report::ErrorCode::CredentialRequired,
                 "SSH-agent signing failed. Unlock the native key or supply RAD_PASSPHRASE, then resume.",
             )
-        };
+        }
+        fn string(out: &mut Vec<u8>, bytes: &[u8]) -> Result<(), Error> {
+            let length = u32::try_from(bytes.len()).map_err(|_| failed())?;
+            out.extend_from_slice(&length.to_be_bytes());
+            out.extend_from_slice(bytes);
+            Ok(())
+        }
+        fn field<'a>(data: &mut &'a [u8]) -> Option<&'a [u8]> {
+            let length = u32::from_be_bytes(data.get(..4)?.try_into().ok()?) as usize;
+            let value = data.get(4..4 + length)?;
+            *data = data.get(4 + length..)?;
+            Some(value)
+        }
+
         self.check(deadline)?;
         let path = self
             .socket
@@ -236,80 +256,62 @@ impl NativeSigner {
             .ok_or_else(failed)?
             .as_os_str()
             .as_bytes();
-        let mut address: libc::sockaddr_un = unsafe { std::mem::zeroed() };
-        if path.len() >= address.sun_path.len() || path.contains(&0) {
-            return Err(failed());
-        }
-        address.sun_family = libc::AF_UNIX as _;
-        for (slot, byte) in address.sun_path.iter_mut().zip(path) {
-            *slot = *byte as _;
-        }
-        #[cfg(target_os = "macos")]
-        {
-            address.sun_len = std::mem::size_of_val(&address) as _;
-        }
-        let fd = unsafe { libc::socket(libc::AF_UNIX, libc::SOCK_STREAM, 0) };
-        if fd < 0 {
-            return Err(failed());
-        }
-        let socket = unsafe { UnixStream::from_raw_fd(fd) };
-        socket.set_nonblocking(true).map_err(|_| failed())?;
-        if unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) } < 0 {
-            return Err(failed());
-        }
-        let result = unsafe {
-            libc::connect(
-                fd,
-                (&address as *const libc::sockaddr_un).cast(),
-                std::mem::size_of_val(&address) as _,
+        let address = crate::platform::unix_socket_address(path).ok_or_else(failed)?;
+        let socket = UnixStream::from(
+            rustix::net::socket(
+                rustix::net::AddressFamily::UNIX,
+                rustix::net::SocketType::STREAM,
+                None,
             )
+            .map_err(|_| failed())?,
+        );
+        socket.set_nonblocking(true).map_err(|_| failed())?;
+        rustix::io::fcntl_setfd(&socket, rustix::io::FdFlags::CLOEXEC).map_err(|_| failed())?;
+        let connected = match rustix::net::connect(&socket, &address) {
+            Ok(()) => true,
+            Err(rustix::io::Errno::INPROGRESS) => false,
+            Err(_) => return Err(failed()),
         };
-        if result < 0 && std::io::Error::last_os_error().raw_os_error() != Some(libc::EINPROGRESS) {
-            return Err(failed());
-        }
         let wait = |events| -> Result<(), Error> {
             self.check(deadline)?;
-            let mut descriptor = libc::pollfd {
-                fd: socket.as_raw_fd(),
-                events,
-                revents: 0,
-            };
             let delay = deadline
                 .saturating_duration_since(Instant::now())
                 .min(Duration::from_millis(50));
-            if unsafe { libc::poll(&mut descriptor, 1, delay.as_millis() as i32) } < 0
-                && std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted
-            {
-                return Err(failed());
+            let timeout = rustix::event::Timespec::try_from(delay).map_err(|_| failed())?;
+            match rustix::event::poll(
+                &mut [rustix::event::PollFd::new(&socket, events)],
+                Some(&timeout),
+            ) {
+                Ok(_) | Err(rustix::io::Errno::INTR) => {}
+                Err(_) => return Err(failed()),
             }
             self.check(deadline)
         };
-        if result < 0 {
-            wait(libc::POLLOUT)?;
+        if !connected {
+            wait(rustix::event::PollFlags::OUT)?;
             if socket.take_error().map_err(|_| failed())?.is_some() {
                 return Err(failed());
             }
         }
-        fn string(out: &mut Vec<u8>, bytes: &[u8]) {
-            out.extend_from_slice(&(bytes.len() as u32).to_be_bytes());
-            out.extend_from_slice(bytes);
-        }
+
         let mut key = Vec::new();
-        string(&mut key, b"ssh-ed25519");
-        string(&mut key, self.public.public_key().as_ref());
+        string(&mut key, b"ssh-ed25519")?;
+        string(&mut key, self.public.public_key().as_ref())?;
         let mut request = vec![13];
-        string(&mut request, &key);
-        string(&mut request, message);
+        string(&mut request, &key)?;
+        string(&mut request, message)?;
         request.extend_from_slice(&0u32.to_be_bytes());
         let mut wire = Vec::new();
-        string(&mut wire, &request);
+        string(&mut wire, &request)?;
         let mut remaining = wire.as_slice();
         while !remaining.is_empty() {
             self.check(deadline)?;
             match (&socket).write(remaining) {
                 Ok(0) => return Err(failed()),
                 Ok(n) => remaining = &remaining[n..],
-                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => wait(libc::POLLOUT)?,
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    wait(rustix::event::PollFlags::OUT)?;
+                }
                 Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
                 Err(_) => return Err(failed()),
             }
@@ -321,7 +323,9 @@ impl NativeSigner {
                 match (&socket).read(&mut buffer[offset..]) {
                     Ok(0) => return Err(failed()),
                     Ok(n) => offset += n,
-                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => wait(libc::POLLIN)?,
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        wait(rustix::event::PollFlags::IN)?;
+                    }
                     Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
                     Err(_) => return Err(failed()),
                 }
@@ -336,12 +340,7 @@ impl NativeSigner {
         }
         let mut response = vec![0; length];
         read(&mut response)?;
-        fn field<'a>(data: &mut &'a [u8]) -> Option<&'a [u8]> {
-            let length = u32::from_be_bytes(data.get(..4)?.try_into().ok()?) as usize;
-            let value = data.get(4..4 + length)?;
-            *data = data.get(4 + length..)?;
-            Some(value)
-        }
+
         let mut response = response.as_slice();
         if response.first() != Some(&14) {
             return Err(failed());
@@ -359,7 +358,6 @@ impl NativeSigner {
             return Err(failed());
         }
         let signature = ::radicle::crypto::Signature::from(bytes);
-        use ::radicle::crypto::signature::Verifier;
         self.public
             .verify(message, &signature)
             .map_err(|_| failed())?;
@@ -369,6 +367,15 @@ impl NativeSigner {
     }
 }
 
+/// Create and authenticate a new native Radicle identity.
+///
+/// # Errors
+///
+/// Returns `profile_partial` if the profile already exists or is absent after
+/// authentication, `state_conflict` for a relative or non-UTF-8 Radicle executable
+/// path, `invalid_input` for an invalid native alias, and `credential_required` if
+/// native authentication fails. Passes through process execution and profile
+/// inspection errors.
 pub fn authenticate_new(
     processes: &Processes,
     rad: &Path,
@@ -423,7 +430,7 @@ pub fn authenticate_new(
         .ok_or_else(partial)
 }
 
-fn exercise_signer(signer: SigningKey) -> Result<(), Error> {
+fn exercise_signer(signer: &SigningKey) -> Result<(), Error> {
     signer
         .try_sign(b"weforge signer probe")
         .map(|_| ())
@@ -443,7 +450,7 @@ fn partial() -> Error {
 }
 
 /// Validate the native DID, retaining its exact encoded public key for Git email.
-pub fn git_email_key(did: &str) -> Result<&str, Error> {
+pub(crate) fn git_email_key(did: &str) -> Result<&str, Error> {
     let parsed = ::radicle::identity::Did::from_str(did).map_err(|_| {
         Error::new(
             crate::report::ErrorCode::StateConflict,
@@ -486,10 +493,8 @@ fn native_error(error: impl std::fmt::Display) -> Error {
         "Native repository readback or mutation failed: {error}. Preserve the recorded storage and inspect it with native Radicle tools before resuming."
     ))
 }
-fn required<'a>(value: &'a Option<String>, name: &str) -> Result<&'a str, Error> {
-    value
-        .as_deref()
-        .ok_or_else(|| state::conflict(&format!("Missing recorded {name}.")))
+fn required<'a>(value: Option<&'a str>, name: &str) -> Result<&'a str, Error> {
+    value.ok_or_else(|| state::conflict(&format!("Missing recorded {name}.")))
 }
 fn profile(setup: &Setup) -> Result<Home, Error> {
     let path = setup
@@ -504,7 +509,7 @@ fn signer(setup: &Setup, env: &Environment) -> Result<NativeSigner, Error> {
     let info = inspect_profile_with(home.path(), env.passphrase.as_deref(), &env.processes)?
         .ready()
         .ok_or_else(partial)?;
-    if Some(&info.did) != setup.did.as_ref() || info.path != *setup.profile.as_ref().unwrap() {
+    if Some(&info.did) != setup.did.as_ref() || setup.profile.as_ref() != Some(&info.path) {
         return Err(state::conflict(
             "Native profile differs from the recorded creator.",
         ));
@@ -512,7 +517,7 @@ fn signer(setup: &Setup, env: &Environment) -> Result<NativeSigner, Error> {
     prepared_signer(&home, info.encrypted, env)
 }
 
-pub fn profile_signer(path: &Path, env: &Environment) -> Result<NativeSigner, Error> {
+pub(crate) fn profile_signer(path: &Path, env: &Environment) -> Result<NativeSigner, Error> {
     if !path.exists() {
         return Err(Error::new(
             crate::report::ErrorCode::MissingPrerequisite,
@@ -561,7 +566,7 @@ fn prepared_signer(home: &Home, encrypted: bool, env: &Environment) -> Result<Na
 /// Prepare the recorded creator key for one foreground seed request.  This
 /// preserves profile/key selection and any protected-key handling already used
 /// by local readiness; callers receive no serializable key material.
-pub fn prepare_seed_signer(setup: &Setup, env: &Environment) -> Result<NativeSigner, Error> {
+pub(crate) fn prepare_seed_signer(setup: &Setup, env: &Environment) -> Result<NativeSigner, Error> {
     signer(setup, env)
 }
 fn saved_doc(setup: &Setup) -> Result<Doc, Error> {
@@ -583,7 +588,8 @@ fn saved_doc(setup: &Setup) -> Result<Doc, Error> {
     Ok(doc)
 }
 fn private_access(doc: &Doc, setup: &Setup) -> Result<(), Error> {
-    let creator = Did::from_str(required(&setup.did, "creator")?).map_err(native_error)?;
+    let creator =
+        Did::from_str(required(setup.did.as_deref(), "creator")?).map_err(native_error)?;
     if !doc.delegates().is_only(&creator)
         || doc.threshold() != 1
         || !matches!(doc.visibility(), Visibility::Private { allow } if allow.iter().all(|did| did == &creator))
@@ -595,7 +601,8 @@ fn private_access(doc: &Doc, setup: &Setup) -> Result<(), Error> {
     Ok(())
 }
 fn public_access(doc: &Doc, setup: &Setup) -> Result<(), Error> {
-    let creator = Did::from_str(required(&setup.did, "creator")?).map_err(native_error)?;
+    let creator =
+        Did::from_str(required(setup.did.as_deref(), "creator")?).map_err(native_error)?;
     if !doc.delegates().is_only(&creator)
         || doc.threshold() != 1
         || !matches!(doc.visibility(), Visibility::Public)
@@ -613,13 +620,13 @@ fn verify_access(doc: &Doc, setup: &Setup) -> Result<(), Error> {
         public_access(doc, setup)
     }
 }
-fn repository_paths(setup: &Setup) -> Result<(PathBuf, PathBuf, PathBuf), Error> {
-    let rid = RepoId::from_str(required(&setup.rid, "RID")?).map_err(native_error)?;
+fn repository_paths(setup: &Setup) -> Result<(PathBuf, PathBuf, PathBuf, PathBuf), Error> {
+    let rid = RepoId::from_str(required(setup.rid.as_deref(), "RID")?).map_err(native_error)?;
     let storage = profile(setup)?.storage();
     state::plain_path(&storage)?;
     let staging = storage.join(format!(".weforge-{}", setup.id));
     let leaf = rid.to_string().trim_start_matches("rad:").to_owned();
-    Ok((storage.join(&leaf), staging.join(&leaf), staging))
+    Ok((storage.join(&leaf), staging.join(&leaf), staging, storage))
 }
 fn check_worktree(setup: &Setup) -> Result<(), Error> {
     for (path, expected) in [
@@ -637,7 +644,7 @@ fn check_worktree(setup: &Setup) -> Result<(), Error> {
 }
 fn verify_storage(setup: &Setup, path: &Path) -> Result<(), Error> {
     state::plain_path(path)?;
-    let rid = RepoId::from_str(required(&setup.rid, "RID")?).map_err(native_error)?;
+    let rid = RepoId::from_str(required(setup.rid.as_deref(), "RID")?).map_err(native_error)?;
     let repo = Repository::open(path, rid).map_err(native_error)?;
     let identity = repo.identity().map_err(native_error)?;
     let expected = saved_doc(setup)?;
@@ -655,10 +662,11 @@ fn verify_storage(setup: &Setup, path: &Path) -> Result<(), Error> {
             "Native signed references or identity validation failed.",
         ));
     }
-    let key = git_email_key(required(&setup.did, "creator")?)?;
-    let branch = required(&setup.branch, "branch")?;
-    let initial = git::raw::Oid::from_str(required(&setup.initial_commit, "initial commit")?)
-        .map_err(native_error)?;
+    let key = git_email_key(required(setup.did.as_deref(), "creator")?)?;
+    let branch = required(setup.branch.as_deref(), "branch")?;
+    let initial =
+        git::raw::Oid::from_str(required(setup.initial_commit.as_deref(), "initial commit")?)
+            .map_err(native_error)?;
     let head = repo
         .raw()
         .refname_to_id(&format!("refs/namespaces/{key}/refs/heads/{branch}"))
@@ -686,12 +694,12 @@ fn initialize_storage(
         alias: Alias::from_str(&setup.choices.alias).map_err(native_error)?,
         key: *signer.public_key(),
     };
-    let (_, prepared, _) = repository_paths(setup)?;
+    let (_, prepared, _, _) = repository_paths(setup)?;
     if !state::exists(&prepared)? {
         fs::DirBuilder::new()
             .mode(0o700)
             .create(&prepared)
-            .map_err(state::io_error)?;
+            .map_err(|e| state::io_error(&e))?;
         state::sync_dir(staging)?;
         setup.native_directory = Some(FileIdentity::read(&prepared)?);
         setup.save()?;
@@ -712,9 +720,9 @@ fn initialize_storage(
     check_worktree(setup)?;
     let namespace = format!(
         "{}:refs/namespaces/{}/refs/heads/{}",
-        required(&setup.initial_commit, "initial commit")?,
+        required(setup.initial_commit.as_deref(), "initial commit")?,
         signer.public_key(),
-        required(&setup.branch, "branch")?
+        required(setup.branch.as_deref(), "branch")?
     );
     let output = env.processes.git(
         repo.path(),
@@ -753,9 +761,9 @@ fn initialize_storage(
     sync_tree(staging)
 }
 fn sync_tree(path: &Path) -> Result<(), Error> {
-    for entry in fs::read_dir(path).map_err(state::io_error)? {
-        let entry = entry.map_err(state::io_error)?;
-        let kind = entry.file_type().map_err(state::io_error)?;
+    for entry in fs::read_dir(path).map_err(|e| state::io_error(&e))? {
+        let entry = entry.map_err(|e| state::io_error(&e))?;
+        let kind = entry.file_type().map_err(|e| state::io_error(&e))?;
         if kind.is_dir() {
             sync_tree(&entry.path())?;
         } else if kind.is_file() {
@@ -769,15 +777,20 @@ fn sync_tree(path: &Path) -> Result<(), Error> {
     state::sync_dir(path)
 }
 
-pub fn ensure_repository(setup: &mut Setup, env: &mut Environment) -> Result<(), Error> {
+#[expect(
+    clippy::too_many_lines,
+    reason = "one recovery-sensitive flow, kept in one piece rather than split to meet a line count"
+)]
+pub(crate) fn ensure_repository(setup: &mut Setup, env: &mut Environment) -> Result<(), Error> {
     check_worktree(setup)?;
     signer(setup, env)?;
     if setup.prepared_identity.is_none() && setup.rid.is_none() {
-        let creator = Did::from_str(required(&setup.did, "creator")?).map_err(native_error)?;
+        let creator =
+            Did::from_str(required(setup.did.as_deref(), "creator")?).map_err(native_error)?;
         let project = Project::new(
             setup.name.parse().map_err(native_error)?,
             String::new(),
-            git::fmt::RefString::try_from(required(&setup.branch, "branch")?)
+            git::fmt::RefString::try_from(required(setup.branch.as_deref(), "branch")?)
                 .map_err(native_error)?,
         )
         .map_err(|_| state::conflict("Invalid native project name or default branch."))?;
@@ -796,7 +809,7 @@ pub fn ensure_repository(setup: &mut Setup, env: &mut Environment) -> Result<(),
         env.checkpoint(Boundary::DocumentRecorded, setup)?;
     }
     saved_doc(setup)?;
-    let (live, prepared, staging) = repository_paths(setup)?;
+    let (live, prepared, staging, storage) = repository_paths(setup)?;
     if state::exists(&live)? {
         if setup.native_directory.as_ref() != Some(&FileIdentity::read(&live)?)
             || !setup.transitions.contains_key("native_publish")
@@ -808,7 +821,7 @@ pub fn ensure_repository(setup: &mut Setup, env: &mut Environment) -> Result<(),
         verify_storage(setup, &live)?;
         if !setup.complete("native_publish") {
             state::sync_dir(&staging)?;
-            state::sync_dir(live.parent().unwrap())?;
+            state::sync_dir(&storage)?;
         }
         setup.transition("native_publish", Transition::Complete)?;
     } else {
@@ -832,12 +845,12 @@ pub fn ensure_repository(setup: &mut Setup, env: &mut Environment) -> Result<(),
                 ));
             }
             setup.transition("native_staging", Transition::Intent)?;
-            state::private_dir(live.parent().unwrap())?;
+            state::private_dir(&storage)?;
             fs::DirBuilder::new()
                 .mode(0o700)
                 .create(&staging)
-                .map_err(state::io_error)?;
-            state::sync_dir(live.parent().unwrap())?;
+                .map_err(|e| state::io_error(&e))?;
+            state::sync_dir(&storage)?;
             setup.native_staging = Some(FileIdentity::read(&staging)?);
             setup.transition("native_staging", Transition::Complete)?;
         }
@@ -901,7 +914,7 @@ pub fn ensure_repository(setup: &mut Setup, env: &mut Environment) -> Result<(),
                 }
                 verify_storage(setup, &live)?;
                 state::sync_dir(&staging)?;
-                state::sync_dir(live.parent().unwrap())
+                state::sync_dir(&storage)
             },
         )?;
     }
@@ -911,10 +924,11 @@ pub fn ensure_repository(setup: &mut Setup, env: &mut Environment) -> Result<(),
 }
 
 fn link_config(setup: &Setup) -> Result<Vec<(String, Vec<String>)>, Error> {
-    let rid = RepoId::from_str(required(&setup.rid, "RID")?).map_err(native_error)?;
-    let creator = Did::from_str(required(&setup.did, "creator")?).map_err(native_error)?;
+    let rid = RepoId::from_str(required(setup.rid.as_deref(), "RID")?).map_err(native_error)?;
+    let creator =
+        Did::from_str(required(setup.did.as_deref(), "creator")?).map_err(native_error)?;
     let url = git::Url::from(rid);
-    let branch = required(&setup.branch, "branch")?;
+    let branch = required(setup.branch.as_deref(), "branch")?;
     let mut config = vec![
         ("remote.rad.url".into(), vec![url.to_string()]),
         (
@@ -962,7 +976,10 @@ fn link_matches(setup: &Setup, env: &Environment) -> Result<bool, Error> {
     if setup.origin == Origin::Created {
         forbidden.extend([
             "remote.pushDefault".into(),
-            format!("branch.{}.pushRemote", required(&setup.branch, "branch")?),
+            format!(
+                "branch.{}.pushRemote",
+                required(setup.branch.as_deref(), "branch")?
+            ),
         ]);
     }
     for key in forbidden {
@@ -1006,8 +1023,9 @@ fn link_matches(setup: &Setup, env: &Environment) -> Result<bool, Error> {
     Ok(complete)
 }
 fn configure_adopted_link(setup: &Setup) -> Result<(), Error> {
-    let rid = RepoId::from_str(required(&setup.rid, "RID")?).map_err(native_error)?;
-    let creator = Did::from_str(required(&setup.did, "creator")?).map_err(native_error)?;
+    let rid = RepoId::from_str(required(setup.rid.as_deref(), "RID")?).map_err(native_error)?;
+    let creator =
+        Did::from_str(required(setup.did.as_deref(), "creator")?).map_err(native_error)?;
     let url = git::Url::from(rid);
     let push = url.clone().with_namespace(*creator.as_key());
     let repo = git::raw::Repository::open(&setup.path).map_err(native_error)?;
@@ -1056,7 +1074,7 @@ fn ensure_link(setup: &mut Setup, env: &mut Environment) -> Result<(), Error> {
                     &[
                         "init",
                         "--existing",
-                        required(&setup.rid, "RID")?,
+                        required(setup.rid.as_deref(), "RID")?,
                         "--no-confirm",
                         "--set-upstream",
                     ],
@@ -1095,7 +1113,7 @@ fn seeded(setup: &Setup) -> Result<bool, Error> {
     let home = profile(setup)?;
     let store = policy::store::Store::reader(home.node().join(::radicle::node::POLICIES_DB_FILE))
         .map_err(native_error)?;
-    let rid = RepoId::from_str(required(&setup.rid, "RID")?).map_err(native_error)?;
+    let rid = RepoId::from_str(required(setup.rid.as_deref(), "RID")?).map_err(native_error)?;
     Ok(matches!(
         store.seed_policy(&rid).map_err(native_error)?,
         Some(policy::SeedPolicy {
@@ -1112,7 +1130,7 @@ fn ensure_policy(setup: &mut Setup, env: &mut Environment) -> Result<(), Error> 
             ));
         }
         setup.transition("native_seed", Transition::Intent)?;
-        let rid = RepoId::from_str(required(&setup.rid, "RID")?).map_err(native_error)?;
+        let rid = RepoId::from_str(required(setup.rid.as_deref(), "RID")?).map_err(native_error)?;
         let effect = profile(setup)
             .and_then(|home| home.policies_mut().map_err(native_error))
             .and_then(|mut store| {
@@ -1140,9 +1158,9 @@ fn ensure_policy(setup: &mut Setup, env: &mut Environment) -> Result<(), Error> 
     }
     setup.transition("native_seed", Transition::Complete)
 }
-pub fn verify_repository(setup: &Setup, env: &Environment) -> Result<(), Error> {
+pub(crate) fn verify_repository(setup: &Setup, env: &Environment) -> Result<(), Error> {
     signer(setup, env)?;
-    let (live, _, _) = repository_paths(setup)?;
+    let (live, _, _, _) = repository_paths(setup)?;
     if setup.native_directory.as_ref() != Some(&FileIdentity::read(&live)?) {
         return Err(state::conflict("Published native storage was replaced."));
     }
@@ -1156,12 +1174,12 @@ pub fn verify_repository(setup: &Setup, env: &Environment) -> Result<(), Error> 
 }
 
 /// Reject foreign native configuration before scaffold, commit, or storage work.
-pub fn reject_unrelated_setup(setup: &Setup, env: &Environment) -> Result<(), Error> {
+pub(crate) fn reject_unrelated_setup(setup: &Setup, env: &Environment) -> Result<(), Error> {
     check_worktree(setup)?;
     if !setup.transitions.contains_key("native_link") {
         if setup.transitions.contains_key("native_publish") {
             if link_matches(setup, env)? {
-                let (live, _, _) = repository_paths(setup)?;
+                let (live, _, _, _) = repository_paths(setup)?;
                 if setup.native_directory.as_ref() == Some(&FileIdentity::read(&live)?) {
                     // Complete native readback against this operation's published
                     // repository also permits a manually completed matching link.
@@ -1273,7 +1291,7 @@ fn rebuild_staging(
     if state::exists(prepared)? {
         check_staging(setup, staging, prepared)?;
         if fs::read_dir(prepared)
-            .map_err(state::io_error)?
+            .map_err(|e| state::io_error(&e))?
             .next()
             .is_none()
         {
@@ -1301,7 +1319,7 @@ fn rebuild_staging(
     fs::DirBuilder::new()
         .mode(0o700)
         .create(prepared)
-        .map_err(state::io_error)?;
+        .map_err(|e| state::io_error(&e))?;
     state::sync_dir(staging)?;
     setup.native_directory = Some(FileIdentity::read(prepared)?);
     setup.transition("native_rebuild", Transition::Complete)
@@ -1314,8 +1332,8 @@ fn prove_incomplete(setup: &Setup, path: &Path) -> Result<(), Error> {
         )
     };
     // Reject unexpected files and links before considering a native partial tree.
-    for entry in fs::read_dir(path).map_err(state::io_error)? {
-        let entry = entry.map_err(state::io_error)?;
+    for entry in fs::read_dir(path).map_err(|e| state::io_error(&e))? {
+        let entry = entry.map_err(|e| state::io_error(&e))?;
         if !matches!(
             entry.file_name().to_str(),
             Some(
@@ -1339,13 +1357,14 @@ fn prove_incomplete(setup: &Setup, path: &Path) -> Result<(), Error> {
     if !tree_has_files(path)? {
         return Ok(());
     }
-    let rid = RepoId::from_str(required(&setup.rid, "RID")?).map_err(native_error)?;
+    let rid = RepoId::from_str(required(setup.rid.as_deref(), "RID")?).map_err(native_error)?;
     let repo = Repository::open(path, rid).map_err(native_error)?;
-    let key = git_email_key(required(&setup.did, "creator")?)?;
-    let branch = required(&setup.branch, "branch")?;
+    let key = git_email_key(required(setup.did.as_deref(), "creator")?)?;
+    let branch = required(setup.branch.as_deref(), "branch")?;
     let namespace = format!("refs/namespaces/{key}/refs/");
-    let initial = git::raw::Oid::from_str(required(&setup.initial_commit, "initial commit")?)
-        .map_err(native_error)?;
+    let initial =
+        git::raw::Oid::from_str(required(setup.initial_commit.as_deref(), "initial commit")?)
+            .map_err(native_error)?;
     let expected = saved_doc(setup)?.encode().map_err(native_error)?.1;
     let mut has_branch = false;
     let mut has_signature = false;
@@ -1389,9 +1408,9 @@ fn prove_incomplete(setup: &Setup, path: &Path) -> Result<(), Error> {
     Ok(())
 }
 fn check_plain_tree(path: &Path) -> Result<(), Error> {
-    for entry in fs::read_dir(path).map_err(state::io_error)? {
-        let entry = entry.map_err(state::io_error)?;
-        let kind = entry.file_type().map_err(state::io_error)?;
+    for entry in fs::read_dir(path).map_err(|e| state::io_error(&e))? {
+        let entry = entry.map_err(|e| state::io_error(&e))?;
+        let kind = entry.file_type().map_err(|e| state::io_error(&e))?;
         if kind.is_dir() {
             check_plain_tree(&entry.path())?;
         } else if !kind.is_file() {
@@ -1403,9 +1422,14 @@ fn check_plain_tree(path: &Path) -> Result<(), Error> {
     Ok(())
 }
 fn tree_has_files(path: &Path) -> Result<bool, Error> {
-    for entry in fs::read_dir(path).map_err(state::io_error)? {
-        let entry = entry.map_err(state::io_error)?;
-        if entry.file_type().map_err(state::io_error)?.is_file() || tree_has_files(&entry.path())? {
+    for entry in fs::read_dir(path).map_err(|e| state::io_error(&e))? {
+        let entry = entry.map_err(|e| state::io_error(&e))?;
+        if entry
+            .file_type()
+            .map_err(|e| state::io_error(&e))?
+            .is_file()
+            || tree_has_files(&entry.path())?
+        {
             return Ok(true);
         }
     }

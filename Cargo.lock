@@ -3021,11 +3021,11 @@ dependencies = [
 name = "weforge"
 version = "0.1.0"
 dependencies = [
- "base64 0.22.1",
  "clap",
- "libc",
+ "form_urlencoded",
  "radicle",
  "reqwest",
+ "rustix",
  "serde",
  "serde_json",
  "sha2",

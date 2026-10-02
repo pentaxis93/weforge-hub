@@ -3,7 +3,6 @@
 
 use std::{
     io::{Read, Write},
-    os::fd::FromRawFd,
     process::Command,
     time::{Duration, Instant},
 };
@@ -12,26 +11,26 @@ use std::{
 /// step writes its input once the output so far contains its text (an empty
 /// text matches at once). Returns the exit code and everything written.
 pub fn run(mut command: Command, steps: &[(&str, &[u8])], limit: Duration) -> (i32, String) {
-    let (mut master, mut slave) = (0, 0);
-    assert_eq!(
-        unsafe {
-            libc::openpty(
-                &mut master,
-                &mut slave,
-                std::ptr::null_mut(),
-                std::ptr::null(),
-                std::ptr::null(),
-            )
-        },
-        0
+    // As openpty does: both ends read-write, and neither becomes the
+    // controlling terminal.
+    let master =
+        rustix::pty::openpt(rustix::pty::OpenptFlags::RDWR | rustix::pty::OpenptFlags::NOCTTY)
+            .unwrap();
+    rustix::pty::grantpt(&master).unwrap();
+    rustix::pty::unlockpt(&master).unwrap();
+    let name = rustix::pty::ptsname(&master, Vec::new()).unwrap();
+    let slave = std::fs::File::from(
+        rustix::fs::open(
+            name.as_c_str(),
+            rustix::fs::OFlags::RDWR | rustix::fs::OFlags::NOCTTY,
+            rustix::fs::Mode::empty(),
+        )
+        .unwrap(),
     );
-    let mut stream = unsafe { std::fs::File::from_raw_fd(master) };
-    let slave = unsafe { std::fs::File::from_raw_fd(slave) };
-    let flags = unsafe { libc::fcntl(master, libc::F_GETFL) };
-    assert_eq!(
-        unsafe { libc::fcntl(master, libc::F_SETFL, flags | libc::O_NONBLOCK) },
-        0
-    );
+    let flags = rustix::fs::fcntl_getfl(&master).unwrap();
+    rustix::fs::fcntl_setfl(&master, flags | rustix::fs::OFlags::NONBLOCK).unwrap();
+    let mut stream = std::fs::File::from(master);
+    let terminal = slave.try_clone().unwrap();
     let mut child = command
         .stdin(slave.try_clone().unwrap())
         .stdout(slave.try_clone().unwrap())
@@ -57,6 +56,13 @@ pub fn run(mut command: Command, steps: &[(&str, &[u8])], limit: Duration) -> (i
                 }
                 result.extend_from_slice(&bytes[..n]);
             }
+            assert!(
+                rustix::termios::tcgetattr(&terminal)
+                    .unwrap()
+                    .local_modes
+                    .contains(rustix::termios::LocalModes::ECHO),
+                "the command must leave terminal echo on"
+            );
             return (status.code().unwrap(), String::from_utf8(result).unwrap());
         }
         if Instant::now() > deadline {
