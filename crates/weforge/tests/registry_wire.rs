@@ -464,6 +464,6 @@ fn signer_failures_keep_their_own_code() {
         Instant::now() + Duration::from_secs(5),
     )
     .unwrap_err();
-    assert_eq!(error.code.as_str(), "credential_required");
+    assert_eq!(error.code.as_str(), "credential-required");
     assert!(error.message.contains("locked"));
 }

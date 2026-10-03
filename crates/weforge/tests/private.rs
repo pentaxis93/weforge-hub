@@ -300,7 +300,7 @@ fn init_rejects_unowned_radicle_setup_precisely() {
     let mut env = f.env();
     env.cwd = p;
     let e = run(SetupRequest::default(), &mut env).unwrap_err();
-    assert_eq!(e.code, "unowned_radicle_repository");
+    assert_eq!(e.code, "unowned-radicle-repository");
 }
 
 fn paused(boundary: &'static str) -> Fixture {
@@ -341,7 +341,7 @@ fn owned_worktree_with_foreign_remote_is_rejected_before_native_storage_creation
     let before = fs::read(p.join(".git/config")).unwrap();
     assert_eq!(
         run(request(), &mut f.env()).unwrap_err().code,
-        "state_conflict"
+        "state-conflict"
     );
     assert!(
         f.state()["rid"].is_null(),
@@ -357,7 +357,7 @@ fn collision_never_adopts_or_replaces_existing_native_rid() {
     fs::create_dir_all(&live).unwrap();
     fs::write(live.join("precious"), "foreign native storage").unwrap();
     let e = run(request(), &mut f.env()).unwrap_err();
-    assert_eq!(e.code, "state_conflict");
+    assert_eq!(e.code, "state-conflict");
     assert!(e.message.contains("choose another name"));
     assert_eq!(
         fs::read_to_string(live.join("precious")).unwrap(),
@@ -403,7 +403,7 @@ fn uncertain_native_steps_without_readback_are_not_replayed() {
             .transition(step, weforge::state::Transition::Uncertain)
             .unwrap();
         let e = run(request(), &mut f.env()).unwrap_err();
-        assert_eq!(e.code, "state_conflict", "{step}");
+        assert_eq!(e.code, "state-conflict", "{step}");
         assert!(!weforge::state::load(&f.journal()).unwrap().complete(step));
     }
 }
@@ -447,7 +447,7 @@ fn mismatched_profile_blocks_resume_before_native_effects() {
         .variables
         .insert("RAD_HOME".into(), other.into_os_string());
     let before = fs::read(f.journal()).unwrap();
-    assert_eq!(run(request(), &mut env).unwrap_err().code, "state_conflict");
+    assert_eq!(run(request(), &mut env).unwrap_err().code, "state-conflict");
     assert_eq!(fs::read(f.journal()).unwrap(), before);
     assert!(!stored(&f).exists());
 }
@@ -464,7 +464,7 @@ fn native_link_does_not_overwrite_conflicting_push_override() {
     let before = fs::read(p.join(".git/config")).unwrap();
     assert_eq!(
         run(request(), &mut f.env()).unwrap_err().code,
-        "state_conflict"
+        "state-conflict"
     );
     assert_eq!(fs::read(p.join(".git/config")).unwrap(), before);
 }
@@ -517,7 +517,7 @@ fn adopted_native_link_adds_only_owned_remote_configuration() {
         private: Some(false),
         ..Default::default()
     };
-    assert_eq!(run(conflict, &mut env).unwrap_err().code, "choice_conflict");
+    assert_eq!(run(conflict, &mut env).unwrap_err().code, "choice-conflict");
     assert_eq!(local_config(&f, &path), config);
 }
 
@@ -581,7 +581,7 @@ fn adopted_native_link_recovers_complete_readback_and_diagnoses_partial_configur
                 env
             })
             .unwrap_err();
-            assert_eq!(error.code, "state_conflict");
+            assert_eq!(error.code, "state-conflict");
             for (key, values) in expected {
                 assert!(error.message.contains(&key), "{}", error.message);
                 for value in values {
@@ -633,7 +633,7 @@ fn adopted_partial_native_link_with_recorded_transition_reports_exact_recovery()
         })
         .unwrap_err();
 
-        assert_eq!(error.code, "state_conflict", "{transition:?}");
+        assert_eq!(error.code, "state-conflict", "{transition:?}");
         for (key, values) in &expected {
             assert!(error.message.contains(key), "{}", error.message);
             for value in values {
@@ -872,7 +872,7 @@ fn missing_published_storage_is_not_initialized_again() {
     let preserved = f.home.join("saved-native-storage");
     fs::rename(&live, &preserved).unwrap();
     let e = run(request(), &mut f.env()).unwrap_err();
-    assert_eq!(e.code, "state_conflict");
+    assert_eq!(e.code, "state-conflict");
     assert!(e.message.contains("Initialization will not be repeated"));
     assert_eq!(e.report().rid, ready.rid);
     assert!(!live.exists());
@@ -1086,11 +1086,11 @@ fn unsuccessful_native_link_is_uncertain_and_requires_complete_readback() {
             assert_eq!(outcome.unwrap().status, "ready");
             assert_eq!(f.state()["transitions"]["native_link"], "complete");
         } else {
-            assert_eq!(outcome.unwrap_err().code, "state_conflict");
+            assert_eq!(outcome.unwrap_err().code, "state-conflict");
             assert_eq!(f.state()["transitions"]["native_link"], "uncertain");
             assert_eq!(
                 run(request(), &mut f.env()).unwrap_err().code,
-                "state_conflict"
+                "state-conflict"
             );
         }
     }
@@ -1142,7 +1142,7 @@ fn staging_rebuild_preserves_and_rejects_unknown_replaced_or_changed_state() {
         let before = weforge::state::FileIdentity::read(&prepared).unwrap();
         assert_eq!(
             run(request(), &mut f.env()).unwrap_err().code,
-            "state_conflict",
+            "state-conflict",
             "{kind}"
         );
         assert_eq!(

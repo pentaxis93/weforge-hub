@@ -133,7 +133,7 @@ fn protected_identity_reports_locked_wrong_and_active_credentials() {
         SignerState::Locked
     );
     let error = radicle::inspect_profile(&home, Some("wrong")).unwrap_err();
-    assert_eq!(error.code, "credential_required");
+    assert_eq!(error.code, "credential-required");
     assert_eq!(
         radicle::inspect_profile(&home, Some("swordfish"))
             .unwrap()
@@ -153,11 +153,11 @@ fn partial_keystore_is_preserved_and_never_treated_as_absent() {
     fs::create_dir_all(home.join("keys")).unwrap();
     fs::write(home.join("keys/radicle"), b"precious partial key").unwrap();
     let error = radicle::inspect_profile(&home, None).unwrap_err();
-    assert_eq!(error.code, "profile_partial");
+    assert_eq!(error.code, "profile-partial");
     let rad = find(&bundle, "rad");
     let processes = weforge::process::Processes::new(home.parent().unwrap());
     let create = radicle::authenticate_new(&processes, &rad, &home, "alice", None).unwrap_err();
-    assert_eq!(create.code, "profile_partial");
+    assert_eq!(create.code, "profile-partial");
     assert_eq!(
         fs::read(home.join("keys/radicle")).unwrap(),
         b"precious partial key"
@@ -1311,7 +1311,7 @@ fn private_end_to_end(version: &str) {
                 )
                 .unwrap_err()
                 .code,
-                "state_conflict"
+                "state-conflict"
             );
             let after = env
                 .processes
@@ -1330,7 +1330,7 @@ fn private_end_to_end(version: &str) {
             fs::create_dir(&second).unwrap();
             env.cwd = second;
             let collision = run(request.clone(), &mut env).unwrap_err();
-            assert_eq!(collision.code, "state_conflict");
+            assert_eq!(collision.code, "state-conflict");
             assert!(collision.message.contains("choose another name"));
             env.cwd.clone_from(&p);
         }
@@ -1354,7 +1354,7 @@ fn private_end_to_end(version: &str) {
                 &mut env,
             )
             .unwrap_err();
-            assert_eq!(error.code, "state_conflict");
+            assert_eq!(error.code, "state-conflict");
             let inspect = env
                 .processes
                 .execute(
@@ -1411,7 +1411,7 @@ fn completed_rerun_preserves_followed_scope_and_reports_conflict() {
         result.is_err(),
         "narrowed seeding scope must not report ready"
     );
-    assert_eq!(result.unwrap_err().code, "state_conflict");
+    assert_eq!(result.unwrap_err().code, "state-conflict");
     let after = env
         .processes
         .execute(
@@ -1666,7 +1666,7 @@ fn failed_download_without_publication_recovers_same_operation() {
         &env.processes,
     )
     .unwrap_err();
-    assert_eq!(error.code, "tool_failed");
+    assert_eq!(error.code, "tool-failed");
     let source = std::path::Path::new("/tmp/weforge-radicle-1.10.3-verify");
     fs::copy(source.join(name), cache.join(name)).unwrap();
     fs::copy(
@@ -1760,7 +1760,7 @@ fn protected_runner_requires_passphrase_on_each_start_and_preserves_key() {
             .output()
             .unwrap();
         assert!(locked.status.success());
-        assert!(String::from_utf8_lossy(&locked.stderr).contains("unlock_required"));
+        assert!(String::from_utf8_lossy(&locked.stderr).contains("unlock-required"));
         let mut runner = NativeNode(
             Command::new(env!("CARGO_BIN_EXE_weforge"))
                 .env_clear()

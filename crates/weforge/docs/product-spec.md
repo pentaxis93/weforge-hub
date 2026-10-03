@@ -235,13 +235,9 @@ growth expectations do not establish a numeric capacity promise for the MVP seed
 
 The following are inputs to later design, not an approved implementation contract:
 
-- **Automation:** proposed `--json` runs without prompts, emits one final versioned
-  result on stdout, and puts plain progress/diagnostics on stderr. Proposed fields
-  cover completion, known repository details, stable error codes, explanations,
-  and resume working directory/argument array. Proposed exits are 0 for completion,
-  1 for failure/incomplete setup, 2 for invalid or missing input, and 130 for handled
-  interruption. The schema, input validation boundaries, required identity inputs,
-  and interruption behavior need definition. Public remains the agreed default.
+- **Automation:** settled in the [client contract](../../../contracts/weforge.md):
+  the report, its error codes, the exit statuses and what an interruption
+  does. Public remains the agreed default.
 - **Other inputs and defaults:** override capabilities are requirements; spellings
   such as `--no-install`, `--no-commit`, `--no-startup`, `--external-node`, and
   `--alias` remain proposals. Alias fallback, branch selection, exact prompts,

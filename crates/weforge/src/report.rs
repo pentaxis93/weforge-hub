@@ -1,4 +1,5 @@
 use crate::state::{Origin, Setup};
+use conventions::Exit;
 use serde::Serialize;
 use std::fmt::Write as _;
 use std::path::PathBuf;
@@ -12,7 +13,7 @@ pub enum ArtifactDownloads {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, serde::Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(rename_all = "kebab-case")]
 pub enum ErrorCode {
     InvalidInput,
     PublicUnavailable,
@@ -66,28 +67,28 @@ impl ErrorCode {
     #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
-            Self::InvalidInput => "invalid_input",
-            Self::PublicUnavailable => "public_unavailable",
-            Self::ExistingPath => "existing_path",
-            Self::NotGit => "not_git",
-            Self::UnownedRepository => "unowned_repository",
-            Self::ChoiceConflict => "choice_conflict",
-            Self::MissingPrerequisite => "missing_prerequisite",
-            Self::UnsupportedEnvironment => "unsupported_environment",
-            Self::CredentialRequired => "credential_required",
-            Self::StartupUnavailable => "startup_unavailable",
-            Self::InitialCommitRequired => "initial_commit_required",
-            Self::PathConflict => "path_conflict",
-            Self::StateConflict => "state_conflict",
+            Self::InvalidInput => "invalid-input",
+            Self::PublicUnavailable => "public-unavailable",
+            Self::ExistingPath => "existing-path",
+            Self::NotGit => "not-git",
+            Self::UnownedRepository => "unowned-repository",
+            Self::ChoiceConflict => "choice-conflict",
+            Self::MissingPrerequisite => "missing-prerequisite",
+            Self::UnsupportedEnvironment => "unsupported-environment",
+            Self::CredentialRequired => "credential-required",
+            Self::StartupUnavailable => "startup-unavailable",
+            Self::InitialCommitRequired => "initial-commit-required",
+            Self::PathConflict => "path-conflict",
+            Self::StateConflict => "state-conflict",
             Self::Busy => "busy",
-            Self::ToolFailed => "tool_failed",
+            Self::ToolFailed => "tool-failed",
             Self::Interrupted => "interrupted",
-            Self::ProfilePartial => "profile_partial",
-            Self::UnlockRequired => "unlock_required",
-            Self::NodeUnavailable => "node_unavailable",
-            Self::UnverifiedEnvironment => "unverified_environment",
-            Self::UnownedRadicleRepository => "unowned_radicle_repository",
-            Self::ToolVerificationFailed => "tool_verification_failed",
+            Self::ProfilePartial => "profile-partial",
+            Self::UnlockRequired => "unlock-required",
+            Self::NodeUnavailable => "node-unavailable",
+            Self::UnverifiedEnvironment => "unverified-environment",
+            Self::UnownedRadicleRepository => "unowned-radicle-repository",
+            Self::ToolVerificationFailed => "tool-verification-failed",
         }
     }
 }
@@ -146,12 +147,11 @@ pub struct Error {
     pub(crate) resume: Option<Box<Resume>>,
     pub recovery: String,
     pub(crate) operation: Option<Box<Setup>>,
-    pub(crate) signal: Option<i32>,
 }
 impl Error {
     /// Error codes are a closed v1 automation contract.
     /// ```compile_fail
-    /// weforge::report::Error::new("invented_code", "invalid contract");
+    /// weforge::report::Error::new("invented-code", "invalid contract");
     /// ```
     pub fn new(code: ErrorCode, message: impl Into<String>) -> Self {
         Self {
@@ -162,20 +162,16 @@ impl Error {
             resume: None,
             recovery: "Correct the reported problem, then rerun the command.".into(),
             operation: None,
-            signal: None,
         }
     }
+    /// The command was asked to stop. The signal that asked ends it, so the
+    /// error carries no exit status of its own.
     #[must_use]
     pub fn interrupted() -> Self {
-        Self::signal(signal_hook::consts::SIGINT)
-    }
-    pub(crate) fn signal(signal: i32) -> Self {
-        let mut e = Self::new(
+        Self::new(
             crate::report::ErrorCode::Interrupted,
             "Setup was interrupted; resume the recorded setup.",
-        );
-        e.signal = Some(signal);
-        e
+        )
     }
     pub(crate) fn owned(mut self, setup: &Setup) -> Self {
         self.path = Some(setup.path.clone());
@@ -190,14 +186,13 @@ impl Error {
         self.resume = Some(Box::new(resume));
         self
     }
+    /// How a command that fails with this error exits: 2 for the codes
+    /// that say the invocation cannot be acted on as given, and 1 otherwise.
     #[must_use]
-    pub fn exit_code(&self) -> i32 {
-        match self.signal {
-            Some(s) => 128 + s,
-            None => match self.code.as_str() {
-                "invalid_input" | "credential_required" => 2,
-                _ => 1,
-            },
+    pub fn exit(&self) -> Exit {
+        match self.code {
+            ErrorCode::InvalidInput | ErrorCode::CredentialRequired => Exit::Usage,
+            _ => Exit::Failed,
         }
     }
     #[must_use]
@@ -259,15 +254,15 @@ pub fn shell_quote(s: &str) -> String {
 }
 /// Render the report as text or JSON. A report that cannot be encoded as JSON
 /// renders as an error report; a caller that exits with the report's status
-/// uses [`render_with_exit`], which also gives the status that error needs.
+/// uses [`render_with_exit`], which also gives the exit that error needs.
 #[must_use]
 pub fn render(report: &Report, json: bool) -> String {
-    render_with_exit(report, json, 0).0
+    render_with_exit(report, json, Exit::Done).0
 }
 
-/// Render the report and preserve the command's exit status unless JSON encoding fails.
+/// Render the report and preserve the command's exit unless JSON encoding fails.
 #[must_use]
-pub fn render_with_exit(report: &Report, json: bool, exit: i32) -> (String, i32) {
+pub fn render_with_exit(report: &Report, json: bool, exit: Exit) -> (String, Exit) {
     if json {
         return if let Ok(text) = serde_json::to_string(report) {
             (text, exit)
@@ -279,7 +274,7 @@ pub fn render_with_exit(report: &Report, json: bool, exit: i32) -> (String, i32)
             error.recovery =
                 "The command may have completed; inspect its target before running it again."
                     .into();
-            (unencodable(&error), error.exit_code())
+            (unencodable(&error), error.exit())
         };
     }
     let mut out = format!("Status: {}\n", report.status);
@@ -392,13 +387,13 @@ mod contract_tests {
         });
         let expected = serde_json::to_value(expected).unwrap();
 
-        for original_exit in [0, 2] {
+        for original_exit in [Exit::Done, Exit::Usage] {
             let (text, exit) = render_with_exit(&report, true, original_exit);
             let output: serde_json::Value = serde_json::from_str(&text).unwrap();
             assert_eq!(output["status"], "error");
-            assert_eq!(output["error"]["code"], "state_conflict");
+            assert_eq!(output["error"]["code"], "state-conflict");
             assert_eq!(output, expected);
-            assert_eq!(exit, 1);
+            assert_eq!(exit, Exit::Failed);
         }
     }
 
@@ -413,6 +408,25 @@ mod contract_tests {
                 *code
             );
         }
-        assert!(serde_json::from_str::<ErrorCode>("\"invented_code\"").is_err());
+        assert!(serde_json::from_str::<ErrorCode>("\"invented-code\"").is_err());
+    }
+
+    #[test]
+    fn every_code_is_kebab_case() {
+        for code in ErrorCode::ALL {
+            assert!(conventions::code::is_kebab(code.as_str()), "{code}");
+        }
+        assert_eq!(ErrorCode::ALL.len(), 22);
+    }
+
+    #[test]
+    fn only_invalid_input_and_credential_required_exit_two() {
+        for code in ErrorCode::ALL {
+            let expected = match code {
+                ErrorCode::InvalidInput | ErrorCode::CredentialRequired => Exit::Usage,
+                _ => Exit::Failed,
+            };
+            assert_eq!(Error::new(*code, "test").exit(), expected, "{code}");
+        }
     }
 }

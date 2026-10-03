@@ -742,9 +742,9 @@ pub(crate) fn verify_starting_head(setup: &Setup, env: &Environment) -> Result<(
 ///
 /// # Errors
 ///
-/// Returns `state_conflict` when HEAD, the index, generated paths or attribution
-/// conflict with the record; `initial_commit_required` when a required manual commit
-/// is absent; `credential_required` when Git signing fails; and `tool_failed` when
+/// Returns `state-conflict` when HEAD, the index, generated paths or attribution
+/// conflict with the record; `initial-commit-required` when a required manual commit
+/// is absent; `credential-required` when Git signing fails; and `tool-failed` when
 /// commit creation fails without signing. Passes through filesystem, Git execution,
 /// scaffold validation, journal and checkpoint errors.
 #[expect(
@@ -980,7 +980,7 @@ pub fn ensure_commit(setup: &mut Setup, env: &mut Environment) -> Result<(), Err
         args.push("-S");
     }
     let out = output(env, setup, &args, None).map_err(|error| {
-        if sign && error.code == "tool_failed" {
+        if sign && error.code == "tool-failed" {
             Error::new(crate::report::ErrorCode::CredentialRequired, "Git signing could not finish noninteractively. Unlock the configured credential and commit the intended setup paths manually, then resume.")
         } else {
             error

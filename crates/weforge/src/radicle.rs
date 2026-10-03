@@ -46,8 +46,8 @@ impl ProfileState {
 ///
 /// # Errors
 ///
-/// Passes through profile inspection errors: `profile_partial` for incomplete or
-/// unreadable profile data, `credential_required` when the supplied credential or
+/// Passes through profile inspection errors: `profile-partial` for incomplete or
+/// unreadable profile data, `credential-required` when the supplied credential or
 /// signer fails, and `interrupted` on cancellation.
 pub fn inspect_profile(path: &Path, passphrase: Option<&str>) -> Result<ProfileState, Error> {
     let mut processes = Processes::new(path.parent().unwrap_or(Path::new("/tmp")));
@@ -129,7 +129,7 @@ pub(crate) struct NativeSigner {
     public: ::radicle::crypto::VerifyingKey,
     key: Option<SigningKey>,
     socket: Option<PathBuf>,
-    cancelled: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    stop: conventions::Stop,
     timeout: std::time::Duration,
 }
 impl AsRef<::radicle::crypto::PublicKey> for NativeSigner {
@@ -198,12 +198,12 @@ impl NativeSigner {
                 .get(std::ffi::OsStr::new("SSH_AUTH_SOCK"))
                 .filter(|s| !s.is_empty())
                 .map(PathBuf::from),
-            cancelled: processes.cancelled.clone(),
+            stop: processes.stop.clone(),
             timeout: processes.probe_timeout,
         })
     }
     fn check(&self, deadline: std::time::Instant) -> Result<(), Error> {
-        crate::process::cancellation(&self.cancelled)?;
+        crate::process::cancellation(&self.stop)?;
         if std::time::Instant::now() >= deadline {
             return Err(Error::new(
                 crate::report::ErrorCode::CredentialRequired,
@@ -371,9 +371,9 @@ impl NativeSigner {
 ///
 /// # Errors
 ///
-/// Returns `profile_partial` if the profile already exists or is absent after
-/// authentication, `state_conflict` for a relative or non-UTF-8 Radicle executable
-/// path, `invalid_input` for an invalid native alias, and `credential_required` if
+/// Returns `profile-partial` if the profile already exists or is absent after
+/// authentication, `state-conflict` for a relative or non-UTF-8 Radicle executable
+/// path, `invalid-input` for an invalid native alias, and `credential-required` if
 /// native authentication fails. Passes through process execution and profile
 /// inspection errors.
 pub fn authenticate_new(
@@ -406,7 +406,7 @@ pub fn authenticate_new(
     })?;
     let mut native = Processes::new(path.parent().unwrap_or(Path::new("/")));
     native.variables = processes.variables.clone();
-    native.cancelled = processes.cancelled.clone();
+    native.stop = processes.stop.clone();
     native.probe_timeout = processes.probe_timeout;
     native
         .variables

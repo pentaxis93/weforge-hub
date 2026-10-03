@@ -83,7 +83,7 @@ fn effective_configuration_prefers_inline_then_file_then_production() {
 #[test]
 fn the_retired_development_variable_is_refused_by_name() {
     let error = effective(None, None, true).unwrap_err();
-    assert_eq!(error.code, "invalid_input");
+    assert_eq!(error.code, "invalid-input");
     assert!(
         error.message.contains(config::RETIRED_CONFIG_ENV),
         "{}",
@@ -140,7 +140,7 @@ fn urls_follow_the_https_and_loopback_rules() {
         "",
     ] {
         let error = RegistryConfig::new(refused, NID, "seed.example.com:8776").unwrap_err();
-        assert_eq!(error.code, "invalid_input", "{refused}");
+        assert_eq!(error.code, "invalid-input", "{refused}");
     }
 }
 
@@ -162,7 +162,7 @@ fn seed_node_values_are_canonical() {
     ] {
         assert_eq!(
             RegistryConfig::new(url, nid, address).unwrap_err().code,
-            "invalid_input",
+            "invalid-input",
             "{nid} {address}"
         );
     }
@@ -184,21 +184,21 @@ fn the_override_file_is_closed_bounded_and_ordinary() {
         "x".repeat(16 * 1024 + 1),
     ] {
         let error = RegistryConfig::from_path(&write(&temp, &bad)).unwrap_err();
-        assert_eq!(error.code, "invalid_input", "{bad:.80}");
+        assert_eq!(error.code, "invalid-input", "{bad:.80}");
     }
     let relative = RegistryConfig::from_path(std::path::Path::new("registry.json")).unwrap_err();
-    assert_eq!(relative.code, "invalid_input");
+    assert_eq!(relative.code, "invalid-input");
     let missing = RegistryConfig::from_path(&temp.path().join("missing.json")).unwrap_err();
-    assert_eq!(missing.code, "missing_prerequisite");
+    assert_eq!(missing.code, "missing-prerequisite");
     let link = temp.path().join("link.json");
     symlink(write(&temp, &good), &link).unwrap();
     assert_eq!(
         RegistryConfig::from_path(&link).unwrap_err().code,
-        "invalid_input"
+        "invalid-input"
     );
     assert_eq!(
         RegistryConfig::from_path(temp.path()).unwrap_err().code,
-        "invalid_input"
+        "invalid-input"
     );
 }
 
@@ -231,7 +231,7 @@ fn timeout_accepts_units_and_rejects_invalid_values() {
     for value in ["0s", "-1s", "1", "1.5s", "1d", "999999999999999999999h"] {
         assert_eq!(
             parse_timeout(value).unwrap_err().code,
-            "invalid_input",
+            "invalid-input",
             "{value}"
         );
     }

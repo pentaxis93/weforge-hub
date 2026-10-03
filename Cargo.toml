@@ -1,5 +1,6 @@
 [workspace]
 members = [
+    "crates/conventions",
     "crates/observatory",
     "crates/registry",
     "crates/registry-api",
@@ -23,6 +24,7 @@ publish = false
 axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "tokio"] }
 base64ct = { version = "1.8", features = ["alloc"] }
 clap = { version = "4.5", features = ["derive"] }
+conventions = { package = "weforge-conventions", path = "crates/conventions" }
 getrandom = "0.3"
 git2 = { version = "0.21", default-features = false }
 radicle = { version = "0.25.1", default-features = false }

@@ -25,11 +25,25 @@ the umask.
 
 On success it writes nothing to stdout or stderr and exits 0. On any failure it
 writes one line, `observatory: <reason>`, to stderr, exits 1 and leaves any
-existing `FILE` unchanged. Invalid arguments or an unknown command exit 2
-with usage on stderr. A failure includes a missing ledger, a registered
+existing `FILE` unchanged. A failure includes a missing ledger, a registered
 repository whose storage or COB cache entry cannot be read, and a commit count
 that takes longer than 60 seconds. A run never publishes a count that omits a
-repository it could not read.
+repository it could not read. Invalid arguments or an unknown command exit 2
+with usage on stderr and nothing on stdout. `stats` is a command in the
+[program conventions](conventions.md)' sense, without a result document: it
+never writes to stdout, and succeeds whether or not stdout can be written.
+
+SIGINT and SIGTERM interrupt a run alike. The rename that publishes `FILE`
+is the run's commit point, in the conventions' sense: its success makes the
+new file the published one. The command commits immediately before it.
+
+- A stop request before the commit cancels the run. The count of commits in
+  progress is killed, the temporary file, if any, is removed, `FILE` is
+  unchanged, the command writes `observatory: interrupted` to stderr and the
+  signal ends it.
+- After the commit the run is carried through. The new file is published
+  and the command exits 0 without output, whatever signals arrive and
+  however long the rename takes.
 
 ## `stats`: usage statistics
 

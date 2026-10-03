@@ -1,6 +1,7 @@
 //! Bounded, argv-safe child execution. Output is captured; native diagnostics are
 //! never copied into reports (they can contain credentials or terminal escapes).
 use crate::report::Error;
+use conventions::Stop;
 use std::{
     collections::BTreeMap,
     ffi::OsString,
@@ -9,10 +10,6 @@ use std::{
     os::unix::process::CommandExt,
     path::Path,
     process::{Child, Command, ExitStatus, Stdio},
-    sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
-    },
     time::{Duration, Instant},
 };
 
@@ -23,7 +20,9 @@ pub struct ProcessOutput {
 pub struct Processes {
     pub(crate) tools: BTreeMap<String, std::path::PathBuf>,
     pub variables: BTreeMap<OsString, OsString>,
-    pub cancelled: Arc<AtomicUsize>,
+    /// The program's one stop request: the command's ending records the
+    /// signal in it, and every bounded wait reads it.
+    pub stop: Stop,
     pub probe_timeout: Duration,
 }
 impl Processes {
@@ -47,19 +46,19 @@ impl Processes {
         Self {
             tools: BTreeMap::new(),
             variables,
-            cancelled: Arc::new(AtomicUsize::new(0)),
+            stop: Stop::new(),
             probe_timeout: Duration::from_secs(10),
         }
     }
     pub(crate) fn check_cancelled(&self) -> Result<(), Error> {
-        cancellation(&self.cancelled)
+        cancellation(&self.stop)
     }
     /// Run Git with the selected executable and bounded probe timeout.
     ///
     /// # Errors
     ///
-    /// Returns `state_conflict` when the Git path is not UTF-8. Passes through Git
-    /// discovery errors (`missing_prerequisite`, `interrupted`) and `Self::execute`
+    /// Returns `state-conflict` when the Git path is not UTF-8. Passes through Git
+    /// discovery errors (`missing-prerequisite`, `interrupted`) and `Self::execute`
     /// errors.
     pub fn git(&self, cwd: &Path, args: &[&str]) -> Result<ProcessOutput, Error> {
         let program = self.git_program()?;
@@ -88,8 +87,8 @@ impl Processes {
     ///
     /// # Errors
     ///
-    /// Passes through command execution errors: `missing_prerequisite` when the
-    /// executable is absent, `tool_failed` for spawn, capture, timeout, output or
+    /// Passes through command execution errors: `missing-prerequisite` when the
+    /// executable is absent, `tool-failed` for spawn, capture, timeout, output or
     /// child cleanup failures, and `interrupted` on cancellation. A completed
     /// command with a nonzero exit status is returned as output.
     pub fn execute(
@@ -129,8 +128,8 @@ impl Processes {
     ///
     /// # Errors
     ///
-    /// Passes through command execution errors: `missing_prerequisite` when the
-    /// executable is absent, `tool_failed` for input, spawn, capture, timeout,
+    /// Passes through command execution errors: `missing-prerequisite` when the
+    /// executable is absent, `tool-failed` for input, spawn, capture, timeout,
     /// output or child cleanup failures, and `interrupted` on cancellation. A
     /// completed command with a nonzero exit status is returned as output.
     pub fn execute_with_input(
@@ -362,12 +361,12 @@ impl Processes {
     }
 }
 
-/// The signal handlers store the number of the signal that arrived; zero means
-/// none has.
-pub(crate) fn cancellation(flag: &AtomicUsize) -> Result<(), Error> {
-    match flag.load(Ordering::Relaxed) {
-        0 => Ok(()),
-        signal => Err(i32::try_from(signal).map_or_else(|_| Error::interrupted(), Error::signal)),
+/// `interrupted` once the stop was requested.
+pub(crate) fn cancellation(stop: &Stop) -> Result<(), Error> {
+    if stop.is_requested() {
+        Err(Error::interrupted())
+    } else {
+        Ok(())
     }
 }
 
@@ -565,8 +564,8 @@ mod tests {
             "failed process-group cleanup must be surfaced"
         );
         let error = result.unwrap_err();
-        assert_eq!(error.code, "tool_failed");
-        assert_eq!(error.exit_code(), 1);
+        assert_eq!(error.code, "tool-failed");
+        assert_eq!(error.exit(), conventions::Exit::Failed);
         assert!(child.try_wait().unwrap().is_some());
     }
     #[test]
@@ -580,8 +579,8 @@ mod tests {
         );
         assert!(result.is_err(), "failed child reaping must be surfaced");
         let error = result.unwrap_err();
-        assert_eq!(error.code, "tool_failed");
-        assert_eq!(error.exit_code(), 1);
+        assert_eq!(error.code, "tool-failed");
+        assert_eq!(error.exit(), conventions::Exit::Failed);
     }
     #[test]
     fn cleanup_missing_group_with_live_child_is_an_error_and_reaps_child() {
@@ -601,8 +600,8 @@ mod tests {
             Child::wait,
         )
         .unwrap_err();
-        assert_eq!(error.code, "tool_failed");
-        assert_eq!(error.exit_code(), 1);
+        assert_eq!(error.code, "tool-failed");
+        assert_eq!(error.exit(), conventions::Exit::Failed);
         assert!(child.try_wait().unwrap().is_some());
     }
     #[test]

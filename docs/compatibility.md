@@ -164,7 +164,7 @@ copies `target/release/radicle-status-bridge` to the stable entry point. Then
 run the complete qualifier from the clean checkout:
 
 ```sh
-sudo env WEFORGE_SEED_TOOLS_INSTALL_TEST=1 CARGO_NET_OFFLINE=true \
+sudo env WEFORGE_INSTALL_TEST=1 CARGO_NET_OFFLINE=true \
   CARGO_BUILD_JOBS=2 CARGO_HOME=/root/.cargo RUSTUP_HOME=/root/.rustup \
   cargo xtask qualify \
   --rad-bin /opt/radicle/bin/rad \

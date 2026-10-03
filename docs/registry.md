@@ -275,7 +275,11 @@ work, so a run can last up to the number of selected rows times that budget;
 `rad seed` and `rad unseed` each get at most ten seconds of it. The reconciler
 uses Radicle's peer selection; it has no `--seed` option. Native children run
 in their own process group, so a terminal's interrupt, hangup or stop signal
-reaches only `registry`; an interrupt stops the running child and exits 130.
+reaches only `registry`. SIGINT or SIGTERM stops the running child, and the
+command writes its envelope with the `interrupted` error and is then ended by
+that signal: a shell shows 130 or 143, and a supervisor sees the signal, not
+an exit status. A command ends within five seconds of the signal whatever it
+was doing.
 
 A native failure appears in that RID's outcome and leaves it pending without
 stopping later rows. Ledger, lock, and storage safety or durability failures

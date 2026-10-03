@@ -1,5 +1,6 @@
 //! Remove one repository from the `WeForge` seed without changing local state.
 
+use conventions::Exit;
 use std::{path::PathBuf, time::Instant};
 
 use crate::{
@@ -13,18 +14,18 @@ use crate::{
 #[derive(Debug)]
 pub struct RemoveOutcome {
     pub report: Report,
-    pub exit: i32,
+    pub exit: Exit,
 }
 
 /// Run `weforge remove` for one repository.
 ///
 /// # Errors
 ///
-/// Returns `invalid_input` when confirmation is required without an interactive
+/// Returns `invalid-input` when confirmation is required without an interactive
 /// terminal. Passes through RID, timeout and configuration validation errors,
 /// checkout discovery errors, profile signing and HTTPS client preparation errors,
-/// prompt errors, and registry lookup and removal errors (`public_unavailable`,
-/// `tool_verification_failed`, `tool_failed`, `interrupted`, or signer errors).
+/// prompt errors, and registry lookup and removal errors (`public-unavailable`,
+/// `tool-verification-failed`, `tool-failed`, `interrupted`, or signer errors).
 pub fn run(request: &RemoveRequest, env: &mut Environment) -> Result<RemoveOutcome, Error> {
     env.seed_timeout = request
         .timeout
@@ -93,7 +94,7 @@ pub fn run(request: &RemoveRequest, env: &mut Environment) -> Result<RemoveOutco
             ),
         )?;
         if !answer.eq_ignore_ascii_case("y") && !answer.eq_ignore_ascii_case("yes") {
-            return Ok(ready("cancelled", 1, &rid, path, vec![declined]));
+            return Ok(ready("cancelled", Exit::Failed, &rid, path, vec![declined]));
         }
     }
     let result = flow::remove(
@@ -109,7 +110,7 @@ pub fn run(request: &RemoveRequest, env: &mut Environment) -> Result<RemoveOutco
         flow::SeedRemoval::NotRegistered => not_registered(&rid, path),
         flow::SeedRemoval::Removed => ready(
             "removed",
-            0,
+            Exit::Done,
             &rid,
             path,
             vec![
@@ -197,7 +198,7 @@ fn removal_error(error: Error, rid: &str, env: &Environment, yes: bool) -> Error
 fn not_registered(rid: &str, path: Option<PathBuf>) -> RemoveOutcome {
     ready(
         "not_registered",
-        0,
+        Exit::Done,
         rid,
         path,
         vec![format!(
@@ -208,7 +209,7 @@ fn not_registered(rid: &str, path: Option<PathBuf>) -> RemoveOutcome {
 
 fn ready(
     status: &str,
-    exit: i32,
+    exit: Exit,
     rid: &str,
     path: Option<PathBuf>,
     next_steps: Vec<String>,

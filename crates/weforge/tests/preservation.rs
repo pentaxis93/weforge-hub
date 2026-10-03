@@ -184,7 +184,7 @@ fn occupied_paths_and_symlink_ancestors_are_actionable_conflicts() {
             }
         }
         let e = run(request(), &mut f.env()).unwrap_err();
-        assert_eq!(e.code, "state_conflict", "{kind}: {e:?}");
+        assert_eq!(e.code, "state-conflict", "{kind}: {e:?}");
         assert!(
             !f.git(&p, &["rev-parse", "--verify", "HEAD"])
                 .status
@@ -200,7 +200,7 @@ fn no_commit_preserves_index_and_requires_manual_initial_commit() {
     r.no_commit = Some(true);
     assert_eq!(
         run(r.clone(), &mut f.env()).unwrap_err().code,
-        "initial_commit_required"
+        "initial-commit-required"
     );
     let p = f.parent.join("my-project");
     assert!(!p.join(".git/index").exists());
@@ -232,7 +232,7 @@ fn native_signing_failure_is_actionable_and_does_not_publish() {
     git(&f, &p, &["config", "commit.gpgsign", "true"]);
     git(&f, &p, &["config", "gpg.program", "/bin/false"]);
     let e = run(request(), &mut f.env()).unwrap_err();
-    assert_eq!(e.code, "credential_required", "{e:?}");
+    assert_eq!(e.code, "credential-required", "{e:?}");
     assert!(
         !f.git(&p, &["rev-parse", "--verify", "HEAD"])
             .status
@@ -298,7 +298,7 @@ fn each_publication_boundary_recovers_or_blocks_unproven_effects() {
         ) {
             assert_eq!(
                 run(request(), &mut f.env()).unwrap_err().code,
-                "state_conflict",
+                "state-conflict",
                 "{boundary:?}"
             );
         } else {
@@ -352,7 +352,7 @@ fn changed_staging_after_ref_publication_is_preserved_and_requires_reconciliatio
     let index = fs::read(p.join(".git/index")).unwrap();
     assert_eq!(
         run(request(), &mut f.env()).unwrap_err().code,
-        "state_conflict"
+        "state-conflict"
     );
     assert_eq!(git(&f, &p, &["rev-parse", "HEAD"]), head);
     assert_eq!(fs::read(p.join(".git/index")).unwrap(), index);
@@ -369,7 +369,7 @@ fn changed_head_after_candidate_preparation_is_preserved() {
     let index = fs::read(p.join(".git/index")).unwrap();
     assert_eq!(
         run(request(), &mut f.env()).unwrap_err().code,
-        "state_conflict"
+        "state-conflict"
     );
     assert_eq!(git(&f, &p, &["rev-parse", "HEAD"]), head);
     assert_eq!(fs::read(p.join(".git/index")).unwrap(), index);
@@ -416,7 +416,7 @@ fn edited_or_staged_generated_paths_stop_before_head_changes() {
         let index = fs::read(p.join(".git/index")).ok();
         assert_eq!(
             run(request(), &mut f.env()).unwrap_err().code,
-            "state_conflict"
+            "state-conflict"
         );
         assert_eq!(fs::read(p.join(".git/index")).ok(), index);
         assert!(
@@ -441,7 +441,7 @@ fn existing_parent_setup_content_is_never_overwritten_by_setup_commit() {
     let index = fs::read(p.join(".git/index")).unwrap();
     assert_eq!(
         run(request(), &mut f.env()).unwrap_err().code,
-        "state_conflict"
+        "state-conflict"
     );
     assert_eq!(git(&f, &p, &["rev-parse", "HEAD"]), head);
     assert_eq!(fs::read(p.join(".git/index")).unwrap(), index);
@@ -512,7 +512,7 @@ fn conflicting_attribution_environment_is_rejected_by_cli() {
         .output()
         .unwrap();
     let value: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(value["error"]["code"], "state_conflict");
+    assert_eq!(value["error"]["code"], "state-conflict");
     assert!(
         !f.git(
             &f.parent.join("my-project"),
@@ -528,7 +528,7 @@ fn invalid_native_alias_is_rejected_before_git_attribution() {
     let mut r = request();
     r.alias = Some("bad<alias>".into());
     let e = run(r, &mut f.env()).unwrap_err();
-    assert_eq!(e.code, "state_conflict");
+    assert_eq!(e.code, "state-conflict");
     assert!(
         !f.git(
             &f.parent.join("my-project"),
@@ -546,7 +546,7 @@ fn index_lock_is_never_assumed_stale() {
     fs::write(p.join(".git/index.lock"), "other git process").unwrap();
     assert_eq!(
         run(request(), &mut f.env()).unwrap_err().code,
-        "state_conflict"
+        "state-conflict"
     );
     assert_eq!(
         fs::read_to_string(p.join(".git/index.lock")).unwrap(),
@@ -685,7 +685,7 @@ fn unresolved_index_entries_are_preserved_without_a_setup_commit() {
         .unwrap();
     assert!(out.status.success());
     let index = fs::read(p.join(".git/index")).unwrap();
-    assert_eq!(run(request(), &mut env).unwrap_err().code, "state_conflict");
+    assert_eq!(run(request(), &mut env).unwrap_err().code, "state-conflict");
     assert_eq!(fs::read(p.join(".git/index")).unwrap(), index);
 }
 #[test]
@@ -696,7 +696,7 @@ fn changed_uncertain_scaffold_write_is_not_adopted() {
     fs::write(p.join("README.md"), "modified before readback").unwrap();
     assert_eq!(
         run(request(), &mut f.env()).unwrap_err().code,
-        "state_conflict"
+        "state-conflict"
     );
     assert_eq!(
         fs::read_to_string(p.join("README.md")).unwrap(),
@@ -756,7 +756,7 @@ fn changed_git_directory_before_commit_is_not_used_for_effects() {
         }
         Ok(())
     }));
-    assert_eq!(run(request(), &mut env).unwrap_err().code, "state_conflict");
+    assert_eq!(run(request(), &mut env).unwrap_err().code, "state-conflict");
     assert_eq!(fs::read(foreign_git.join("config")).unwrap(), config);
     assert!(!foreign_git.join("index").exists());
     assert!(p.join("saved-git").is_dir());
@@ -773,7 +773,7 @@ fn changed_attribution_during_preparation_is_not_published() {
         }
         Ok(())
     }));
-    assert_eq!(run(request(), &mut env).unwrap_err().code, "state_conflict");
+    assert_eq!(run(request(), &mut env).unwrap_err().code, "state-conflict");
     assert!(
         !f.git(
             &f.parent.join("my-project"),
@@ -797,7 +797,7 @@ fn noninteractive_signing_timeout_requires_credentials_without_publishing() {
     let mut env = f.env();
     env.processes.probe_timeout = std::time::Duration::from_secs(1);
     let e = run(request(), &mut env).unwrap_err();
-    assert_eq!(e.code, "credential_required", "{}", e.message);
+    assert_eq!(e.code, "credential-required", "{}", e.message);
     assert!(
         !f.git(&p, &["rev-parse", "--verify", "HEAD"])
             .status
@@ -813,7 +813,7 @@ fn no_commit_rejects_partial_and_unrelated_manual_commits() {
         r.no_commit = Some(true);
         assert_eq!(
             run(r.clone(), &mut f.env()).unwrap_err().code,
-            "initial_commit_required"
+            "initial-commit-required"
         );
         let p = f.parent.join("my-project");
         if path == "unrelated" {
@@ -824,7 +824,7 @@ fn no_commit_rejects_partial_and_unrelated_manual_commits() {
         let head = git(&f, &p, &["rev-parse", "HEAD"]);
         let index = fs::read(p.join(".git/index")).unwrap();
         let e = run(r, &mut f.env()).unwrap_err();
-        assert_eq!(e.code, "initial_commit_required", "{path}: {}", e.message);
+        assert_eq!(e.code, "initial-commit-required", "{path}: {}", e.message);
         assert!(f.state()["initial_commit"].is_null());
         assert_eq!(git(&f, &p, &["rev-parse", "HEAD"]), head);
         assert_eq!(fs::read(p.join(".git/index")).unwrap(), index);
@@ -843,7 +843,7 @@ fn no_commit_rejects_wrong_scaffold_modes_and_link_targets() {
         r.no_commit = Some(true);
         assert_eq!(
             run(r.clone(), &mut f.env()).unwrap_err().code,
-            "initial_commit_required"
+            "initial-commit-required"
         );
         let p = f.parent.join("my-project");
         let link = p.join(".claude/skills/weforge-radicle");
@@ -881,7 +881,7 @@ fn no_commit_rejects_wrong_scaffold_modes_and_link_targets() {
         );
         git(&f, &p, &["commit", "-m", "incorrect structure"]);
         let e = run(r, &mut f.env()).unwrap_err();
-        assert_eq!(e.code, "initial_commit_required", "{kind}: {}", e.message);
+        assert_eq!(e.code, "initial-commit-required", "{kind}: {}", e.message);
         assert!(f.state()["initial_commit"].is_null());
     }
 }
@@ -928,7 +928,7 @@ fn no_update_existing_skips_link_when_agents_target_escapes_project() {
             "external instructions"
         );
         if no_commit {
-            assert_eq!(outcome.unwrap_err().code, "initial_commit_required");
+            assert_eq!(outcome.unwrap_err().code, "initial-commit-required");
             git(
                 &f,
                 &p,
@@ -1002,7 +1002,7 @@ fn git_replacement_before_lock_never_receives_lock_index_or_scratch() {
             !observed.load(Ordering::SeqCst),
             "foreign Git received even a transient index.lock"
         );
-        assert_eq!(e.code, "state_conflict");
+        assert_eq!(e.code, "state-conflict");
         assert!(!foreign_git.join("index.lock").exists());
         assert!(!foreign_git.join("index").exists());
         assert!(!fs::read_dir(&foreign_git).unwrap().any(|e| {
@@ -1050,7 +1050,7 @@ fn git_replacement_before_scratch_does_not_create_foreign_scratch() {
         }
         Ok(())
     }));
-    assert_eq!(run(request(), &mut env).unwrap_err().code, "state_conflict");
+    assert_eq!(run(request(), &mut env).unwrap_err().code, "state-conflict");
     assert!(
         f.parent.join("my-project/saved-git").is_dir(),
         "scratch boundary must be reached"
@@ -1096,7 +1096,7 @@ fn git_replacement_before_index_rename_preserves_foreign_index_and_lock() {
         b"foreign lock"
     );
     assert_eq!(
-        error.code, "state_conflict",
+        error.code, "state-conflict",
         "replacement must block completion"
     );
     assert!(f.state()["initial_commit"].is_null());
@@ -1544,7 +1544,7 @@ fn default_adoption_handles_unborn_automatic_and_manual_prerequisites() {
         request.no_commit = no_commit.then_some(true);
         let outcome = run(request.clone(), &mut adopted_env(&f, &p));
         if no_commit {
-            assert_eq!(outcome.unwrap_err().code, "initial_commit_required");
+            assert_eq!(outcome.unwrap_err().code, "initial-commit-required");
             assert_eq!(fs::read(p.join(".git/index")).unwrap(), index);
             assert!(
                 fs::read_to_string(p.join("CONTRIBUTING.md"))
@@ -1623,7 +1623,7 @@ fn default_automatic_unborn_rejects_an_original_document_without_a_baseline() {
 
     let error = run(request, &mut adopted_env(&f, &p)).unwrap_err();
 
-    assert_eq!(error.code, "state_conflict");
+    assert_eq!(error.code, "state-conflict");
     assert!(error.message.contains("CONTRIBUTING.md"));
     assert!(error.message.contains("manually commit"));
     assert_eq!(fs::read(p.join(".git/index")).unwrap(), index);
@@ -1725,7 +1725,7 @@ fn default_scaffold_keeps_imports_inside_shorter_nested_claude_fences_inactive()
     let mut setup = default_operation(&f, &p, false);
     let error = scaffold::ensure(&mut setup, &mut adopted_env(&f, &p)).unwrap_err();
 
-    assert_eq!(error.code, "state_conflict");
+    assert_eq!(error.code, "state-conflict");
     assert!(error.message.contains("CLAUDE.md"), "{error}");
     assert!(error.message.contains("ambiguous"), "{error}");
     assert_eq!(fs::read_to_string(p.join("CLAUDE.md")).unwrap(), fenced);
@@ -1758,7 +1758,7 @@ fn default_scaffold_rejects_ambiguous_or_inconsistent_views_before_writing() {
         let before = snapshot(&p);
         let mut setup = default_operation(&f, &p, false);
         let error = scaffold::ensure(&mut setup, &mut adopted_env(&f, &p)).unwrap_err();
-        assert_eq!(error.code, "state_conflict", "{kind}: {error:?}");
+        assert_eq!(error.code, "state-conflict", "{kind}: {error:?}");
         assert!(error.message.contains("CONTRIBUTING.md"));
         assert!(error.message.contains("manually commit"));
         assert!(!error.message.contains("custom workflow"));
@@ -1782,7 +1782,7 @@ fn default_scaffold_rejects_untracked_and_staged_new_guidance_without_absorbing_
         let index = fs::read(p.join(".git/index")).unwrap();
         let mut setup = default_operation(&f, &p, false);
         let error = scaffold::ensure(&mut setup, &mut adopted_env(&f, &p)).unwrap_err();
-        assert_eq!(error.code, "state_conflict", "{kind}: {error:?}");
+        assert_eq!(error.code, "state-conflict", "{kind}: {error:?}");
         assert!(error.message.contains("AGENTS.md"));
         assert!(error.message.contains("committed baseline"));
         assert!(!error.message.contains("owner instructions"));
@@ -1858,7 +1858,7 @@ fn default_manual_scaffold_appends_only_working_files_and_leaves_index_untouched
     let index = fs::read(p.join(".git/index")).unwrap();
     let mut setup = default_operation(&f, &p, true);
     let error = scaffold::ensure(&mut setup, &mut adopted_env(&f, &p)).unwrap_err();
-    assert_eq!(error.code, "state_conflict");
+    assert_eq!(error.code, "state-conflict");
     assert!(error.message.contains("CLAUDE.md"));
     assert_eq!(fs::read(p.join(".git/index")).unwrap(), index);
     assert_eq!(
@@ -2029,7 +2029,7 @@ fn default_automatic_scaffold_handles_every_exceptional_target_index_flag() {
         if flag == "intent-to-add" {
             let mut setup = default_operation(&f, &p, false);
             let error = scaffold::ensure(&mut setup, &mut adopted_env(&f, &p)).unwrap_err();
-            assert_eq!(error.code, "state_conflict");
+            assert_eq!(error.code, "state-conflict");
             assert!(error.message.contains("AGENTS.md"));
             assert!(error.message.contains("staged as new"));
             assert!(error.message.contains("committed baseline"));
@@ -2260,7 +2260,7 @@ fn adopted_no_commit_selects_existing_or_later_user_head_without_staging_guidanc
             assert_eq!(outcome.unwrap().status, "ready");
         } else {
             let error = outcome.unwrap_err();
-            assert_eq!(error.code, "initial_commit_required");
+            assert_eq!(error.code, "initial-commit-required");
             assert!(f.state()["rid"].is_null());
             git(&f, &p, &["commit", "-m", "User first commit"]);
         }
@@ -2308,7 +2308,7 @@ fn adopted_all_skipped_selects_head_or_requires_user_initial_commit() {
         if committed {
             assert_eq!(outcome.unwrap().status, "ready");
         } else {
-            assert_eq!(outcome.unwrap_err().code, "initial_commit_required");
+            assert_eq!(outcome.unwrap_err().code, "initial-commit-required");
             assert!(f.state()["rid"].is_null());
         }
         assert_eq!(f.git(&p, &["rev-parse", "--verify", "HEAD"]).stdout, head);
@@ -2335,7 +2335,7 @@ fn adopted_scaffold_intent_rechecks_git_before_any_write() {
     fs::remove_file(p.join("README.md")).unwrap();
     let before = snapshot(f.temp.path());
     let e = run(adoption_request(), &mut adopted_env(&f, &p)).unwrap_err();
-    assert_eq!(e.code, "state_conflict", "{}", e.message);
+    assert_eq!(e.code, "state-conflict", "{}", e.message);
     assert!(
         snapshot(f.temp.path()) == before,
         "rejection changed repository or setup state"
@@ -2368,7 +2368,7 @@ fn adopted_uncertain_write_rejects_staging_without_replacing_any_state() {
         outcome.is_err(),
         "intervening staging must require explicit reconciliation"
     );
-    assert_eq!(outcome.unwrap_err().code, "state_conflict");
+    assert_eq!(outcome.unwrap_err().code, "state-conflict");
     assert!(
         snapshot(f.temp.path()) == before,
         "rejection must leave repository and setup state untouched"
@@ -2492,7 +2492,7 @@ fn adopted_publication_recovery_preserves_later_edits_and_staging() {
             assert_eq!(snapshot(&p), after);
         } else {
             let e = outcome.unwrap_err();
-            assert_eq!(e.code, "state_conflict", "{boundary:?}: {}", e.message);
+            assert_eq!(e.code, "state-conflict", "{boundary:?}: {}", e.message);
             assert_eq!(git(&f, &p, &["rev-parse", "HEAD"]), head);
             assert_eq!(fs::read(p.join(".git/index")).unwrap(), index);
             assert!(
@@ -2521,7 +2521,7 @@ fn adopted_interrupted_scaffold_preserves_edits_until_manual_resolution() {
         let before = snapshot(f.temp.path());
         let error = run(adoption_request(), &mut adopted_env(&f, &p)).unwrap_err();
         assert_eq!(
-            error.code, "state_conflict",
+            error.code, "state-conflict",
             "{boundary:?}: {}",
             error.message
         );
@@ -2617,7 +2617,7 @@ fn adopted_git_inspection_failure_preserves_intent_and_corrupt_index() {
     fs::write(p.join(".git/index"), "invalid user index\n").unwrap();
     let before = snapshot(f.temp.path());
     let e = run(adoption_request(), &mut adopted_env(&f, &p)).unwrap_err();
-    assert_eq!(e.code, "state_conflict");
+    assert_eq!(e.code, "state-conflict");
     assert!(
         snapshot(f.temp.path()) == before,
         "Git inspection failure changed state"
@@ -2642,7 +2642,7 @@ fn adopted_saved_intent_rechecks_intervening_ignored_path() {
         Ok(())
     }));
     let e = run(adoption_request(), &mut env).unwrap_err();
-    assert_eq!(e.code, "state_conflict");
+    assert_eq!(e.code, "state-conflict");
     assert!(!p.join("README.md").exists());
     assert_eq!(fs::read(p.join(".git/index")).unwrap(), index);
     assert_eq!(git(&f, &p, &["rev-parse", "HEAD"]), head);
@@ -2651,7 +2651,7 @@ fn adopted_saved_intent_rechecks_intervening_ignored_path() {
         run(adoption_request(), &mut adopted_env(&f, &p))
             .unwrap_err()
             .code,
-        "state_conflict"
+        "state-conflict"
     );
     assert!(snapshot(f.temp.path()) == before, "resume changed state");
 }
@@ -2679,7 +2679,7 @@ fn adopted_commit_rechecks_worktree_before_publication_and_recovers_unchanged_in
             }));
             assert_eq!(
                 run(adoption_request(), &mut env).unwrap_err().code,
-                "state_conflict"
+                "state-conflict"
             );
             assert_eq!(git(&f, &p, &["rev-parse", "HEAD"]), head);
             assert_eq!(fs::read(p.join(".git/index")).unwrap(), index);
@@ -2712,7 +2712,7 @@ fn adopted_interrupted_write_never_recreates_later_deleted_guidance() {
             outcome.is_err(),
             "{boundary:?}: deleted guidance was recreated"
         );
-        assert_eq!(outcome.unwrap_err().code, "state_conflict");
+        assert_eq!(outcome.unwrap_err().code, "state-conflict");
         assert!(
             snapshot(f.temp.path()) == before,
             "{boundary:?}: rejection changed state"
@@ -2773,7 +2773,7 @@ fn adopted_manual_and_skipped_setup_persist_missing_attribution() {
                         "ready"
                     );
                 } else {
-                    assert_eq!(outcome.unwrap_err().code, "initial_commit_required");
+                    assert_eq!(outcome.unwrap_err().code, "initial-commit-required");
                     git(
                         &f,
                         &p,

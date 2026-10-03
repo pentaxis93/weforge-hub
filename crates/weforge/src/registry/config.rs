@@ -58,7 +58,7 @@ impl RegistryConfig {
     ///
     /// # Errors
     ///
-    /// Returns `invalid_input` when the URL, node ID or seed address is invalid.
+    /// Returns `invalid-input` when the URL, node ID or seed address is invalid.
     pub fn new(url: &str, seed_nid: &str, seed_address: &str) -> Result<Self, Error> {
         let (url, host, loopback) = parse_url(url).ok_or_else(|| {
             invalid("Registry url must be https://<host>/…/registry/v1 without credentials, query, fragment or trailing slash; http is allowed only for http://127.0.0.1.")
@@ -95,10 +95,10 @@ impl RegistryConfig {
     ///
     /// # Errors
     ///
-    /// Returns `invalid_input` for a relative path, non-file, oversized or malformed
-    /// configuration, unknown fields or unsupported version; `missing_prerequisite`
+    /// Returns `invalid-input` for a relative path, non-file, oversized or malformed
+    /// configuration, unknown fields or unsupported version; `missing-prerequisite`
     /// when the file cannot be inspected or read. Passes through endpoint validation
-    /// errors (`invalid_input`).
+    /// errors (`invalid-input`).
     pub fn from_path(path: &Path) -> Result<Self, Error> {
         if !path.is_absolute() {
             return Err(invalid(&format!(
@@ -183,9 +183,9 @@ impl RegistryConfig {
 ///
 /// # Errors
 ///
-/// Returns `invalid_input` when the retired configuration variable is set. Passes
-/// through `RegistryConfig::from_path` errors (`invalid_input`,
-/// `missing_prerequisite`) when a file override is selected.
+/// Returns `invalid-input` when the retired configuration variable is set. Passes
+/// through `RegistryConfig::from_path` errors (`invalid-input`,
+/// `missing-prerequisite`) when a file override is selected.
 pub fn effective(
     inline: Option<&RegistryConfig>,
     path: Option<&Path>,
@@ -209,7 +209,7 @@ pub fn effective(
 ///
 /// # Errors
 ///
-/// Returns `invalid_input` for missing or unsupported suffixes, non-digit values,
+/// Returns `invalid-input` for missing or unsupported suffixes, non-digit values,
 /// zero, overflow or a duration beyond the monotonic clock range.
 pub fn parse_timeout(value: &str) -> Result<Duration, Error> {
     let (digits, multiplier) = if let Some(value) = value.strip_suffix("ms") {

@@ -128,7 +128,7 @@ fn prerequisite_install_commands_are_direct_and_noninteractive_in_automation() {
     assert_eq!(root.program, "apt-get");
     assert_eq!(root.args, ["install", "-y", "git", "openssh-client"]);
     let mac = platform::prerequisite_command(Platform::MacOs, false, true).unwrap_err();
-    assert_eq!(mac.code, "missing_prerequisite");
+    assert_eq!(mac.code, "missing-prerequisite");
     assert!(mac.message.contains("xcode-select --install"));
 }
 
@@ -145,7 +145,7 @@ fn rejects_wsl1_drvfs_and_unsupported_architecture() {
     };
     assert_eq!(
         platform::detect(&base).unwrap_err().code,
-        "unsupported_environment"
+        "unsupported-environment"
     );
     let mut drvfs = base.clone();
     drvfs.proc_version = "microsoft-standard-WSL2".into();
@@ -161,7 +161,7 @@ fn rejects_wsl1_drvfs_and_unsupported_architecture() {
     arch.arch = "riscv64".into();
     assert_eq!(
         platform::detect(&arch).unwrap_err().code,
-        "unsupported_environment"
+        "unsupported-environment"
     );
     let old_kernel = Facts {
         os: "linux".into(),
@@ -174,7 +174,7 @@ fn rejects_wsl1_drvfs_and_unsupported_architecture() {
     };
     assert_eq!(
         platform::detect(&old_kernel).unwrap_err().code,
-        "unsupported_environment"
+        "unsupported-environment"
     );
 }
 
@@ -197,42 +197,42 @@ fn wsl_requires_observed_version_distribution_systemd_and_filesystem_floors() {
     let mut missing_version = supported.clone();
     missing_version.wsl_version = None;
     let error = platform::detect(&missing_version).unwrap_err();
-    assert_eq!(error.code, "unverified_environment");
+    assert_eq!(error.code, "unverified-environment");
     assert!(error.message.contains("wsl.exe --version"));
 
     let mut old_version = supported.clone();
     old_version.wsl_version = Some("0.67.5".into());
     assert_eq!(
         platform::detect(&old_version).unwrap_err().code,
-        "unsupported_environment"
+        "unsupported-environment"
     );
 
     let mut unknown_distribution = supported.clone();
     unknown_distribution.os_release.clear();
     assert_eq!(
         platform::detect(&unknown_distribution).unwrap_err().code,
-        "unverified_environment"
+        "unverified-environment"
     );
 
     let mut old_distribution = supported.clone();
     old_distribution.os_release = "ID=ubuntu\nVERSION_ID=\"20.04\"\n".into();
     assert_eq!(
         platform::detect(&old_distribution).unwrap_err().code,
-        "unsupported_environment"
+        "unsupported-environment"
     );
 
     let mut unknown_filesystem = supported.clone();
     unknown_filesystem.filesystem.clear();
     assert_eq!(
         platform::detect(&unknown_filesystem).unwrap_err().code,
-        "unverified_environment"
+        "unverified-environment"
     );
 
     let mut unknown_systemd = supported;
     unknown_systemd.systemd_version = None;
     assert_eq!(
         platform::detect(&unknown_systemd).unwrap_err().code,
-        "unverified_environment"
+        "unverified-environment"
     );
 }
 
@@ -259,7 +259,7 @@ exit 1"#,
 
     fs::remove_file(bin.join("radicle-node")).unwrap();
     let error = tools::discover(&bin).unwrap_err();
-    assert_eq!(error.code, "missing_prerequisite", "{}", error.message);
+    assert_eq!(error.code, "missing-prerequisite", "{}", error.message);
     assert!(error.message.contains("radicle-node"));
 }
 
@@ -273,7 +273,7 @@ fn discovery_reports_every_missing_or_incompatible_component() {
     executable(&bin.join("rad"), "echo 'rad 1.10.3'");
 
     let error = tools::discover(&bin).unwrap_err();
-    assert_eq!(error.code, "missing_prerequisite");
+    assert_eq!(error.code, "missing-prerequisite");
     for component in ["git", "ssh-keygen", "radicle-node", "git-remote-rad"] {
         assert!(
             error.message.contains(component),
@@ -363,7 +363,7 @@ fn signature_verification_rejects_modified_archive_and_unpinned_signer() {
         &processes,
     )
     .unwrap_err();
-    assert_eq!(error.code, "tool_verification_failed");
+    assert_eq!(error.code, "tool-verification-failed");
     let error = tools::verify_signature_with(
         &archive,
         &signature,
@@ -372,7 +372,7 @@ fn signature_verification_rejects_modified_archive_and_unpinned_signer() {
         &processes,
     )
     .unwrap_err();
-    assert_eq!(error.code, "tool_verification_failed");
+    assert_eq!(error.code, "tool-verification-failed");
 
     fs::OpenOptions::new()
         .append(true)
@@ -388,7 +388,7 @@ fn signature_verification_rejects_modified_archive_and_unpinned_signer() {
         &processes,
     )
     .unwrap_err();
-    assert_eq!(error.code, "tool_verification_failed");
+    assert_eq!(error.code, "tool-verification-failed");
 }
 
 #[test]
@@ -399,10 +399,7 @@ fn downloads_use_five_minute_attempts_and_honor_preexisting_cancellation() {
     );
     let temp = TempDir::new().unwrap();
     let processes = weforge::process::Processes::new(temp.path());
-    processes.cancelled.store(
-        usize::try_from(signal_hook::consts::SIGTERM).unwrap(),
-        std::sync::atomic::Ordering::Relaxed,
-    );
+    processes.stop.request();
     let error = tools::fetch_with_policy(
         "https://127.0.0.1:9/not-contacted",
         &temp.path().join("download"),
@@ -445,7 +442,7 @@ exit 17"#,
         None,
     )
     .unwrap_err();
-    assert_eq!(error.code, "credential_required");
+    assert_eq!(error.code, "credential-required");
     assert!(marker.is_file());
     assert!(empty.is_file());
 }
@@ -459,7 +456,7 @@ fn installation_rejects_traversal_and_never_replaces_partial_target() {
     make_bundle(&unsafe_archive, Some("../escape"));
     let target = temp.path().join("toolchain");
     let error = tools::install_archive(&unsafe_archive, &target).unwrap_err();
-    assert_eq!(error.code, "tool_verification_failed");
+    assert_eq!(error.code, "tool-verification-failed");
     assert!(!temp.path().join("escape").exists());
 
     fs::create_dir(&target).unwrap();
@@ -467,7 +464,7 @@ fn installation_rejects_traversal_and_never_replaces_partial_target() {
     let safe_archive = temp.path().join("safe.tar.xz");
     make_bundle(&safe_archive, None);
     let error = tools::install_archive(&safe_archive, &target).unwrap_err();
-    assert_eq!(error.code, "state_conflict");
+    assert_eq!(error.code, "state-conflict");
     assert_eq!(fs::read(target.join("partial")).unwrap(), b"preserve");
 }
 
@@ -499,7 +496,7 @@ fn managed_reuse_rejects_modified_content_and_modes() {
 
     fs::write(target.join("bin/rad"), b"modified executable").unwrap();
     let error = tools::install_archive(&archive, &target).unwrap_err();
-    assert_eq!(error.code, "tool_verification_failed");
+    assert_eq!(error.code, "tool-verification-failed");
     assert_eq!(
         fs::read(target.join("bin/rad")).unwrap(),
         b"modified executable"
@@ -513,7 +510,7 @@ fn managed_reuse_rejects_modified_content_and_modes() {
     )
     .unwrap();
     let error = tools::install_archive(&archive, &target).unwrap_err();
-    assert_eq!(error.code, "tool_verification_failed");
+    assert_eq!(error.code, "tool-verification-failed");
 }
 
 #[test]
@@ -534,7 +531,7 @@ fn path_exposure_is_non_overwriting_and_duplicate_free() {
     fs::remove_file(user_bin.join("radicle-node")).unwrap();
     fs::write(user_bin.join("radicle-node"), b"foreign").unwrap();
     let error = tools::expose(&root, &user_bin).unwrap_err();
-    assert_eq!(error.code, "state_conflict");
+    assert_eq!(error.code, "state-conflict");
     assert_eq!(fs::read(user_bin.join("radicle-node")).unwrap(), b"foreign");
 }
 
@@ -617,7 +614,7 @@ fn startup_registration_reuses_owned_bytes_and_rejects_foreign_service() {
         .files
         .insert(registration.path.clone(), b"foreign".to_vec());
     let error = node::ensure_startup(&mut services, Platform::LinuxApt, &registration).unwrap_err();
-    assert_eq!(error.code, "state_conflict");
+    assert_eq!(error.code, "state-conflict");
     assert!(error.message.contains("--no-startup"));
 }
 
@@ -652,7 +649,7 @@ fn startup_reuses_compatible_registration_and_requires_activation_readback() {
         ..Default::default()
     };
     let error = node::ensure_startup(&mut no_readback, Platform::LinuxApt, &expected).unwrap_err();
-    assert_eq!(error.code, "startup_unavailable");
+    assert_eq!(error.code, "startup-unavailable");
 }
 
 #[test]
@@ -753,7 +750,7 @@ fn compatible_launchd_registration_rejects_program_override() {
         .find_compatible(Platform::MacOs, &expected)
         .unwrap_err();
 
-    assert_eq!(error.code, "state_conflict");
+    assert_eq!(error.code, "state-conflict");
     assert!(error.message.contains("--no-startup"));
     assert!(error.message.contains("external management"));
     assert_eq!(fs::read(path).unwrap(), contents);
@@ -788,7 +785,7 @@ fn compatible_launchd_registration_rejects_ambiguous_program() {
         .find_compatible(Platform::MacOs, &expected)
         .unwrap_err();
 
-    assert_eq!(error.code, "state_conflict");
+    assert_eq!(error.code, "state-conflict");
     assert!(error.message.contains("--no-startup"));
     assert_eq!(fs::read(path).unwrap(), contents);
 }
@@ -819,7 +816,7 @@ fn compatible_systemd_registration_rejects_exec_start_drop_in() {
         .find_compatible(Platform::LinuxApt, &expected)
         .unwrap_err();
 
-    assert_eq!(error.code, "state_conflict");
+    assert_eq!(error.code, "state-conflict");
     assert!(error.message.contains("--no-startup"));
     assert!(error.message.contains("external management"));
     assert_eq!(fs::read(path).unwrap(), expected.bytes);
@@ -857,7 +854,7 @@ fn compatible_systemd_registration_rejects_search_path_drop_in() {
         .find_compatible(Platform::LinuxApt, &expected)
         .unwrap_err();
 
-    assert_eq!(error.code, "state_conflict");
+    assert_eq!(error.code, "state-conflict");
     assert!(error.message.contains("--no-startup"));
     assert!(path.is_file());
     assert!(drop_in.is_file());
@@ -889,7 +886,7 @@ fn compatible_systemd_registration_rejects_execution_root_override() {
         .find_compatible(Platform::LinuxApt, &expected)
         .unwrap_err();
 
-    assert_eq!(error.code, "state_conflict");
+    assert_eq!(error.code, "state-conflict");
     assert!(error.message.contains("--no-startup"));
     assert!(error.message.contains("external management"));
     assert_eq!(fs::read_to_string(path).unwrap(), contents);
@@ -926,7 +923,7 @@ fn unavailable_user_manager_is_actionable_and_does_not_install() {
     .unwrap();
     let mut services = FakeServices::default();
     let error = node::ensure_startup(&mut services, Platform::LinuxApt, &registration).unwrap_err();
-    assert_eq!(error.code, "startup_unavailable");
+    assert_eq!(error.code, "startup-unavailable");
     assert!(services.files.is_empty());
 }
 
@@ -948,13 +945,13 @@ fn node_decisions_reuse_health_reject_foreign_and_wait_for_locked_signer() {
         node::decide_node(node::NodeState::Foreign, native::SignerState::Active, false)
             .unwrap_err()
             .code,
-        "state_conflict"
+        "state-conflict"
     );
     assert_eq!(
         node::decide_node(node::NodeState::Stopped, native::SignerState::Active, true)
             .unwrap_err()
             .code,
-        "missing_prerequisite"
+        "missing-prerequisite"
     );
 }
 
@@ -1088,7 +1085,7 @@ fn explicit_alias_mismatch_has_no_effects() {
     let mut request = support::request();
     request.alias = Some("bob".into());
     let error = run(request, &mut fixture.env()).unwrap_err();
-    assert_eq!(error.code, "choice_conflict");
+    assert_eq!(error.code, "choice-conflict");
     assert!(!fixture.parent.join("my-project").exists());
     assert!(!state_root_exists(&fixture.home));
 }
@@ -1117,7 +1114,7 @@ fn missing_tools_leave_owned_project_before_git_or_identity() {
         .variables
         .insert("PATH".into(), bin.into_os_string());
     let error = run(request, &mut env).unwrap_err();
-    assert_eq!(error.code, "missing_prerequisite");
+    assert_eq!(error.code, "missing-prerequisite");
     assert!(fixture.parent.join("my-project").is_dir());
     assert!(!fixture.parent.join("my-project/.git").exists());
     assert!(fixture.state()["did"].is_null());
@@ -1139,7 +1136,7 @@ fn locked_identity_is_preserved_until_node_reports_unlock_required() {
 esac"#,
     );
     let error = run(support::request(), &mut fixture.env()).unwrap_err();
-    assert_eq!(error.code, "unlock_required", "{}", error.message);
+    assert_eq!(error.code, "unlock-required", "{}", error.message);
     assert_eq!(fixture.state()["transitions"]["identity"], "complete");
     assert_eq!(fixture.state()["transitions"]["startup"], "uncertain");
 }
@@ -1273,7 +1270,7 @@ fn resumed_operation_inspects_profile_before_tool_effects() {
     )
     .unwrap();
     let resumed = run(request, &mut fixture.env()).unwrap_err();
-    assert_eq!(resumed.code, "profile_partial", "{}", resumed.message);
+    assert_eq!(resumed.code, "profile-partial", "{}", resumed.message);
 }
 
 #[test]
@@ -1302,7 +1299,7 @@ fn package_success_requires_tool_readback_before_completion() {
         target: "x86_64-unknown-linux-musl".into(),
     });
     let error = run(support::request(), &mut env).unwrap_err();
-    assert_eq!(error.code, "missing_prerequisite", "{}", error.message);
+    assert_eq!(error.code, "missing-prerequisite", "{}", error.message);
     assert!(
         fixture.state()["transitions"]
             .get("system_prerequisites")
@@ -1386,7 +1383,7 @@ fn inactive_systemd_readback_keeps_startup_uncertain() {
 esac"#,
     );
     let error = run(support::request(), &mut fixture.env()).unwrap_err();
-    assert_eq!(error.code, "startup_unavailable", "{}", error.message);
+    assert_eq!(error.code, "startup-unavailable", "{}", error.message);
     assert_eq!(fixture.state()["transitions"]["startup"], "uncertain");
 }
 
@@ -1487,7 +1484,7 @@ fn startup_failure_resumes_after_manager_becomes_available() {
     executable(&manager, "exit 1");
     assert_eq!(
         run(support::request(), &mut f.env()).unwrap_err().code,
-        "startup_unavailable"
+        "startup-unavailable"
     );
     let id = f.state()["id"].clone();
     fs::write(&manager, good).unwrap();
@@ -1504,7 +1501,7 @@ fn startup_failure_accepts_explicit_journaled_override() {
     executable(&f.temp.path().join("weforge-tools/systemctl"), "exit 1");
     assert_eq!(
         run(support::request(), &mut f.env()).unwrap_err().code,
-        "startup_unavailable"
+        "startup-unavailable"
     );
     let mut request = support::request();
     request.no_startup = Some(true);
@@ -1602,10 +1599,7 @@ fn protected_repository_uses_bounded_agent_signing() {
 #[test]
 #[cfg(target_os = "linux")]
 fn protected_start_cancellation_stops_owned_descendants() {
-    use std::{
-        sync::atomic::Ordering,
-        time::{Duration, Instant},
-    };
+    use std::time::{Duration, Instant};
     let f = support::Fixture::new();
     let profile = f.home.join(".radicle");
     let info = support::create_profile(&profile, "alice", None);
@@ -1615,7 +1609,7 @@ fn protected_start_cancellation_stops_owned_descendants() {
         "sleep 30 &\nprintf '%s' \"$!\" > \"$RAD_HOME/descendant-pid\"\nwait",
     );
     let env = f.env();
-    let cancel = env.processes.cancelled.clone();
+    let stop = env.processes.stop.clone();
     let pidfile = profile.join("descendant-pid");
     let waitfile = pidfile.clone();
     let signal = std::thread::spawn(move || {
@@ -1624,10 +1618,7 @@ fn protected_start_cancellation_stops_owned_descendants() {
             assert!(Instant::now() < deadline);
             std::thread::sleep(Duration::from_millis(10));
         }
-        cancel.store(
-            usize::try_from(signal_hook::consts::SIGTERM).unwrap(),
-            Ordering::Relaxed,
-        );
+        stop.request();
     });
     let error = node::start_protected(
         &env.processes,

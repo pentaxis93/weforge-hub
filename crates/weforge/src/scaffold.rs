@@ -1558,7 +1558,7 @@ fn ensure_actions(setup: &mut Setup, env: &mut Environment) -> Result<(), Error>
 ///
 /// # Errors
 ///
-/// Passes through scaffold planning and write errors (`state_conflict` for invalid
+/// Passes through scaffold planning and write errors (`state-conflict` for invalid
 /// records, changed state or conflicting generated paths), Git execution errors,
 /// journal errors and checkpoint errors.
 pub fn ensure(setup: &mut Setup, env: &mut Environment) -> Result<(), Error> {

@@ -93,7 +93,7 @@ impl FileIdentity {
     ///
     /// # Errors
     ///
-    /// Returns `state_conflict` if metadata cannot be read or the path is not an
+    /// Returns `state-conflict` if metadata cannot be read or the path is not an
     /// ordinary directory owned by the current user.
     pub fn read(p: &Path) -> Result<Self, Error> {
         let m = fs::symlink_metadata(p).map_err(|e| io_error(&e))?;
@@ -367,9 +367,9 @@ impl Setup {
     ///
     /// # Errors
     ///
-    /// Returns `state_conflict` when the project has no parent or its basename is
+    /// Returns `state-conflict` when the project has no parent or its basename is
     /// not UTF-8. Passes through setup creation and directory identity errors
-    /// (`state_conflict`).
+    /// (`state-conflict`).
     pub fn adopt(
         path: &Path,
         home: PathBuf,
@@ -436,8 +436,8 @@ impl Setup {
     ///
     /// # Errors
     ///
-    /// Returns `state_conflict` when the journal cannot be serialized. Passes
-    /// through atomic write errors (`state_conflict`).
+    /// Returns `state-conflict` when the journal cannot be serialized. Passes
+    /// through atomic write errors (`state-conflict`).
     pub fn save(&self) -> Result<(), Error> {
         atomic_write(
             &self.journal(),
@@ -449,7 +449,7 @@ impl Setup {
     /// # Errors
     ///
     /// Passes through journal serialization and atomic write errors from
-    /// `Self::save` (`state_conflict`).
+    /// `Self::save` (`state-conflict`).
     pub fn transition(&mut self, name: &str, value: Transition) -> Result<(), Error> {
         self.transitions.insert(name.into(), value);
         self.save()
@@ -521,9 +521,9 @@ pub(crate) fn plain_path(p: &Path) -> Result<(), Error> {
 ///
 /// # Errors
 ///
-/// Returns `state_conflict` for filesystem failures or a non-directory destination.
+/// Returns `state-conflict` for filesystem failures or a non-directory destination.
 /// Passes through path validation, recursive directory creation and directory sync
-/// errors (`state_conflict`).
+/// errors (`state-conflict`).
 pub fn private_dir(p: &Path) -> Result<(), Error> {
     plain_path(p)?;
     if !exists(p)? {
@@ -582,10 +582,10 @@ pub(crate) fn secure_file(p: &Path) -> Result<File, Error> {
 ///
 /// # Errors
 ///
-/// Returns `state_conflict` for filesystem failures, malformed or unsupported
+/// Returns `state-conflict` for filesystem failures, malformed or unsupported
 /// journals, inconsistent paths or identity, or invalid adoption evidence. Passes
 /// through path, directory, secure file and schema validation errors
-/// (`state_conflict`).
+/// (`state-conflict`).
 pub fn load(p: &Path) -> Result<Setup, Error> {
     plain_path(p)?;
     verify_private_dir(
@@ -999,9 +999,9 @@ fn invalid_action(path: &str) -> Error {
 ///
 /// # Errors
 ///
-/// Returns `state_conflict` when the record has no parent or a filesystem operation
+/// Returns `state-conflict` when the record has no parent or a filesystem operation
 /// fails. Passes through parent path validation and directory sync errors
-/// (`state_conflict`).
+/// (`state-conflict`).
 pub fn atomic_write(p: &Path, bytes: &[u8]) -> Result<(), Error> {
     let parent = p
         .parent()
@@ -1110,8 +1110,8 @@ pub struct ToolchainLock {
 /// # Errors
 ///
 /// Returns `busy` when another process still holds the lock after the wait. Passes
-/// through directory and lock file errors (`state_conflict`), unavailable advisory
-/// locking (`unsupported_environment`) and cancellation (`interrupted`).
+/// through directory and lock file errors (`state-conflict`), unavailable advisory
+/// locking (`unsupported-environment`) and cancellation (`interrupted`).
 pub fn toolchain_lock(
     home: &Path,
     processes: &crate::process::Processes,

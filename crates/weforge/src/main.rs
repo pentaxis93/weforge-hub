@@ -1,15 +1,57 @@
 use clap::Parser;
+use conventions::{Ending, Exit, Stop, output};
+use serde::Serialize;
 use std::io::IsTerminal;
+use std::path::Path;
 use weforge::{
     cli::{Cli, Invocation},
-    report::{Error, render_with_exit},
+    report::{Error, ErrorCode, Report, render_with_exit, sanitize},
     setup::Environment,
 };
-#[expect(
-    clippy::too_many_lines,
-    reason = "one recovery-sensitive flow, kept in one piece rather than split to meet a line count"
-)]
-fn main() {
+
+/// Write the report, a command's one result, and give the command's exit.
+fn deliver(report: &Report, json: bool, exit: Exit) -> Exit {
+    let (text, exit) = render_with_exit(report, json, exit);
+    output::finish("weforge", output::stdout(&format!("{text}\n")), exit)
+}
+
+/// A node runner's event on stderr.
+#[derive(Serialize)]
+struct RunnerEvent<'a> {
+    event: &'a str,
+    code: ErrorCode,
+    error: String,
+}
+
+/// Run the node runner, which is a service until it becomes the node: a
+/// signal asks it to stop, and it exits 0 unless it failed.
+fn node_runner(profile: &Path) -> Exit {
+    let event = |event, error: &Error| {
+        let _ = output::event(&RunnerEvent {
+            event,
+            code: error.code,
+            error: sanitize(&error.to_string()),
+        });
+    };
+    let result = Stop::observe()
+        .map_err(|error| weforge::state::io_error(&error))
+        .and_then(|stop| weforge::node::run_runner(profile, &stop));
+    match result {
+        Ok(()) => Exit::Done,
+        // Standing down is what this invocation is asked to do: the service
+        // manager must not restart a runner that waits for the user.
+        Err(error) if error.code == ErrorCode::UnlockRequired => {
+            event("node-runner-waiting", &error);
+            Exit::Done
+        }
+        Err(error) => {
+            event("node-runner-failed", &error);
+            Exit::Failed
+        }
+    }
+}
+
+fn main() -> Exit {
     let args: Vec<_> = std::env::args_os().collect();
     let json = args.iter().any(|a| a == "--json")
         || !std::io::stdin().is_terminal()
@@ -21,34 +63,19 @@ fn main() {
                 e.kind(),
                 clap::error::ErrorKind::DisplayHelp | clap::error::ErrorKind::DisplayVersion
             ) {
-                print!("{e}");
-                return;
+                let _ = output::stdout(&e.to_string());
+                return Exit::Done;
             }
             let error = Error::new(
-                weforge::report::ErrorCode::InvalidInput,
+                ErrorCode::InvalidInput,
                 "Invalid or missing command arguments. Run weforge --help or weforge new --help for usage.",
             );
-            let (text, exit) = render_with_exit(&error.report(), json, error.exit_code());
-            println!("{text}");
-            std::process::exit(exit);
+            return deliver(&error.report(), json, error.exit());
         }
     };
     let mut invocation = cli.invocation();
     if let Invocation::NodeRunner(profile) = &invocation {
-        match weforge::node::run_runner(profile) {
-            Ok(()) => return,
-            Err(error) => {
-                eprintln!(
-                    "{}: {}",
-                    error.code,
-                    weforge::report::sanitize(&error.to_string())
-                );
-                if error.code == "unlock_required" {
-                    return;
-                }
-                std::process::exit(error.exit_code());
-            }
-        }
+        return node_runner(profile);
     }
     if let Invocation::Setup(request) = &mut invocation {
         request.json = json;
@@ -56,6 +83,13 @@ fn main() {
     if let Invocation::Tools(request) = &mut invocation {
         request.json = json;
     }
+    let ending = match Ending::install() {
+        Ok(ending) => ending,
+        Err(error) => {
+            let error = weforge::state::io_error(&error);
+            return deliver(&error.report(), json, error.exit());
+        }
+    };
     let result = (|| {
         let cwd = std::env::current_dir().map_err(|e| weforge::state::io_error(&e))?;
         let home = std::env::var_os("HOME")
@@ -100,19 +134,10 @@ fn main() {
                 env.processes.variables.insert(key.into(), value);
             }
         }
-        for signal in [signal_hook::consts::SIGINT, signal_hook::consts::SIGTERM] {
-            let value = usize::try_from(signal).map_err(|_| {
-                Error::new(
-                    weforge::report::ErrorCode::UnsupportedEnvironment,
-                    "Signal numbers must be positive.",
-                )
-            })?;
-            signal_hook::flag::register_usize(signal, env.processes.cancelled.clone(), value)
-                .map_err(|e| weforge::state::io_error(&e))?;
-        }
+        env.processes.stop = ending.stop().clone();
         match invocation {
             Invocation::Setup(request) => {
-                weforge::setup::run(request, &mut env).map(|report| (report, 0))
+                weforge::setup::run(request, &mut env).map(|report| (report, Exit::Done))
             }
             Invocation::Remove(request) => weforge::remove::run(&request, &mut env)
                 .map(|removal| (removal.report, removal.exit)),
@@ -122,9 +147,9 @@ fn main() {
     })();
     let (report, exit) = match result {
         Ok(result) => result,
-        Err(error) => (error.report(), error.exit_code()),
+        Err(error) => (error.report(), error.exit()),
     };
-    let (text, exit) = render_with_exit(&report, json, exit);
-    println!("{text}");
-    std::process::exit(exit);
+    // The report is the result. Once it is delivered, the signal that
+    // interrupted the command, if one did, is what ends it.
+    ending.end(deliver(&report, json, exit))
 }

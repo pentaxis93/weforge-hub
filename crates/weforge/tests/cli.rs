@@ -16,7 +16,7 @@ fn public_setup_refuses_the_retired_development_variable() {
             .args(&args)
             .output()
             .unwrap();
-        let v = json(&out, 2, "invalid_input");
+        let v = json(&out, 2, "invalid-input");
         assert!(
             v["error"]["message"]
                 .as_str()
@@ -36,7 +36,7 @@ fn public_setup_refuses_the_retired_development_variable() {
             .args(&args)
             .output()
             .unwrap();
-        json(&out, 2, "invalid_input");
+        json(&out, 2, "invalid-input");
         assert_eq!(fs::read(f.parent.join(".git/config")).unwrap(), config);
         assert!(!f.home.join(".local/state/weforge").exists());
         assert_eq!(fs::read_dir(&f.home).unwrap().count(), 0);
@@ -51,9 +51,9 @@ fn public_setup_refuses_a_malformed_registry_override() {
                 registry::RECEIVER_NID
             )),
             2,
-            "invalid_input",
+            "invalid-input",
         ),
-        (None, 1, "missing_prerequisite"),
+        (None, 1, "missing-prerequisite"),
     ] {
         for args in [
             vec!["new", "my-project", "--json"],
@@ -90,7 +90,7 @@ fn invalid_inputs_fail_before_effects() {
         json(
             &f.cli(&["new", name, "--private", "--alias", "alice", "--json"]),
             2,
-            "invalid_input",
+            "invalid-input",
         );
         assert_eq!(fs::read_dir(&f.parent).unwrap().count(), 0);
         assert_eq!(fs::read_dir(&f.home).unwrap().count(), 0);
@@ -100,7 +100,7 @@ fn invalid_inputs_fail_before_effects() {
         json(
             &f.cli(&["new", "my-project", "--private", "--alias", alias, "--json"]),
             2,
-            "invalid_input",
+            "invalid-input",
         );
         assert_eq!(fs::read_dir(&f.parent).unwrap().count(), 0);
         assert_eq!(fs::read_dir(&f.home).unwrap().count(), 0);
@@ -112,12 +112,12 @@ fn missing_alias_and_conflicting_flags_do_not_prompt() {
     json(
         &f.cli(&["new", "my-project", "--private", "--json"]),
         2,
-        "invalid_input",
+        "invalid-input",
     );
     json(
         &f.cli(&["new", "my-project", "--private", "--public", "--json"]),
         2,
-        "invalid_input",
+        "invalid-input",
     );
     json(
         &f.cli(&[
@@ -130,7 +130,7 @@ fn missing_alias_and_conflicting_flags_do_not_prompt() {
             "--json",
         ]),
         2,
-        "credential_required",
+        "credential-required",
     );
     assert_eq!(fs::read_dir(&f.home).unwrap().count(), 0);
 }
@@ -191,17 +191,17 @@ fn help_version_and_parse_errors_use_correct_exit() {
     let help = String::from_utf8(init_help.stdout).unwrap();
     assert!(help.contains("safely add collaboration guidance"));
     assert!(help.contains("Preserve every occupied setup path"));
-    json(&f.cli(&["new", "--json"]), 2, "invalid_input");
+    json(&f.cli(&["new", "--json"]), 2, "invalid-input");
     json(
         &f.cli(&["new", "my-project", "--timeout", "3", "--json"]),
         2,
-        "invalid_input",
+        "invalid-input",
     );
 }
 #[test]
 fn init_rejects_non_git_and_adopts_an_ordinary_worktree() {
     let f = Fixture::new();
-    json(&f.cli(&["init", "--json"]), 1, "not_git");
+    json(&f.cli(&["init", "--json"]), 1, "not-git");
     assert!(f.git(&f.parent, &["init", "--template="]).status.success());
     let ready = ready_json(&f.cli(&["init", "--private", "--alias", "alice", "--json"]));
     assert_eq!(ready["status"], "ready");
@@ -217,7 +217,7 @@ fn non_tty_output_is_json_without_explicit_json_flag() {
         serde_json::from_slice::<serde_json::Value>(&out.stdout).is_ok(),
         "automation must receive JSON: {out:?}"
     );
-    json(&out, 1, "missing_prerequisite");
+    json(&out, 1, "missing-prerequisite");
 }
 
 #[test]
@@ -259,7 +259,7 @@ fn terminal_visibility_defaults_public_and_accepts_explicit_private_choice() {
     let (exit, out) = terminal(&f, &["new", "my-project"], b"\n");
     assert_eq!(exit, 1);
     assert!(out.contains("Public — accessible to anyone"));
-    assert!(out.contains("missing_prerequisite"));
+    assert!(out.contains("missing-prerequisite"));
     assert!(!f.parent.join("my-project").exists());
     assert_eq!(fs::read_dir(&f.home).unwrap().count(), 0);
     let f = Fixture::new();
@@ -277,7 +277,7 @@ fn json_suppresses_terminal_prompts_and_explicit_visibility_bypasses_menu() {
     let (exit, out) = terminal(&f, &["new", "my-project", "--json"], b"");
     assert_eq!(exit, 1);
     let value: serde_json::Value = serde_json::from_str(&out).unwrap();
-    assert_eq!(value["error"]["code"], "missing_prerequisite");
+    assert_eq!(value["error"]["code"], "missing-prerequisite");
     let (exit, out) = terminal(
         &f,
         &["new", "my-project", "--private", "--alias", "alice"],
@@ -420,12 +420,11 @@ fn second_runner_for_a_profile_reports_busy() {
         .output()
         .unwrap();
     assert_eq!(out.status.code(), Some(1));
-    assert!(
-        String::from_utf8_lossy(&out.stderr)
-            .contains("busy: A runner already supervises this profile."),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
+    assert_eq!(
+        String::from_utf8_lossy(&out.stderr),
+        "{\"event\":\"node-runner-failed\",\"code\":\"busy\",\"error\":\"A runner already supervises this profile.\"}\n"
     );
+    assert!(out.stdout.is_empty());
 }
 
 #[test]
@@ -464,7 +463,7 @@ fn runner_with_outdated_saved_artifact_pair_still_runs_the_node() {
     assert!(profile.join(".taken-over").exists());
     assert!(!profile.join(support::ARTIFACT_RUNNING).exists());
     let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(stderr.contains("artifact_daemon:"), "{stderr}");
+    assert!(stderr.starts_with("weforge: artifact daemon: "), "{stderr}");
     assert!(
         stderr.contains("not an accepted radicle-artifact version"),
         "{stderr}"
@@ -543,7 +542,7 @@ fn cli_preserves_session_environment_for_user_manager_and_git() {
         ])
         .output()
         .unwrap();
-    json(&out, 1, "initial_commit_required");
+    json(&out, 1, "initial-commit-required");
 }
 
 #[test]
@@ -570,7 +569,16 @@ fn protected_runner_declines_without_passphrase_and_reports_unlock() {
         .args(["node-runner", "--profile", profile.to_str().unwrap()])
         .output()
         .unwrap();
-    assert!(String::from_utf8_lossy(&out.stderr).contains("unlock_required"));
+    assert_eq!(out.status.code(), Some(0));
+    let event: serde_json::Value = serde_json::from_slice(&out.stderr).unwrap();
+    assert_eq!(event["event"], "node-runner-waiting");
+    assert_eq!(event["code"], "unlock-required");
+    assert!(
+        event["error"]
+            .as_str()
+            .unwrap()
+            .starts_with("Protected node startup requires a passphrase at each login.")
+    );
     assert!(!profile.join(".weforge-test-node-running").exists());
     assert!(!profile.join(support::ARTIFACT_RUNNING).exists());
 }
@@ -697,15 +705,11 @@ fn stalled_agent_case(cancel: bool) {
         !timed_out,
         "agent operation must obey the deadline and cancellation"
     );
-    json(
-        &out,
-        if cancel { 143 } else { 2 },
-        if cancel {
-            "interrupted"
-        } else {
-            "credential_required"
-        },
-    );
+    if cancel {
+        interrupted_json(&out, test_fixture::conformance::Signal::TERM);
+    } else {
+        json(&out, 2, "credential-required");
+    }
     assert!(
         !f.parent.join("my-project").exists(),
         "preflight failure must remain before project effects"
@@ -760,8 +764,10 @@ fn runner_preserves_stale_socket_and_reports_recovery() {
         .output()
         .unwrap();
     assert_eq!(out.status.code(), Some(1));
-    assert!(String::from_utf8_lossy(&out.stderr).contains("node_unavailable"));
-    assert!(String::from_utf8_lossy(&out.stderr).contains("control.sock"));
+    let event: serde_json::Value = serde_json::from_slice(&out.stderr).unwrap();
+    assert_eq!(event["event"], "node-runner-failed");
+    assert_eq!(event["code"], "node-unavailable");
+    assert!(event["error"].as_str().unwrap().contains("control.sock"));
     assert!(fs::symlink_metadata(socket).is_ok());
 }
 
@@ -798,12 +804,12 @@ fn fresh_adoption_rejections_preserve_repository_and_setup_state() {
             "public" => {
                 f.without_registry();
                 args[1] = "--public";
-                "missing_prerequisite"
+                "missing-prerequisite"
             }
             "default" => {
                 f.without_registry();
                 args.retain(|s| *s != "--private");
-                "missing_prerequisite"
+                "missing-prerequisite"
             }
             "foreign_pointer" | "empty_pointer" | "missing_journal" | "multiple_pointer" => {
                 let journal = weforge::state::journal_path(&f.home, &root);
@@ -824,7 +830,7 @@ fn fresh_adoption_rejections_preserve_repository_and_setup_state() {
                             .success()
                     );
                 }
-                "state_conflict"
+                "state-conflict"
             }
             "rad_remote" | "native_url" | "native_pushurl" => {
                 let (key, value) = match case {
@@ -833,11 +839,11 @@ fn fresh_adoption_rejections_preserve_repository_and_setup_state() {
                     _ => ("remote.other.pushurl", "rad:foreign"),
                 };
                 assert!(f.git(&root, &["config", key, value]).status.success());
-                "unowned_radicle_repository"
+                "unowned-radicle-repository"
             }
             "detached" => {
                 assert!(f.git(&root, &["checkout", "--detach"]).status.success());
-                "unowned_repository"
+                "unowned-repository"
             }
             "git_file" | "git_symlink" => {
                 let git = f.parent.join("separate-git");
@@ -847,21 +853,21 @@ fn fresh_adoption_rejections_preserve_repository_and_setup_state() {
                 } else {
                     std::os::unix::fs::symlink(git, root.join(".git")).unwrap();
                 }
-                "unowned_repository"
+                "unowned-repository"
             }
             "common_dir" => {
                 fs::write(root.join(".git/commondir"), ".\n").unwrap();
-                "unowned_repository"
+                "unowned-repository"
             }
             "basename" => {
                 let renamed = f.parent.join("invalid name");
                 fs::rename(&root, &renamed).unwrap();
                 root = renamed;
-                "invalid_input"
+                "invalid-input"
             }
             _ => {
                 fs::write(root.join(".git/config"), "[invalid").unwrap();
-                "not_git"
+                "not-git"
             }
         };
         let before = snapshot(f.temp.path());
@@ -873,7 +879,7 @@ fn fresh_adoption_rejections_preserve_repository_and_setup_state() {
             .unwrap();
         json(
             &out,
-            if expected == "invalid_input" { 2 } else { 1 },
+            if expected == "invalid-input" { 2 } else { 1 },
             expected,
         );
         assert!(
@@ -933,9 +939,9 @@ fn adoption_rejects_non_worktrees_and_linked_worktrees_without_effects() {
             &out,
             1,
             if kind == "linked" {
-                "unowned_repository"
+                "unowned-repository"
             } else {
-                "not_git"
+                "not-git"
             },
         );
         assert!(snapshot(f.temp.path()) == before, "{kind}");
@@ -1047,7 +1053,7 @@ fn tools_reports_the_blocking_tool_and_preserves_an_occupied_install_path() {
         .args(["tools", "--json"])
         .output()
         .unwrap();
-    let v = json(&out, 1, "state_conflict");
+    let v = json(&out, 1, "state-conflict");
     let tools = v["tools"].as_array().unwrap();
     assert_eq!(tools.len(), 7);
     assert_eq!(tools[2]["name"], "rad");
@@ -1073,7 +1079,7 @@ fn tools_text_report_lists_each_tool() {
         .insert("PATH".into(), explicit_tool_path(&f));
     let (report, exit) =
         weforge::toolchain::run(&weforge::cli::ToolsRequest { json: false }, &mut env).unwrap();
-    assert_eq!(exit, 0);
+    assert_eq!(exit, conventions::Exit::Done);
     let text = weforge::report::render(&report, false);
     assert!(
         text.starts_with("Status: ready\nTool: git reused /"),

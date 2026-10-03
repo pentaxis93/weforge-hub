@@ -1,0 +1,30 @@
+[package]
+name = "weforge-conventions"
+version = "0.1.0"
+description = "The conventions WeForge's programs share: how a program ends, what it writes where, the form of an error code, and what a signal does"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+signal-hook.workspace = true
+
+[dev-dependencies]
+test-fixture.workspace = true
+
+# The programs the signal tests run. `cargo test` builds examples, and the
+# tests find them beside their own executable.
+[[example]]
+name = "conventions-command"
+path = "tests/programs/command.rs"
+
+[[example]]
+name = "conventions-observer"
+path = "tests/programs/observer.rs"
+
+[lints]
+workspace = true

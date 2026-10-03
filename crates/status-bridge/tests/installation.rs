@@ -16,7 +16,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Map, Value};
 
-const SELECT: &str = "WEFORGE_SEED_TOOLS_INSTALL_TEST";
+const SELECT: &str = "WEFORGE_INSTALL_TEST";
 const NODE_USER: &str = "radicle-node-example";
 const HTTP_USER: &str = "radicle-http-example";
 const PROFILE: &str = "/srv/radicle-example";
@@ -716,7 +716,7 @@ impl Drop for RestartGuard {
 }
 
 #[test]
-#[ignore = "set WEFORGE_SEED_TOOLS_INSTALL_TEST=1 and run as root in a disposable systemd VM"]
+#[ignore = "set WEFORGE_INSTALL_TEST=1 and run as root in a disposable systemd VM"]
 #[allow(clippy::too_many_lines)]
 fn documented_installation_boundary() {
     assert_eq!(

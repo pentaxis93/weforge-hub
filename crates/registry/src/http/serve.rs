@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use std::str::FromStr as _;
 use std::sync::Arc;
 
+use conventions::{Exit, Stop, output};
 use registry_core::{ExplorerUrl, Host, Registry};
 use serde_json::json;
 use tokio::signal::unix::{Signal, SignalKind, signal};
@@ -43,61 +44,74 @@ fn config(options: Options) -> Result<(SocketAddr, Config), String> {
     Ok((options.listen, config))
 }
 
-fn failed(error: &str) -> i32 {
-    eprintln!("{}", json!({"event": "registry-failed", "error": error}));
-    1
+fn failed(error: &str) -> Exit {
+    let _ = output::event(&json!({"event": "registry-failed", "error": error}));
+    Exit::Failed
 }
 
-/// Resolve on SIGTERM or SIGINT, through handlers registered before the
-/// service reports that it listens.
-async fn shutdown(mut interrupt: Signal, mut terminate: Signal) {
+/// Resolve on SIGTERM or SIGINT, or at once when `startup` saw either
+/// before the runtime's own handling existed.
+async fn shutdown(startup: Stop, mut interrupt: Signal, mut terminate: Signal) {
+    if startup.is_requested() {
+        return;
+    }
     tokio::select! {
         _ = interrupt.recv() => {}
         _ = terminate.recv() => {}
     }
 }
 
-async fn run(listen: SocketAddr, config: Config) -> i32 {
-    let listener = match tokio::net::TcpListener::bind(listen).await {
-        Ok(listener) => listener,
-        Err(error) => return failed(&format!("cannot listen on {listen}: {error}")),
-    };
+/// Serve until a signal asks the service to stop. From here the runtime
+/// owns the shutdown; `startup` holds a stop requested before it could.
+async fn run(options: Options, startup: Stop) -> Exit {
     let signals = signal(SignalKind::interrupt())
         .and_then(|interrupt| Ok((interrupt, signal(SignalKind::terminate())?)));
     let (interrupt, terminate) = match signals {
         Ok(signals) => signals,
         Err(error) => return failed(&format!("cannot handle signals: {error}")),
     };
+    let (listen, config) = match config(options) {
+        Ok(values) => values,
+        Err(error) => return failed(&error),
+    };
+    let listener = match tokio::net::TcpListener::bind(listen).await {
+        Ok(listener) => listener,
+        Err(error) => return failed(&format!("cannot listen on {listen}: {error}")),
+    };
     match listener.local_addr() {
-        Ok(address) => eprintln!(
-            "{}",
-            json!({"event": "registry-listening", "address": address.to_string()})
-        ),
+        Ok(address) => {
+            let _ = output::event(
+                &json!({"event": "registry-listening", "address": address.to_string()}),
+            );
+        }
         Err(error) => return failed(&format!("cannot read the listening address: {error}")),
     }
     let app = api::router(config, Limits::default(), Arc::new(Stderr));
     match axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown(interrupt, terminate))
+        .with_graceful_shutdown(shutdown(startup, interrupt, terminate))
         .await
     {
-        Ok(()) => 0,
+        Ok(()) => Exit::Done,
         Err(error) => failed(&format!("server failed: {error}")),
     }
 }
 
-/// Serve until SIGTERM or SIGINT and return the exit status: 0 after a
-/// signal, and 1 after any failure, which writes one `registry-failed` line.
+/// Serve until SIGTERM or SIGINT and return the exit: done after a signal,
+/// and failed after any failure, which writes one `registry-failed` line.
 #[must_use]
-pub fn serve(options: Options) -> i32 {
-    let (listen, config) = match config(options) {
-        Ok(values) => values,
-        Err(error) => return failed(&error),
+pub fn serve(options: Options) -> Exit {
+    // The stop is observed before anything can fail, the runtime's
+    // construction included, so that a signal which follows a failure does
+    // not end the service before it has reported the failure.
+    let startup = match Stop::observe() {
+        Ok(stop) => stop,
+        Err(error) => return failed(&format!("cannot handle signals: {error}")),
     };
     match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
     {
-        Ok(runtime) => runtime.block_on(run(listen, config)),
+        Ok(runtime) => runtime.block_on(run(options, startup)),
         Err(error) => failed(&format!("cannot start the runtime: {error}")),
     }
 }

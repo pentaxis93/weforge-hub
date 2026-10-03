@@ -244,7 +244,7 @@ fn no_install_blocks_missing_artifact_tools_with_recovery() {
     let manifest = fake_manifest(&home);
     let mut report = Toolchain::default();
     let error = toolchain::ensure_with(&manifest, &env, &home, false, &mut report).unwrap_err();
-    assert_eq!(error.code, "missing_prerequisite");
+    assert_eq!(error.code, "missing-prerequisite");
     assert!(error.message.contains("rad-artifact"), "{}", error.message);
     assert!(error.message.contains("--no-install"), "{}", error.message);
     assert!(
@@ -450,7 +450,7 @@ fn a_failed_download_leaves_nothing_executable_or_exposed() {
     fs::write(&cached, b"tampered").unwrap();
 
     let error = install(&home, &manifest).unwrap_err();
-    assert_eq!(error.code, "tool_failed", "{}", error.message);
+    assert_eq!(error.code, "tool-failed", "{}", error.message);
     assert!(
         !cached.exists(),
         "a cached file that fails its pin is discarded"
@@ -469,7 +469,7 @@ fn managed_artifact_reuse_rejects_a_modified_binary() {
     fs::write(&binary, b"#!/bin/sh\necho modified\n").unwrap();
 
     let error = install(&home, &manifest).unwrap_err();
-    assert_eq!(error.code, "tool_verification_failed");
+    assert_eq!(error.code, "tool-verification-failed");
     assert!(
         error.message.contains("artifact tools"),
         "{}",
@@ -480,7 +480,7 @@ fn managed_artifact_reuse_rejects_a_modified_binary() {
     fs::remove_file(managed(&home).join(".weforge-operation")).unwrap();
     let error = install(&home, &manifest).unwrap_err();
     assert_eq!(
-        error.code, "state_conflict",
+        error.code, "state-conflict",
         "an unmarked target is not WeForge's"
     );
 }
@@ -585,7 +585,7 @@ fn composed_toolset_accepts_the_artifact_pair_and_rejects_half_a_pair() {
         7
     );
     let half = tools::validate_composed(&with(&pair, &["rad-artifact"]), &processes).unwrap_err();
-    assert_eq!(half.code, "missing_prerequisite");
+    assert_eq!(half.code, "missing-prerequisite");
     assert!(
         half.message.contains("rad-artifact-node"),
         "{}",

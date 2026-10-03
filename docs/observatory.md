@@ -51,4 +51,7 @@ never serves the temporary file a run writes beside the output.
 once. A failed run exits 1 with `observatory: <reason>` in the journal
 (`journalctl -u weforge-seed-observatory@stats.service`) and leaves the
 previous file in place, so health checks should judge freshness by the
-file's `generatedAt`, not by its presence alone.
+file's `generatedAt`, not by its presence alone. Stopping a run, or its
+timeout, sends SIGTERM: the run leaves the previous file in place, writes
+`observatory: interrupted` and is ended by the signal, unless it had already
+committed to publishing, in which case it publishes and exits 0.

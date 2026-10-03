@@ -39,7 +39,8 @@ struct Document<'stats> {
 /// # Errors
 ///
 /// Fails without a partial result when the ledger or any registered
-/// repository cannot be read.
+/// repository cannot be read, and with [`Error::Interrupted`] when
+/// `cancellation` is cancelled while it counts.
 pub fn collect(
     ledger: &Path,
     profile: &Profile,
@@ -52,9 +53,15 @@ pub fn collect(
         ..Stats::default()
     };
     for rid in registered {
+        if cancellation.is_cancelled() {
+            return Err(Error::Interrupted);
+        }
         let contents = profile
             .contents(&rid, Instant::now() + COUNT_TIMEOUT, cancellation)
-            .map_err(|source| Error::Repository { rid, source })?;
+            .map_err(|source| match source {
+                seed_radicle::Error::Cancelled => Error::Interrupted,
+                source => Error::Repository { rid, source },
+            })?;
         identities.extend(contents.signers);
         stats.issues += contents.issues;
         stats.commits += contents.commits;
@@ -230,6 +237,24 @@ mod tests {
             }
             other => panic!("expected a repository error, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn collect_stops_counting_when_it_is_cancelled() {
+        let site = Site::new();
+        site.sql(&format!(
+            "INSERT INTO repositories VALUES ('{SETTLED}', '{NOW}')"
+        ));
+        let cancellation = CancellationToken::new();
+        cancellation.cancel();
+
+        let stopped = collect(
+            &site.ledger,
+            &Profile::open(&site.home, "/dev/null").unwrap(),
+            &cancellation,
+        );
+
+        assert!(matches!(stopped, Err(Error::Interrupted)), "{stopped:?}");
     }
 
     #[test]

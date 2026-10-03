@@ -1,4 +1,5 @@
 use crate::{platform::Platform, process::Processes, radicle::SignerState, report::Error, state};
+use conventions::Stop;
 use sha2::{Digest, Sha256};
 use std::fmt::Write as _;
 use std::{
@@ -504,7 +505,7 @@ impl StartupService {
     ///
     /// # Errors
     ///
-    /// Returns `state_conflict` when the executable or profile path is not absolute.
+    /// Returns `state-conflict` when the executable or profile path is not absolute.
     pub fn systemd(home: &Path, exe: &Path, profile: &Path) -> Result<Self, Error> {
         if !exe.is_absolute() || !profile.is_absolute() {
             return Err(Error::new(
@@ -537,7 +538,7 @@ impl StartupService {
     ///
     /// # Errors
     ///
-    /// Returns `state_conflict` when the executable or profile path is not absolute.
+    /// Returns `state-conflict` when the executable or profile path is not absolute.
     pub fn launchd(home: &Path, exe: &Path, profile: &Path) -> Result<Self, Error> {
         if !exe.is_absolute() || !profile.is_absolute() {
             return Err(Error::new(
@@ -605,7 +606,7 @@ pub trait ServiceAdapter {
     ///
     /// # Errors
     ///
-    /// Errors depend on the adapter. The native adapter returns `state_conflict` for
+    /// Errors depend on the adapter. The native adapter returns `state-conflict` for
     /// a foreign registration, a non-file path or a filesystem failure.
     fn read(&mut self, path: &Path) -> Result<Option<Vec<u8>>, Error>;
     /// Find an existing registration compatible with this profile.
@@ -613,7 +614,7 @@ pub trait ServiceAdapter {
     /// # Errors
     ///
     /// The default implementation does not return errors. Overrides may return
-    /// adapter errors; the native adapter returns `state_conflict` for conflicting
+    /// adapter errors; the native adapter returns `state-conflict` for conflicting
     /// registrations or filesystem failures.
     fn find_compatible(
         &mut self,
@@ -626,7 +627,7 @@ pub trait ServiceAdapter {
     ///
     /// # Errors
     ///
-    /// Errors depend on the adapter. The native adapter returns `state_conflict` for
+    /// Errors depend on the adapter. The native adapter returns `state-conflict` for
     /// invalid paths or filesystem failures, including an existing registration.
     fn install(&mut self, path: &Path, bytes: &[u8]) -> Result<(), Error>;
     /// Activate the profile service through its user service manager.
@@ -634,7 +635,7 @@ pub trait ServiceAdapter {
     /// # Errors
     ///
     /// Errors depend on the adapter. The native adapter returns
-    /// `startup_unavailable` when activation is rejected and `state_conflict` for a
+    /// `startup-unavailable` when activation is rejected and `state-conflict` for a
     /// non-UTF-8 `LaunchAgent` path, and passes through process execution errors.
     fn activate(&mut self, platform: Platform, name: &str, path: &Path) -> Result<(), Error>;
     /// Check whether the service is registered.
@@ -682,8 +683,8 @@ pub enum NodeAction {
 ///
 /// # Errors
 ///
-/// Returns `state_conflict` when another identity owns the socket, or
-/// `missing_prerequisite` when an externally managed node is stopped.
+/// Returns `state-conflict` when another identity owns the socket, or
+/// `missing-prerequisite` when an externally managed node is stopped.
 pub fn decide_node(
     state: NodeState,
     signer: SignerState,
@@ -708,9 +709,9 @@ pub fn decide_node(
 ///
 /// # Errors
 ///
-/// Passes through `ensure_startup_with` errors: `startup_unavailable` when the
+/// Passes through `ensure_startup_with` errors: `startup-unavailable` when the
 /// manager is unavailable or activation does not report a running service,
-/// `state_conflict` for a foreign registration, and errors from the service adapter.
+/// `state-conflict` for a foreign registration, and errors from the service adapter.
 pub fn ensure_startup(
     adapter: &mut dyn ServiceAdapter,
     platform: Platform,
@@ -1390,7 +1391,7 @@ fn decode_xml(text: &str) -> Option<String> {
 ///
 /// # Errors
 ///
-/// Returns `state_conflict` when the Radicle executable path is not UTF-8. Passes
+/// Returns `state-conflict` when the Radicle executable path is not UTF-8. Passes
 /// through process execution errors; a non-successful status command reports a
 /// stopped node.
 pub fn probe(
@@ -1455,8 +1456,8 @@ pub(crate) fn start(
 ///
 /// # Errors
 ///
-/// Returns `state_conflict` for filesystem failures or a foreign node socket, and
-/// `node_unavailable` when startup exits or times out without becoming healthy.
+/// Returns `state-conflict` for filesystem failures or a foreign node socket, and
+/// `node-unavailable` when startup exits or times out without becoming healthy.
 /// Passes through cancellation, node probe and process termination errors.
 pub fn start_protected(
     processes: &Processes,
@@ -1662,28 +1663,48 @@ fn keep_artifact_daemon(
         }
     });
     if let Err(error) = result {
-        eprintln!(
-            "artifact_daemon: {}",
-            crate::report::sanitize(&error.to_string())
-        );
+        artifact_daemon_diagnostic(&error);
     }
 }
 
-/// Supervise the profile node using its saved or discovered toolset.
+/// The runner goes on without the artifact daemon, and says why on stderr.
+fn artifact_daemon_diagnostic(error: &Error) {
+    let _ = conventions::output::diagnostic(
+        "weforge",
+        &format!(
+            "artifact daemon: {}",
+            crate::report::sanitize(&error.to_string())
+        ),
+    );
+}
+
+/// Supervise the profile node using its saved or discovered toolset, as a
+/// service: it watches until `stop` is requested or the node has stopped,
+/// and then replaces itself with the node. A stop request returns `Ok(())`.
+/// One seen at or before the final check, immediately before the `exec`,
+/// prevents the node from being launched.
 ///
 /// # Errors
 ///
-/// Returns `state_conflict` for filesystem failures, invalid saved tools or PATH, an
+/// Returns `state-conflict` for filesystem failures, invalid saved tools or PATH, an
 /// absent profile or a foreign socket; `busy` when another runner holds the profile
-/// lock; `unlock_required` when a protected node lacks a passphrase; and
-/// `node_unavailable` for a persistent socket or failed node exec. Passes through
+/// lock; `unlock-required` when a protected node lacks a passphrase; and
+/// `node-unavailable` for a persistent socket or failed node exec. Passes through
 /// tool discovery, validation, execution configuration, profile inspection and node
 /// probe errors.
+pub fn run_runner(profile: &Path, stop: &Stop) -> Result<(), Error> {
+    match watch_then_exec(profile, stop) {
+        // A stop request interrupts a probe in flight; that is the stop.
+        Err(error) if error.code == crate::report::ErrorCode::Interrupted => Ok(()),
+        result => result,
+    }
+}
+
 #[expect(
     clippy::too_many_lines,
     reason = "one recovery-sensitive flow, kept in one piece rather than split to meet a line count"
 )]
-pub fn run_runner(profile: &Path) -> Result<(), Error> {
+fn watch_then_exec(profile: &Path, stop: &Stop) -> Result<(), Error> {
     let profile = fs::canonicalize(profile).map_err(|e| state::io_error(&e))?;
     let home = std::env::var_os("HOME")
         .filter(|value| !value.is_empty())
@@ -1692,6 +1713,7 @@ pub fn run_runner(profile: &Path) -> Result<(), Error> {
             PathBuf::from,
         );
     let mut processes = Processes::new(&home);
+    processes.stop = stop.clone();
     processes
         .variables
         .insert("RAD_HOME".into(), profile.as_os_str().to_owned());
@@ -1720,10 +1742,7 @@ pub fn run_runner(profile: &Path) -> Result<(), Error> {
             let accepted = crate::tools::manifest()?.artifact_tools.accepted_versions;
             match crate::tools::validate_composed_with(&candidates, &accepted, &processes) {
                 Ok(with_artifact) => selected = with_artifact,
-                Err(error) => eprintln!(
-                    "artifact_daemon: {}",
-                    crate::report::sanitize(&error.to_string())
-                ),
+                Err(error) => artifact_daemon_diagnostic(&error),
             }
         }
         selected
@@ -1764,6 +1783,9 @@ pub fn run_runner(profile: &Path) -> Result<(), Error> {
         .filter(|p| !p.is_empty());
     let mut artifact_checked = false;
     loop {
+        if stop.is_requested() {
+            return Ok(());
+        }
         let info = match crate::radicle::inspect_profile_with(&profile, None, &processes)? {
             crate::radicle::ProfileState::Ready(info) => info,
             crate::radicle::ProfileState::Absent => {
@@ -1802,6 +1824,9 @@ pub fn run_runner(profile: &Path) -> Result<(), Error> {
         let socket = profile.join("node/control.sock");
         let cleanup_deadline = std::time::Instant::now() + Duration::from_secs(1);
         while state::exists(&socket)? && std::time::Instant::now() < cleanup_deadline {
+            if stop.is_requested() {
+                return Ok(());
+            }
             std::thread::sleep(Duration::from_millis(50));
         }
         if state::exists(&socket)? {
@@ -1826,6 +1851,10 @@ pub fn run_runner(profile: &Path) -> Result<(), Error> {
                 .insert("RAD_PASSPHRASE".into(), passphrase.into());
         }
         let node = selected.paths["radicle-node"].clone();
+        // The final check: after it, the process becomes the node.
+        if stop.is_requested() {
+            return Ok(());
+        }
         let error = std::process::Command::new(&node)
             .env_clear()
             .envs(&processes.variables)
@@ -1854,9 +1883,9 @@ fn runner_tools_path(home: &Path, profile: &Path) -> PathBuf {
 ///
 /// # Errors
 ///
-/// Returns `state_conflict` when tool paths cannot be serialized or the tools
+/// Returns `state-conflict` when tool paths cannot be serialized or the tools
 /// directory cannot be created. Passes through path validation and atomic write
-/// errors (`state_conflict`).
+/// errors (`state-conflict`).
 pub fn save_runner_tools(
     home: &Path,
     profile: &Path,

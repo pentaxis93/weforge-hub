@@ -64,7 +64,7 @@ fn removing_an_unregistered_repository_reports_not_registered() {
     let mut env = environment(&f, &stub);
     let removed = remove::run(&request(false), &mut env).unwrap();
     assert_eq!(removed.report.status, "not_registered");
-    assert_eq!(removed.exit, 0);
+    assert_eq!(removed.exit, conventions::Exit::Done);
     assert_eq!(stub.count("GET"), 1);
     assert_eq!(stub.count("POST"), 0);
 }
@@ -103,7 +103,7 @@ fn a_delegate_removes_a_registered_repository_with_yes() {
     env.registry = Some(stub.config());
     let removed = remove::run(&request(true), &mut env).unwrap();
     assert_eq!(removed.report.status, "removed");
-    assert_eq!(removed.exit, 0);
+    assert_eq!(removed.exit, conventions::Exit::Done);
     assert!(
         stub.requests()
             .iter()
@@ -142,7 +142,7 @@ fn confirmation_is_required_without_a_terminal() {
     let mut env = environment(&f, &stub);
     let error = remove::run(&request(false), &mut env).unwrap_err();
     assert_eq!(error.code, ErrorCode::InvalidInput);
-    assert_eq!(error.exit_code(), 2);
+    assert_eq!(error.exit(), conventions::Exit::Usage);
     assert_eq!(stub.requests().len(), 1);
 }
 

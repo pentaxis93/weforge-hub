@@ -47,7 +47,7 @@ pub struct CommandSpec {
 ///
 /// # Errors
 ///
-/// Returns `missing_prerequisite` when automated macOS installation requires a user
+/// Returns `missing-prerequisite` when automated macOS installation requires a user
 /// session or the platform needs manual prerequisite installation.
 pub fn prerequisite_command(
     platform: Platform,
@@ -99,8 +99,8 @@ pub fn prerequisite_command(
 ///
 /// # Errors
 ///
-/// Returns `unsupported_environment` for an unsupported architecture, operating
-/// system, version or WSL filesystem, and `unverified_environment` when required WSL
+/// Returns `unsupported-environment` for an unsupported architecture, operating
+/// system, version or WSL filesystem, and `unverified-environment` when required WSL
 /// facts are missing or cannot be interpreted.
 #[expect(
     clippy::too_many_lines,

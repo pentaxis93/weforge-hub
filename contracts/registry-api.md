@@ -284,7 +284,12 @@ or URL that fails validation and an address it cannot bind, writes
 `{"event":"registry-failed","error":"<message>"}` to stderr and exits 1. Once
 listening, the service writes
 `{"event":"registry-listening","address":"<addr>"}` to stderr. SIGTERM or
-SIGINT ends it with exit status 0. The service reads the profile and writes
+SIGINT ends it with exit status 0. It is a service in the
+[program conventions](conventions.md)' sense: it handles both signals before
+anything can fail, so a signal that follows a failure does not replace the
+`registry-failed` event and its exit status 1. A signal that arrives during
+a startup that succeeds stops the service as soon as it would have begun
+serving. The service reads the profile and writes
 only the ledger; a ledger removed while it runs is refused with
 `ledger-failed` and never recreated. It never runs `rad`. `--rad`, which the
 program's other commands use, is accepted and ignored.

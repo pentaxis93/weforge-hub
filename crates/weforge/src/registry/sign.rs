@@ -14,7 +14,7 @@ pub trait RequestSigner {
     ///
     /// # Errors
     ///
-    /// Errors depend on the signer. The native signer returns `credential_required`
+    /// Errors depend on the signer. The native signer returns `credential-required`
     /// when signing fails or the deadline expires, and passes through cancellation
     /// (`interrupted`).
     fn sign_before(&self, message: &[u8], deadline: Instant) -> Result<[u8; 64], Error>;
@@ -44,7 +44,7 @@ pub fn signer_nid<S: RequestSigner + ?Sized>(signer: &S) -> String {
 ///
 /// # Errors
 ///
-/// Returns `tool_verification_failed` when the signature cannot be assembled,
+/// Returns `tool-verification-failed` when the signature cannot be assembled,
 /// and passes through errors from `RequestSigner::sign_before`.
 pub fn authorization<S: RequestSigner + ?Sized>(
     signer: &S,

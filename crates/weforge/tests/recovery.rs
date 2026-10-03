@@ -81,7 +81,7 @@ fn foreign_directory_file_and_symlink_are_preserved() {
         }
         assert_eq!(
             run(request(), &mut f.env()).unwrap_err().code,
-            "existing_path"
+            "existing-path"
         );
         match kind {
             "dir" => assert_eq!(fs::read_to_string(target.join("precious")).unwrap(), "keep"),
@@ -158,7 +158,7 @@ fn branch_and_policy_are_retained_and_init_follows_pointer() {
     req.external_node = Some(true);
     assert_eq!(
         run(req, &mut f.env()).unwrap_err().code,
-        "missing_prerequisite"
+        "missing-prerequisite"
     );
     assert_eq!(f.state()["branch"], "trunk");
     assert_eq!(f.state()["policy"]["no_commit"], true);
@@ -176,19 +176,19 @@ fn branch_and_policy_are_retained_and_init_follows_pointer() {
         .args(["init", "--json"])
         .output()
         .unwrap();
-    json(&out, 1, "missing_prerequisite");
+    json(&out, 1, "missing-prerequisite");
     assert_eq!(f.state()["branch"], "trunk");
     let mut conflict = request();
     conflict.no_commit = Some(false);
     assert_eq!(
         run(conflict, &mut f.env()).unwrap_err().code,
-        "choice_conflict"
+        "choice-conflict"
     );
     let mut conflict = request();
     conflict.alias = Some("bob".into());
     assert_eq!(
         run(conflict, &mut f.env()).unwrap_err().code,
-        "choice_conflict"
+        "choice-conflict"
     );
 }
 #[test]
@@ -200,7 +200,7 @@ fn malformed_or_unknown_journal_is_preserved() {
         fs::write(&journal, bytes).unwrap();
         assert_eq!(
             run(request(), &mut f.env()).unwrap_err().code,
-            "state_conflict"
+            "state-conflict"
         );
         assert_eq!(fs::read(journal).unwrap(), bytes);
     }
@@ -264,7 +264,7 @@ fn schema_two_actions_load_without_changing_schema_one_meaning_and_reject_tamper
         let bytes = serde_json::to_vec_pretty(&value).unwrap();
         fs::write(setup.journal(), &bytes).unwrap();
         let error = state::load(&setup.journal()).unwrap_err();
-        assert_eq!(error.code, "state_conflict", "{mutation}: {error:?}");
+        assert_eq!(error.code, "state-conflict", "{mutation}: {error:?}");
         assert!(
             error.message.contains("compatible")
                 || error.message.contains("Malformed")
@@ -315,7 +315,7 @@ fn schema_two_uncertain_create_rejects_committed_non_guidance_without_rewriting_
 
     let error = scaffold::ensure(&mut resumed, &mut resumed_env).unwrap_err();
 
-    assert_eq!(error.code, "state_conflict");
+    assert_eq!(error.code, "state-conflict");
     assert!(error.message.contains("CONTRIBUTING.md"), "{error}");
     let preserved = state::load(&setup.journal()).unwrap();
     assert_eq!(preserved.scaffold["CONTRIBUTING.md"].content, content);
@@ -380,7 +380,7 @@ fn schema_two_manual_commit_requires_document_guidance_and_the_canonical_shared_
         })
         .unwrap_err();
 
-        assert_eq!(error.code, "state_conflict", "{path}: {error}");
+        assert_eq!(error.code, "state-conflict", "{path}: {error}");
         assert_eq!(
             fs::read_to_string(root.join(path)).unwrap(),
             "unrelated owner replacement\n",
@@ -429,7 +429,7 @@ fn shorter_nested_claude_fences_do_not_satisfy_manual_append_resolution() {
 
     let error = scaffold::ensure(&mut resumed, &mut resumed_env).unwrap_err();
 
-    assert_eq!(error.code, "state_conflict");
+    assert_eq!(error.code, "state-conflict");
     assert!(error.message.contains("CLAUDE.md"), "{error}");
     assert!(error.message.contains("manually commit"), "{error}");
     assert!(resumed.scaffold["CLAUDE.md"].manual_resolution.is_none());
@@ -478,7 +478,7 @@ fn append_fault_boundaries_never_duplicate_or_replay_an_uncertain_write() {
             let result = scaffold::ensure(&mut resumed, &mut resume_env);
             if boundary == Boundary::BeforeScaffoldAppend {
                 let error = result.unwrap_err();
-                assert_eq!(error.code, "state_conflict");
+                assert_eq!(error.code, "state-conflict");
                 assert!(error.message.contains(target));
                 assert!(error.message.contains("uncertain"));
                 assert_eq!(after_fault, format!("owner {target}\n"));
@@ -551,7 +551,7 @@ fn append_boundary_resumption_reuses_operation_setup_commit_and_rid() {
                     env
                 })
                 .unwrap_err();
-                assert_eq!(error.code, "state_conflict");
+                assert_eq!(error.code, "state-conflict");
                 assert!(error.message.contains(target));
                 for path in ["CONTRIBUTING.md", "AGENTS.md", "CLAUDE.md"] {
                     let evidence = interrupted.scaffold[path].append.as_ref().unwrap();
@@ -642,7 +642,7 @@ fn partial_append_can_be_manually_resolved_and_later_work_is_preserved() {
     let mut resume_env = f.env();
     resume_env.cwd = root.clone();
     let error = scaffold::ensure(&mut resumed, &mut resume_env).unwrap_err();
-    assert_eq!(error.code, "state_conflict");
+    assert_eq!(error.code, "state-conflict");
     assert!(error.message.contains("CONTRIBUTING.md"));
     assert!(error.message.contains("uncertain"));
     assert!(error.message.contains("exact recorded result"));
@@ -752,7 +752,7 @@ fn append_write_races_preserve_bytes_and_accept_explicit_manual_resolution() {
 
         let error = scaffold::ensure(&mut setup, &mut env).unwrap_err();
 
-        assert_eq!(error.code, "state_conflict", "{kind}: {error}");
+        assert_eq!(error.code, "state-conflict", "{kind}: {error}");
         assert!(error.message.contains("CONTRIBUTING.md"), "{kind}: {error}");
         let difference = match kind {
             "deletion" => "could not be reopened safely",
@@ -893,7 +893,7 @@ fn manual_append_resolution_requires_exactly_one_guidance_section_and_expected_m
         resume_env.cwd = root.clone();
         let error = scaffold::ensure(&mut resumed, &mut resume_env).unwrap_err();
 
-        assert_eq!(error.code, "state_conflict", "{kind}: {error:?}");
+        assert_eq!(error.code, "state-conflict", "{kind}: {error:?}");
         assert!(
             resumed.scaffold["CONTRIBUTING.md"]
                 .manual_resolution
@@ -925,7 +925,7 @@ fn complete_append_rejects_an_unrecorded_later_working_result() {
     resume_env.cwd = root.clone();
     let error = scaffold::ensure(&mut resumed, &mut resume_env).unwrap_err();
 
-    assert_eq!(error.code, "state_conflict");
+    assert_eq!(error.code, "state-conflict");
     assert!(error.message.contains("recorded append result"));
     assert_eq!(
         fs::read_to_string(root.join("CONTRIBUTING.md")).unwrap(),
@@ -1248,7 +1248,7 @@ fn append_candidate_reports_changed_dimension_without_leaking_content() {
         })
         .unwrap_err();
 
-        assert_eq!(error.code, "state_conflict", "{dimension}: {error}");
+        assert_eq!(error.code, "state-conflict", "{dimension}: {error}");
         assert!(
             error.message.contains("CONTRIBUTING.md"),
             "{dimension}: {error}"
@@ -1397,7 +1397,7 @@ fn branch_change_at_final_index_boundary_never_publishes_the_replacement_index()
 
         let error = run(default_adoption_request(), &mut env).unwrap_err();
 
-        assert_eq!(error.code, "state_conflict", "{movement}: {error}");
+        assert_eq!(error.code, "state-conflict", "{movement}: {error}");
         assert_eq!(text(f.git(&root, &["rev-parse", "HEAD"])), moved);
         assert_eq!(fs::read(root.join(".git/index")).unwrap(), index);
         let resumed = run(default_adoption_request(), &mut {
@@ -1410,7 +1410,7 @@ fn branch_change_at_final_index_boundary_never_publishes_the_replacement_index()
             assert_eq!(ready.initial_commit.as_deref(), Some(candidate.as_str()));
             assert_eq!(fs::read(root.join(".git/index")).unwrap(), index);
         } else {
-            assert_eq!(resumed.unwrap_err().code, "state_conflict");
+            assert_eq!(resumed.unwrap_err().code, "state-conflict");
             assert_eq!(fs::read(root.join(".git/index")).unwrap(), index);
         }
     }
@@ -1467,7 +1467,7 @@ fn append_publication_rejects_tampered_candidate_and_replacement_index() {
         })
         .unwrap_err();
 
-        assert_eq!(error.code, "state_conflict", "{tamper}: {error}");
+        assert_eq!(error.code, "state-conflict", "{tamper}: {error}");
         assert_eq!(text(f.git(&root, &["rev-parse", "HEAD"])), parent);
         assert_eq!(fs::read(root.join(".git/index")).unwrap(), index);
         assert_eq!(fs::read(root.join("CONTRIBUTING.md")).unwrap(), worktree);
@@ -1499,7 +1499,7 @@ fn append_descriptor_rejects_growth_before_any_unbounded_read_or_write() {
 
     let error = scaffold::ensure(&mut setup, &mut env).unwrap_err();
 
-    assert_eq!(error.code, "state_conflict");
+    assert_eq!(error.code, "state-conflict");
     assert!(error.message.contains("size bound"), "{}", error.message);
     assert_eq!(
         fs::metadata(root.join("CONTRIBUTING.md")).unwrap().len(),
@@ -1516,14 +1516,14 @@ fn replaced_root_and_symlink_parent_are_rejected() {
     fs::write(target.join("keep"), "foreign").unwrap();
     assert_eq!(
         run(request(), &mut f.env()).unwrap_err().code,
-        "state_conflict"
+        "state-conflict"
     );
     assert_eq!(fs::read_to_string(target.join("keep")).unwrap(), "foreign");
     let alias = f.temp.path().join("alias");
     symlink(&f.parent, &alias).unwrap();
     let mut env = f.env();
     env.cwd = alias;
-    assert_eq!(run(request(), &mut env).unwrap_err().code, "state_conflict");
+    assert_eq!(run(request(), &mut env).unwrap_err().code, "state-conflict");
 }
 #[test]
 fn foreign_target_wins_publication_race() {
@@ -1536,7 +1536,7 @@ fn foreign_target_wins_publication_race() {
         }
         Ok(())
     }));
-    assert_eq!(run(request(), &mut env).unwrap_err().code, "path_conflict");
+    assert_eq!(run(request(), &mut env).unwrap_err().code, "path-conflict");
     assert_eq!(
         fs::read_to_string(f.parent.join("my-project/keep")).unwrap(),
         "foreign"
@@ -1593,7 +1593,7 @@ fn explicit_public_on_private_resume_is_a_recorded_choice_conflict() {
     let mut r = request();
     r.private = Some(false);
     let err = run(r, &mut f.env()).unwrap_err();
-    assert_eq!(err.code, "choice_conflict");
+    assert_eq!(err.code, "choice-conflict");
     assert_eq!(err.report().status, "incomplete");
     assert_eq!(fs::read(f.journal()).unwrap(), before);
 }
@@ -1625,7 +1625,7 @@ fn replacing_git_directory_stops_recovery() {
     let before = fs::read(target.join(".git/config")).unwrap();
     assert_eq!(
         run(request(), &mut f.env()).unwrap_err().code,
-        "state_conflict"
+        "state-conflict"
     );
     assert_eq!(fs::read(target.join(".git/config")).unwrap(), before);
 }
@@ -1640,7 +1640,7 @@ fn insecure_state_directory_is_rejected_without_chmod_or_journal_changes() {
     fs::set_permissions(parent, fs::Permissions::from_mode(0o777)).unwrap();
     assert_eq!(
         run(request(), &mut f.env()).unwrap_err().code,
-        "state_conflict"
+        "state-conflict"
     );
     assert_eq!(
         fs::metadata(parent).unwrap().permissions().mode() & 0o777,
@@ -1662,17 +1662,14 @@ fn changed_branch_reports_state_conflict_with_resume() {
         .success()
     );
     let error = run(request(), &mut f.env()).unwrap_err();
-    assert_eq!(error.code, "state_conflict");
+    assert_eq!(error.code, "state-conflict");
     assert!(error.report().resume.is_some());
 }
 
 #[test]
 fn signals_stop_children_emit_one_result_and_release_locks() {
     use std::time::{Duration, Instant};
-    for (signal, exit) in [
-        (rustix::process::Signal::INT, 130),
-        (rustix::process::Signal::TERM, 143),
-    ] {
+    for signal in test_fixture::conformance::SIGNALS {
         let f = Fixture::new();
         let bin = f.temp.path().join("bin");
         fs::create_dir(&bin).unwrap();
@@ -1718,7 +1715,7 @@ fn signals_stop_children_emit_one_result_and_release_locks() {
             panic!("signal must stop the process promptly");
         }
         let out = child.wait_with_output().unwrap();
-        let v = json(&out, exit, "interrupted");
+        let v = interrupted_json(&out, signal);
         assert_eq!(v["status"], "incomplete");
         assert!(!String::from_utf8_lossy(&out.stdout).contains("swordfish-secret"));
         assert!(out.stderr.is_empty());
@@ -1754,7 +1751,7 @@ fn native_processes_have_closed_stdin_and_bounded_runtime() {
         .execute(&f.parent, "sleep", &["30"], Duration::from_millis(50))
         .err()
         .unwrap();
-    assert_eq!(error.code, "tool_failed");
+    assert_eq!(error.code, "tool-failed");
     assert!(start.elapsed() < Duration::from_secs(2));
 }
 
@@ -1775,7 +1772,7 @@ fn root_replacement_after_pointer_never_removes_foreign_marker() {
         }
         Ok(())
     }));
-    assert_eq!(run(request(), &mut env).unwrap_err().code, "state_conflict");
+    assert_eq!(run(request(), &mut env).unwrap_err().code, "state-conflict");
     assert!(f.parent.join("my-project/.weforge-owner").exists());
 }
 
@@ -1790,7 +1787,7 @@ fn unexpected_git_before_git_intent_is_preserved() {
         }
         Ok(())
     }));
-    assert_eq!(run(request(), &mut env).unwrap_err().code, "state_conflict");
+    assert_eq!(run(request(), &mut env).unwrap_err().code, "state-conflict");
     assert_eq!(
         fs::read_to_string(f.parent.join("my-project/.git/keep")).unwrap(),
         "foreign"
@@ -1810,7 +1807,7 @@ fn detached_branch_is_a_state_conflict() {
     .unwrap();
     assert_eq!(
         run(request(), &mut f.env()).unwrap_err().code,
-        "state_conflict"
+        "state-conflict"
     );
 }
 
@@ -1942,7 +1939,7 @@ fn git_created_gap_rejects_replaced_git_directory() {
     let before = fs::read(target.join(".git/config")).unwrap();
     assert_eq!(
         run(request(), &mut f.env()).unwrap_err().code,
-        "state_conflict"
+        "state-conflict"
     );
     assert_eq!(fs::read(target.join(".git/config")).unwrap(), before);
 }
@@ -1967,7 +1964,7 @@ fn git_intent_without_durable_readback_stops_before_pointer_write() {
     let before = fs::read(&config).unwrap();
     assert_eq!(
         run(request(), &mut f.env()).unwrap_err().code,
-        "state_conflict"
+        "state-conflict"
     );
     assert_eq!(fs::read(config).unwrap(), before);
 }
@@ -1988,7 +1985,7 @@ fn uncertain_git_stays_blocked_but_absent_pointer_can_resume() {
             );
             let mut env = git_wrapper(&f, &body);
             env.processes.probe_timeout = std::time::Duration::from_millis(200);
-            assert_eq!(run(request(), &mut env).unwrap_err().code, "tool_failed");
+            assert_eq!(run(request(), &mut env).unwrap_err().code, "tool-failed");
             if stage == "pointer" {
                 assert_eq!(run(request(), &mut f.env()).unwrap().status, "ready");
                 assert_eq!(fs::read(f.home.join("mutation-attempts")).unwrap(), b"x");
@@ -2000,7 +1997,7 @@ fn uncertain_git_stays_blocked_but_absent_pointer_can_resume() {
                 b"x",
                 "uncertain {stage} mutation must not run twice ({ending})"
             );
-            assert_eq!(resumed.code, "state_conflict");
+            assert_eq!(resumed.code, "state-conflict");
             assert_eq!(f.state()["transitions"][stage], "uncertain");
             assert_eq!(
                 fs::read(f.parent.join("my-project/partial-native-effect")).unwrap(),
@@ -2035,7 +2032,7 @@ fn native_output_overflow_is_drained_but_never_accepted_as_complete() {
         result.is_err(),
         "truncated output must not be mistaken for complete native readback"
     );
-    assert_eq!(result.err().unwrap().code, "tool_failed");
+    assert_eq!(result.err().unwrap().code, "tool-failed");
 }
 
 #[test]
@@ -2048,7 +2045,7 @@ fn descendant_held_output_obeys_deadline_and_group_cleanup() {
         &["-c", "sleep 30 & printf '%s' $! > \"$HOME/descendant-pid\""],
         std::time::Duration::from_millis(100),
     );
-    assert_eq!(result.err().unwrap().code, "tool_failed");
+    assert_eq!(result.err().unwrap().code, "tool-failed");
     assert!(start.elapsed() < std::time::Duration::from_secs(2));
     #[cfg(target_os = "linux")]
     {
@@ -2286,7 +2283,7 @@ fn adoption_rejects_changed_ownership_without_effects() {
             }
         };
         let err = run(req, &mut env).unwrap_err();
-        assert_eq!(err.code, "state_conflict", "{change}: {err}");
+        assert_eq!(err.code, "state-conflict", "{change}: {err}");
         if change == "new" {
             assert_eq!(err.report().resume.unwrap().argv, ["weforge", "init"]);
         }
@@ -2391,7 +2388,7 @@ fn adoption_checks_history_again_before_commit_selection() {
         weforge::git::ensure_commit(&mut setup, &mut env)
             .unwrap_err()
             .code,
-        "state_conflict"
+        "state-conflict"
     );
     assert_eq!(snapshot(f.temp.path()), before);
     assert!(setup.initial_commit.is_none());
@@ -2424,7 +2421,7 @@ fn adoption_pre_pointer_resume_rejects_intervening_native_setup() {
         run(weforge::cli::SetupRequest::default(), &mut env)
             .unwrap_err()
             .code,
-        "state_conflict"
+        "state-conflict"
     );
     assert_eq!(snapshot(f.temp.path()), before);
 }
@@ -2467,7 +2464,7 @@ fn adoption_rejects_malformed_recorded_paths_without_effects() {
             run(weforge::cli::SetupRequest::default(), &mut env)
                 .unwrap_err()
                 .code,
-            "state_conflict",
+            "state-conflict",
             "{field}"
         );
         assert!(snapshot(f.temp.path()) == before, "{field}");
@@ -2522,5 +2519,5 @@ fi"#,
     env.cwd = root;
 
     let error = run(weforge::cli::SetupRequest::default(), &mut env).unwrap_err();
-    assert_eq!(error.code, "tool_failed", "{error}");
+    assert_eq!(error.code, "tool-failed", "{error}");
 }

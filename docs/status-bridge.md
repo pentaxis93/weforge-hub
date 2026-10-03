@@ -52,9 +52,10 @@ the installed service command:
 cannot be selected by a client. Invoke `--help` from a shell; normal operation
 requires a connected AF_UNIX socket on file descriptor `0`.
 
-Socket or protocol failures write `node status request failed: ...` to standard
-error and exit `1`. A successful request sends the native response on the
-connected socket and exits `0`.
+Socket or protocol failures write `radicle-status-bridge: <reason>` to standard
+error and exit `1`; search the journal for that prefix. An unknown option
+exits `2`. A successful request sends the native response on the connected
+socket and exits `0`.
 
 ## Security boundary
 
@@ -269,7 +270,7 @@ CARGO_BUILD_JOBS=2 cargo test -p status-bridge --test installation
 ```
 
 That command must report the installation test as ignored, explaining that
-`WEFORGE_SEED_TOOLS_INSTALL_TEST=1`, root, and a disposable systemd VM are
+`WEFORGE_INSTALL_TEST=1`, root, and a disposable systemd VM are
 required.
 Release verification must treat that skip as failure, not success.
 
@@ -278,7 +279,7 @@ On a clean disposable systemd VM without outbound network access (see
 run:
 
 ```sh
-sudo env WEFORGE_SEED_TOOLS_INSTALL_TEST=1 \
+sudo env WEFORGE_INSTALL_TEST=1 \
   CARGO_NET_OFFLINE=true CARGO_BUILD_JOBS=2 \
   CARGO_HOME=/root/.cargo RUSTUP_HOME=/root/.rustup \
   cargo test --locked --offline -p status-bridge --test installation \
@@ -319,7 +320,7 @@ test -S /srv/radicle-example/node/control.sock
 stat -c '%U:%G %a %n' /srv/radicle-example/node/control.sock
 getfacl -p /srv/radicle-example/node/control.sock
 systemctl restart radicle-status.socket radicle-httpd.service
-sudo env WEFORGE_SEED_TOOLS_INSTALL_TEST=1 \
+sudo env WEFORGE_INSTALL_TEST=1 \
   CARGO_NET_OFFLINE=true CARGO_BUILD_JOBS=2 \
   CARGO_HOME=/root/.cargo RUSTUP_HOME=/root/.rustup \
   cargo test --locked --offline -p status-bridge --test installation \

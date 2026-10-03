@@ -121,7 +121,7 @@ fn confirmed_created(f: &Fixture) -> serde_json::Value {
     let mut env = f.env();
     assert_eq!(
         run(public_request(), &mut env).unwrap_err().code,
-        "tool_failed"
+        "tool-failed"
     );
     let mut setup = state::load(&f.journal()).unwrap();
     setup.public_seed.as_mut().unwrap().confirmation = Some(recorded_confirmation());
@@ -135,7 +135,7 @@ fn confirmed_created(f: &Fixture) -> serde_json::Value {
 fn assert_load_rejects_without_rewrite(path: &std::path::Path, value: &serde_json::Value) {
     let bytes = serde_json::to_vec_pretty(value).unwrap();
     fs::write(path, &bytes).unwrap();
-    assert_eq!(state::load(path).unwrap_err().code, "state_conflict");
+    assert_eq!(state::load(path).unwrap_err().code, "state-conflict");
     assert_eq!(fs::read(path).unwrap(), bytes);
 }
 
@@ -303,7 +303,7 @@ fn prepare(f: &Fixture, seed: &Seed) -> SeedTarget {
     env.registry = Some(seed.config());
     assert_eq!(
         run(public_request(), &mut env).unwrap_err().code,
-        "tool_failed"
+        "tool-failed"
     );
     // Let a request abandoned at the 1 ms deadline land before counting.
     thread::sleep(Duration::from_millis(200));
@@ -341,7 +341,7 @@ fn public_created_operation_records_local_readiness_but_not_remote_readiness() {
     let mut env = f.env();
 
     let error = run(public_request(), &mut env).unwrap_err();
-    assert_eq!(error.code, "tool_failed");
+    assert_eq!(error.code, "tool-failed");
     let first = f.state();
     assert_eq!(first["schema_version"], 5);
     assert_eq!(first["policy"]["private"], false);
@@ -361,7 +361,7 @@ fn public_created_operation_records_local_readiness_but_not_remote_readiness() {
     let mut resume_env = f.env();
     resume_env.cwd = f.parent.join("my-project");
     let resumed = run(resume_request("300ms"), &mut resume_env).unwrap_err();
-    assert_eq!(resumed.code, "tool_failed");
+    assert_eq!(resumed.code, "tool-failed");
     assert!(resumed.message.contains("the seed could not be reached"));
     assert!(resumed.message.contains("weforge new"));
     assert!(resumed.message.contains("weforge init"));
@@ -487,7 +487,7 @@ fn an_uncertain_add_is_bounded_and_never_replayed() {
     let error = run(resume_request("2s"), &mut resume_env(&f, &seed)).unwrap_err();
     let elapsed = started.elapsed();
 
-    assert_eq!(error.code, "tool_failed");
+    assert_eq!(error.code, "tool-failed");
     assert!(
         elapsed >= Duration::from_millis(1700),
         "recovery returned before its 2s deadline: {elapsed:?}"
@@ -578,7 +578,7 @@ fn a_rejected_add_is_public_unavailable_with_resume_guidance() {
 
     let error = run(resume_request("10s"), &mut resume_env(&f, &seed)).unwrap_err();
 
-    assert_eq!(error.code, "public_unavailable");
+    assert_eq!(error.code, "public-unavailable");
     assert!(error.message.contains("did not keep it"), "{error}");
     assert!(error.message.contains("weforge new"), "{error}");
     assert!(error.message.contains("weforge init"), "{error}");
@@ -597,7 +597,7 @@ fn each_final_predicate_code_is_public_unavailable() {
 
         let error = run(resume_request("10s"), &mut resume_env(&f, &seed)).unwrap_err();
 
-        assert_eq!(error.code, "public_unavailable", "{code}: {error}");
+        assert_eq!(error.code, "public-unavailable", "{code}: {error}");
         assert!(error.message.contains("weforge new"), "{code}: {error}");
         assert_eq!(seed.stub.count("PUT"), 0, "{code}");
         assert_not_ready(&f, code);
@@ -615,7 +615,7 @@ fn timeout_keeps_local_work_usable_and_names_the_last_state() {
     let error = run(resume_request("1500ms"), &mut resume_env(&f, &seed)).unwrap_err();
     let elapsed = started.elapsed();
 
-    assert_eq!(error.code, "tool_failed");
+    assert_eq!(error.code, "tool-failed");
     assert!(
         error
             .message
@@ -638,13 +638,10 @@ fn sigint_during_confirmation_is_interrupted() {
     prepare(&f, &seed);
     seed.script(|_| Script::Hang(Duration::from_secs(30)));
     let mut env = resume_env(&f, &seed);
-    let cancelled = env.processes.cancelled.clone();
+    let stop = env.processes.stop.clone();
     let signal = thread::spawn(move || {
         thread::sleep(Duration::from_millis(300));
-        cancelled.store(
-            usize::try_from(signal_hook::consts::SIGINT).unwrap(),
-            Ordering::SeqCst,
-        );
+        stop.request();
     });
 
     let started = Instant::now();
@@ -653,7 +650,7 @@ fn sigint_during_confirmation_is_interrupted() {
     signal.join().unwrap();
 
     assert_eq!(error.code, "interrupted");
-    assert_eq!(error.exit_code(), 130);
+    assert_eq!(error.exit(), conventions::Exit::Failed);
     assert!(elapsed < Duration::from_secs(3), "{elapsed:?}");
     assert_eq!(f.state()["transitions"]["local_ready"], "complete");
     assert_not_ready(&f, "sigint");
@@ -772,7 +769,7 @@ fn public_resume_rejects_a_changed_registry_without_contacting_it() {
     let other = Seed::start();
     let mut changed = resume_env(&f, &other);
     let error = run(resume_request("10s"), &mut changed).unwrap_err();
-    assert_eq!(error.code, "choice_conflict");
+    assert_eq!(error.code, "choice-conflict");
     assert!(error.message.contains(&recorded.stub.url()), "{error}");
     assert!(error.message.contains("WEFORGE_REGISTRY_CONFIG"));
     assert_eq!(error.report().status, "incomplete");
@@ -785,7 +782,7 @@ fn public_resume_rejects_a_changed_registry_without_contacting_it() {
     production.registry = None;
     production.registry_config_path = None;
     let error = run(resume_request("10s"), &mut production).unwrap_err();
-    assert_eq!(error.code, "choice_conflict");
+    assert_eq!(error.code, "choice-conflict");
     assert_eq!(fs::read(f.journal()).unwrap(), journal);
 
     thread::sleep(Duration::from_millis(200));
@@ -807,7 +804,7 @@ fn retired_seed_protocol_journals_are_refused_without_rewrite() {
     let created = Fixture::new();
     assert_eq!(
         run(public_request(), &mut created.env()).unwrap_err().code,
-        "tool_failed"
+        "tool-failed"
     );
     let adopted = Fixture::new();
     let (root, _op) = saved_public_adoption(&adopted, true, false);
@@ -825,7 +822,7 @@ fn retired_seed_protocol_journals_are_refused_without_rewrite() {
         fs::write(&journal, &bytes).unwrap();
 
         let error = state::load(&journal).unwrap_err();
-        assert_eq!(error.code, "state_conflict", "{schema}");
+        assert_eq!(error.code, "state-conflict", "{schema}");
         assert!(
             error.message.contains("retired development seed protocol"),
             "{error}"
@@ -846,7 +843,7 @@ fn retired_seed_protocol_journals_are_refused_without_rewrite() {
             &mut env,
         )
         .unwrap_err();
-        assert_eq!(error.code, "state_conflict", "{schema}");
+        assert_eq!(error.code, "state-conflict", "{schema}");
         assert_eq!(fs::read(&journal).unwrap(), bytes);
     }
 }
@@ -870,7 +867,7 @@ fn public_journal_dispatch_fails_closed_for_old_and_inconsistent_shapes() {
     let mut env = f.env();
     assert_eq!(
         run(public_request(), &mut env).unwrap_err().code,
-        "tool_failed"
+        "tool-failed"
     );
     let original: serde_json::Value =
         serde_json::from_slice(&fs::read(f.journal()).unwrap()).unwrap();
@@ -909,7 +906,7 @@ fn public_journal_dispatch_fails_closed_for_old_and_inconsistent_shapes() {
         let bytes = serde_json::to_vec_pretty(&value).unwrap();
         fs::write(f.journal(), &bytes).unwrap();
         let error = state::load(&f.journal()).unwrap_err();
-        assert_eq!(error.code, "state_conflict", "{name}: {error}");
+        assert_eq!(error.code, "state-conflict", "{name}: {error}");
         assert_eq!(fs::read(f.journal()).unwrap(), bytes);
     }
     fs::write(f.journal(), serde_json::to_vec_pretty(&original).unwrap()).unwrap();
@@ -922,7 +919,7 @@ fn public_incomplete_seed_transitions_require_an_immutable_target() {
     let mut env = f.env();
     assert_eq!(
         run(public_request(), &mut env).unwrap_err().code,
-        "tool_failed"
+        "tool-failed"
     );
     let original: serde_json::Value =
         serde_json::from_slice(&fs::read(f.journal()).unwrap()).unwrap();
@@ -940,7 +937,7 @@ fn public_incomplete_seed_transitions_require_an_immutable_target() {
         let bytes = serde_json::to_vec(&value).unwrap();
         fs::write(f.journal(), &bytes).unwrap();
         let error = state::load(&f.journal()).unwrap_err();
-        assert_eq!(error.code, "state_conflict", "{transition}: {error}");
+        assert_eq!(error.code, "state-conflict", "{transition}: {error}");
         assert_eq!(fs::read(f.journal()).unwrap(), bytes);
     }
 }
@@ -1008,7 +1005,7 @@ fn public_journal_rejects_nested_duplicate_unknown_and_missing_members() {
         fs::write(f.journal(), &tampered).unwrap();
         assert_eq!(
             state::load(&f.journal()).unwrap_err().code,
-            "state_conflict",
+            "state-conflict",
             "{name}"
         );
         assert_eq!(fs::read_to_string(f.journal()).unwrap(), tampered);
@@ -1079,7 +1076,7 @@ fn public_confirmation_and_binding_tampering_is_rejected_without_rewrite() {
         fs::write(f.journal(), &bytes).unwrap();
         assert_eq!(
             state::load(&f.journal()).unwrap_err().code,
-            "state_conflict",
+            "state-conflict",
             "{name}"
         );
         assert_eq!(fs::read(f.journal()).unwrap(), bytes, "{name}");
@@ -1121,7 +1118,7 @@ fn public_adoption_schema_six_selects_the_existing_scaffold_representation() {
 fn adopted_from_created(f: &Fixture) -> Setup {
     assert_eq!(
         run(public_request(), &mut f.env()).unwrap_err().code,
-        "tool_failed"
+        "tool-failed"
     );
     let project = f.parent.join("my-project");
     let mut adopted = state::load(&f.journal()).unwrap();
@@ -1251,7 +1248,7 @@ fn public_adoption_schema_six_rejects_cross_schema_and_public_state_tampering() 
         assert_load_rejects_without_rewrite(&override_op.journal(), &value);
         assert_eq!(
             state::load(&override_op.journal()).unwrap_err().code,
-            "state_conflict",
+            "state-conflict",
             "{name}"
         );
     }
@@ -1288,7 +1285,7 @@ fn public_adoption_schema_six_rejects_cross_schema_and_public_state_tampering() 
         assert_load_rejects_without_rewrite(&ready.journal(), &value);
         assert_eq!(
             state::load(&ready.journal()).unwrap_err().code,
-            "state_conflict",
+            "state-conflict",
             "{name}"
         );
     }
@@ -1359,7 +1356,7 @@ fn public_init_adopts_existing_work_and_confirms_through_lookup_first() {
         run(initial_request, &mut adopted_env(&f, &root, &seed.config()))
             .unwrap_err()
             .code,
-        "tool_failed"
+        "tool-failed"
     );
     assert!(f.state()["public_seed"]["confirmation"].is_null());
     assert!(f.state()["transitions"].get("ready").is_none());
@@ -1448,7 +1445,7 @@ fn public_adoption_timeout_and_refusal_guidance_only_resume_with_init() {
     let mut request = public_adoption_request(true, false);
     request.timeout = Some("1ms".into());
     let timeout = run(request, &mut adopted_env(&f, &root, &seed.config())).unwrap_err();
-    assert_eq!(timeout.code, "tool_failed");
+    assert_eq!(timeout.code, "tool-failed");
     assert!(timeout.message.contains("timed out"));
     assert_adopted_failure_guidance(&timeout, &root);
 
@@ -1456,7 +1453,7 @@ fn public_adoption_timeout_and_refusal_guidance_only_resume_with_init() {
     let mut request = resume_request("2s");
     request.no_update_existing = None;
     let refused = run(request, &mut adopted_env(&f, &root, &seed.config())).unwrap_err();
-    assert_eq!(refused.code, "public_unavailable");
+    assert_eq!(refused.code, "public-unavailable");
     assert!(refused.message.contains("not-public"), "{refused}");
     assert_adopted_failure_guidance(&refused, &root);
     assert!(seed.methods().iter().any(|method| method == "GET"));
@@ -1479,7 +1476,7 @@ fn public_adoption_override_preserves_occupied_guidance_and_binding_choices() {
     let mut request = public_adoption_request(true, false);
     request.timeout = Some("1ms".into());
     let error = run(request, &mut adopted_env(&f, &root, &fixture_registry())).unwrap_err();
-    assert_eq!(error.code, "tool_failed");
+    assert_eq!(error.code, "tool-failed");
     assert_eq!(fs::read(root.join("CONTRIBUTING.md")).unwrap(), original);
     assert!(
         root.join(".agents/skills/weforge-radicle/SKILL.md")
@@ -1502,7 +1499,7 @@ fn public_adoption_override_preserves_occupied_guidance_and_binding_choices() {
         &mut adopted_env(&f, &root, &fixture_registry()),
     )
     .unwrap_err();
-    assert_eq!(conflict.code, "choice_conflict");
+    assert_eq!(conflict.code, "choice-conflict");
     assert_eq!(fs::read(f.journal()).unwrap(), before);
     assert_eq!(fs::read(root.join("CONTRIBUTING.md")).unwrap(), original);
 }
@@ -1529,7 +1526,7 @@ fn public_manual_adoption_uses_existing_or_user_created_head_without_staging_gui
     let mut request = public_adoption_request(false, true);
     request.timeout = Some("1ms".into());
     let error = run(request, &mut adopted_env(&f, &root, &fixture_registry())).unwrap_err();
-    assert_eq!(error.code, "tool_failed");
+    assert_eq!(error.code, "tool-failed");
     let setup = state::load(&f.journal()).unwrap();
     assert_eq!(setup.schema_version, 6);
     assert_eq!(setup.initial_commit.as_deref(), Some(head.as_str()));
@@ -1563,7 +1560,7 @@ fn public_manual_adoption_uses_existing_or_user_created_head_without_staging_gui
         &mut adopted_env(&f, &root, &fixture_registry()),
     )
     .unwrap_err();
-    assert_eq!(prerequisite.code, "initial_commit_required");
+    assert_eq!(prerequisite.code, "initial-commit-required");
     assert_eq!(f.state()["schema_version"], 6);
     assert!(f.state()["rid"].is_null());
     assert!(f.state()["public_seed"]["target"].is_null());
@@ -1578,7 +1575,7 @@ fn public_manual_adoption_uses_existing_or_user_created_head_without_staging_gui
         .to_owned();
     let index = fs::read(root.join(".git/index")).unwrap();
     let resumed = run(request, &mut adopted_env(&f, &root, &fixture_registry())).unwrap_err();
-    assert_eq!(resumed.code, "tool_failed");
+    assert_eq!(resumed.code, "tool-failed");
     let setup = state::load(&f.journal()).unwrap();
     assert_eq!(setup.initial_commit.as_deref(), Some(chosen.as_str()));
     assert_eq!(
@@ -1614,7 +1611,7 @@ fn public_adoption_unsafe_and_changed_guidance_fail_closed() {
     let mut request = public_adoption_request(true, false);
     request.timeout = Some("1ms".into());
     let error = run(request, &mut adopted_env(&f, &root, &fixture_registry())).unwrap_err();
-    assert_eq!(error.code, "tool_failed");
+    assert_eq!(error.code, "tool-failed");
     assert_eq!(support::snapshot(&external), external_before);
     assert_eq!(
         f.state()["scaffold"][".agents/skills/weforge-radicle/SKILL.md"]["skipped"],
@@ -1653,7 +1650,7 @@ fn public_adoption_unsafe_and_changed_guidance_fail_closed() {
         &mut adopted_env(&f, &root, &fixture_registry()),
     )
     .unwrap_err();
-    assert_eq!(conflict.code, "state_conflict");
+    assert_eq!(conflict.code, "state-conflict");
     assert_eq!(support::snapshot(f.temp.path()), before);
     assert!(f.state()["public_seed"]["target"].is_null());
     assert!(f.state()["transitions"].get("ready").is_none());
@@ -1671,7 +1668,7 @@ fn hostile_registry_results_never_create_false_readiness() {
             run(request, &mut adopted_env(&f, &root, &seed.config()))
                 .unwrap_err()
                 .code,
-            "tool_failed"
+            "tool-failed"
         );
         let target = target(&f);
         let _native = NativeControl::start(&f, &target);
@@ -1702,9 +1699,9 @@ fn hostile_registry_results_never_create_false_readiness() {
         // result is what breaks. A signature the seed refuses is the seed's
         // refusal, which only its operator can resolve.
         let expected = if behavior == "bad-signature" {
-            "public_unavailable"
+            "public-unavailable"
         } else {
-            "tool_verification_failed"
+            "tool-verification-failed"
         };
         assert_eq!(error.code, expected, "{behavior}: {error}");
         assert!(seed.methods().iter().any(|method| method == "GET"));
@@ -1753,7 +1750,7 @@ fn public_adoption_interruption_resume_preserves_target_and_three_git_views() {
             &mut adopted_env(&f, &root, &fixture_registry()),
         )
         .unwrap_err();
-        assert_eq!(incomplete.code, "tool_failed", "{boundary:?}");
+        assert_eq!(incomplete.code, "tool-failed", "{boundary:?}");
         let first = state::load(&f.journal()).unwrap();
         let target = first.public_seed.as_ref().unwrap().target.clone().unwrap();
         let suffix = format!(
@@ -1780,7 +1777,7 @@ fn public_adoption_interruption_resume_preserves_target_and_three_git_views() {
         let index = fs::read(root.join(".git/index")).unwrap();
         let worktree = fs::read(root.join("CONTRIBUTING.md")).unwrap();
         let rerun = run(resume, &mut adopted_env(&f, &root, &fixture_registry())).unwrap_err();
-        assert_eq!(rerun.code, "tool_failed", "{boundary:?}");
+        assert_eq!(rerun.code, "tool-failed", "{boundary:?}");
         let final_op = state::load(&f.journal()).unwrap();
         assert_eq!(final_op.id, operation_id.as_str().unwrap());
         assert_eq!(final_op.public_seed.as_ref().unwrap().target, Some(target));

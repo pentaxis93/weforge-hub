@@ -53,7 +53,7 @@ impl Client {
     ///
     /// # Errors
     ///
-    /// Returns `missing_prerequisite` when the HTTPS client cannot be built,
+    /// Returns `missing-prerequisite` when the HTTPS client cannot be built,
     /// including failures to load the system trust store.
     pub fn new(config: &RegistryConfig) -> Result<Self, Error> {
         let mut headers = HeaderMap::new();

@@ -10,6 +10,7 @@ use crate::{
     state,
     tools::{self, ARTIFACT_TOOLS, InstallOutcome, ToolchainManifest},
 };
+use conventions::Exit;
 use serde::Serialize;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -50,10 +51,10 @@ pub struct Toolchain {
 ///
 /// # Errors
 ///
-/// Returns `state_conflict` when HOME cannot be canonicalized and passes through
+/// Returns `state-conflict` when HOME cannot be canonicalized and passes through
 /// `interrupted` from toolchain convergence. Other convergence errors are returned
 /// in the report with their exit status.
-pub fn run(request: &ToolsRequest, env: &mut Environment) -> Result<(Report, i32), Error> {
+pub fn run(request: &ToolsRequest, env: &mut Environment) -> Result<(Report, Exit), Error> {
     env.automated = request.json || !env.interactive;
     let home = fs::canonicalize(&env.home).map_err(|e| state::io_error(&e))?;
     let mut toolchain = Toolchain::default();
@@ -75,14 +76,14 @@ pub fn run(request: &ToolsRequest, env: &mut Environment) -> Result<(Report, i32
                 tools: toolchain.tools,
                 artifact_downloads: None,
             },
-            0,
+            Exit::Done,
         )),
         Err(error) if error.code == "interrupted" => Err(error),
         Err(error) => {
             let mut report = error.report();
             report.warnings.extend(toolchain.warnings);
             report.tools = toolchain.tools;
-            Ok((report, error.exit_code()))
+            Ok((report, error.exit()))
         }
     }
 }
@@ -97,7 +98,7 @@ struct Selection {
 ///
 /// # Errors
 ///
-/// Passes through manifest errors (`tool_verification_failed`) and `ensure_with`
+/// Passes through manifest errors (`tool-verification-failed`) and `ensure_with`
 /// errors from tool discovery, installation, validation and locking.
 pub fn ensure(
     env: &Environment,
@@ -112,9 +113,9 @@ pub fn ensure(
 ///
 /// # Errors
 ///
-/// Passes through convergence errors: `missing_prerequisite` when required tools are
+/// Passes through convergence errors: `missing-prerequisite` when required tools are
 /// absent and installation is disabled, tool discovery, installation and validation
-/// errors, lock errors (`busy`, `state_conflict`, `unsupported_environment`) and
+/// errors, lock errors (`busy`, `state-conflict`, `unsupported-environment`) and
 /// cancellation (`interrupted`).
 pub fn ensure_with(
     manifest: &ToolchainManifest,

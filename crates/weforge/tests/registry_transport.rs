@@ -5,7 +5,6 @@ mod support;
 use registry_api::{RepoId, TargetQuery, canonical_rid};
 use std::{
     net::TcpListener,
-    sync::atomic::Ordering,
     thread,
     time::{Duration, Instant},
 };
@@ -217,16 +216,13 @@ fn cancellation_abandons_a_hanging_request_promptly() {
     let (_temp, processes) = processes();
     let commit = "0".repeat(40);
     let target = TargetQuery::new(NID, "refs/heads/main", &commit);
-    let cancelled = processes.cancelled.clone();
+    let stop = processes.stop.clone();
     let signal_at = std::sync::Arc::new(std::sync::Mutex::new(None));
     let signal_at_worker = signal_at.clone();
     let trigger = thread::spawn(move || {
         thread::sleep(Duration::from_millis(200));
         *signal_at_worker.lock().unwrap() = Some(Instant::now());
-        cancelled.store(
-            usize::try_from(signal_hook::consts::SIGINT).unwrap(),
-            Ordering::Relaxed,
-        );
+        stop.request();
     });
     let result = client.status(
         &rid(),

@@ -114,15 +114,17 @@ Prerequisites:
   variable it stops, so it never tests a `registry` left from another tree.
   A `WEFORGE_REGISTRY_BIN` set by hand is used as given; only the command
   ensures the binary matches this tree.
-- `WEFORGE_RADICLE_BIN`: an absolute directory holding `rad`, `radicle-node`
-  and `git-remote-rad` pinned to Radicle 1.10.3. The suite checks that
-  `rad --version` starts with `rad 1.10.3 (7e1cb406`; it accepts this
-  version-checked directory rather than verifying an archive.
-- `WEFORGE_ARTIFACT_BIN`: an absolute directory holding `rad-artifact` and
-  `rad-artifact-node` from the verified 0.20.0 binaries above. The suite
-  checks that `rad-artifact --version` prints `radicle-artifact 0.20.0`.
-  `--no-startup` setup starts the creator's artifact daemon, which the
-  suite stops.
+- `WEFORGE_RAD_BIN`: the absolute path of the `rad` executable pinned to
+  Radicle 1.10.3, with `radicle-node` and `git-remote-rad` beside it. The
+  suite checks that `rad --version` starts with `rad 1.10.3 (7e1cb406`; it
+  accepts these version-checked programs rather than verifying an archive.
+  The variable names the executable, not its directory, as it does for the
+  seed's suites.
+- `WEFORGE_RAD_ARTIFACT_BIN`: the absolute path of the `rad-artifact`
+  executable from the verified 0.20.0 binaries above, with
+  `rad-artifact-node` beside it. The suite checks that
+  `rad-artifact --version` prints `radicle-artifact 0.20.0`. `--no-startup`
+  setup starts the creator's artifact daemon, which the suite stops.
 - `git` and `ssh-keygen` in `/usr/bin` or `/bin`.
 
 Every case is ignored by default and stops with a "missing prerequisite"
@@ -131,8 +133,8 @@ time, and passes any further arguments to the test harness, such as
 `--exact a_non_delegate_cannot_remove`:
 
 ```sh
-WEFORGE_RADICLE_BIN=/tmp/wst-bin/radicle-1.10.3/bin \
-WEFORGE_ARTIFACT_BIN=/tmp/wst-bin/radicle-artifact-0.20.0 \
+WEFORGE_RAD_BIN=/tmp/wst-bin/radicle-1.10.3/bin/rad \
+WEFORGE_RAD_ARTIFACT_BIN=/tmp/wst-bin/radicle-artifact-0.20.0/rad-artifact \
   cargo xtask registry-native
 ```
 
@@ -280,7 +282,7 @@ does not have; until then the macOS code is only compile-checked.
 For protected-key coverage, create a separate project with `--protect-key` using
 native credential input, record the key bytes/hash and protected state, then log
 out and in. Verify the registration remains installed and the runner reports
-`unlock_required` without starting a node or entering a restart loop. The pinned
+`unlock-required` without starting a node or entering a restart loop. The pinned
 node does not unlock through an SSH agent. Supply `RAD_PASSPHRASE` only in the
 current invocation's environment when starting `weforge node-runner --profile
 <disposable-profile>`; never persist it in a file or service-manager environment.

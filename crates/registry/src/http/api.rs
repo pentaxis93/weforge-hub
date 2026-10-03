@@ -83,7 +83,8 @@ pub struct Stderr;
 
 impl AuditSink for Stderr {
     fn record(&self, line: &str) {
-        eprintln!("{line}");
+        // Nothing can report an audit line that cannot be written.
+        let _ = conventions::output::stderr(&format!("{line}\n"));
     }
 }
 

@@ -18,7 +18,11 @@ test = false
 bench = false
 
 [dependencies]
+conventions.workspace = true
 serde_json.workspace = true
+
+[dev-dependencies]
+test-fixture.workspace = true
 
 [lints]
 workspace = true

@@ -74,7 +74,7 @@ impl Fixture {
     pub fn registry_config(&self) -> PathBuf {
         self.temp.path().join("registry.json")
     }
-    /// Public setup then stops with `missing_prerequisite` before any effect.
+    /// Public setup then stops with `missing-prerequisite` before any effect.
     pub fn without_registry(&self) {
         fs::remove_file(self.registry_config()).unwrap();
     }
@@ -206,6 +206,19 @@ pub fn json(out: &Output, exit: i32, code: &str) -> serde_json::Value {
         serde_json::from_slice(&out.stdout).expect("one final JSON object");
     assert_eq!(value["error"]["code"], code, "{out:?}");
     assert_eq!(out.status.code(), Some(exit), "{out:?}");
+    value
+}
+
+/// The report of a command that `signal` interrupted: the `interrupted`
+/// report on stdout, and a wait status that says the signal ended it.
+pub fn interrupted_json(
+    out: &Output,
+    signal: test_fixture::conformance::Signal,
+) -> serde_json::Value {
+    let value: serde_json::Value =
+        serde_json::from_slice(&out.stdout).expect("one final JSON object");
+    assert_eq!(value["error"]["code"], "interrupted", "{out:?}");
+    test_fixture::conformance::assert_ended_by(out.status, signal);
     value
 }
 

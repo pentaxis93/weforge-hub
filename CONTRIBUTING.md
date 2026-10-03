@@ -80,7 +80,9 @@ WEFORGE_HTTPD_BIN=/opt/radicle-httpd/bin/radicle-httpd \
   -- --ignored --skip documented_installation_boundary
 ```
 
-The suites create disposable profiles and loopback nodes. They exercise the
+Each variable names one executable file, and the programs released with it
+are found beside it; the [conventions](contracts/conventions.md#test-environment-variables)
+list them all. The suites create disposable profiles and loopback nodes. They exercise the
 registry end to end against a read-only profile, the crate's reads of native
 storage and policies, the `registry` program's lifecycle and identity
 handling, and HTTPD's node outage and recovery. Missing or incompatible binaries fail an
@@ -102,7 +104,7 @@ as root in a disposable systemd VM without outbound network access. Follow the
 the test fails before installation and passes afterwards:
 
 ```sh
-sudo env WEFORGE_SEED_TOOLS_INSTALL_TEST=1 \
+sudo env WEFORGE_INSTALL_TEST=1 \
   CARGO_NET_OFFLINE=true CARGO_BUILD_JOBS=2 \
   CARGO_HOME=/root/.cargo RUSTUP_HOME=/root/.rustup \
   cargo test --locked --offline -p status-bridge --test installation \
@@ -115,7 +117,7 @@ release, install the documented bridge, and run the seed's complete suite
 through the qualifier from the clean checkout:
 
 ```sh
-sudo env WEFORGE_SEED_TOOLS_INSTALL_TEST=1 CARGO_NET_OFFLINE=true \
+sudo env WEFORGE_INSTALL_TEST=1 CARGO_NET_OFFLINE=true \
   CARGO_BUILD_JOBS=2 CARGO_HOME=/root/.cargo RUSTUP_HOME=/root/.rustup \
   cargo xtask qualify \
   --rad-bin /opt/radicle/bin/rad \
@@ -131,16 +133,25 @@ with the release evidence for that tree and VM.
 
 ## Contract-first changes
 
-The [contracts](contracts/) define the seed services' public interfaces. For a
-service behavior change, update the relevant contract, add a focused test derived
-from it, and make the implementation and guide agree. Verify that the test
-detects the behavior it is meant to protect. Keep JSON envelopes and exit
+The [contracts](contracts/) define the seed services' public interfaces and
+what a caller of the `weforge` command may rely on. The
+[program conventions](contracts/conventions.md) are the rules every program
+shares: exit statuses, what goes to stdout and stderr, the form of an error
+code and what a signal does. A new binary states its mode there, follows the
+rules through the `weforge-conventions` crate, and gains a conformance test
+(`tests/conformance.rs`) built on `test_fixture::conformance`.
+
+For a service behavior change, update the relevant contract, add a focused test
+derived from it, and make the implementation and guide agree. Verify that the
+test detects the behavior it is meant to protect. Keep JSON envelopes and exit
 statuses in the CLI; library operations return typed results and errors. Changes
 to the shared Radicle boundary need native tests against the pinned CLI/node pair.
 
 For a command behavior change, use the
 [product specification](crates/weforge/docs/product-spec.md) to establish the
-intended behavior, and make the tests, implementation and guide agree.
+intended behavior, update the [client contract](contracts/weforge.md) when the
+report, a code or an ending changes, and make the tests, implementation and
+guide agree.
 
 Do not weaken a security, framing, timeout, native-authorization, or
 explicit-profile assertion to make a test pass. When the implementation and

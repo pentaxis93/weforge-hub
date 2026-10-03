@@ -50,9 +50,16 @@ deadline are operator-controlled installation concerns.
 
 Validation happens before the upstream connection. Rejected client requests do
 not contact the node. Protocol violations, timeouts, and socket errors produce
-no successful response. The CLI writes `node status request failed: ...` to
-standard error and exits `1`; a successful native response is written on the
-connected socket and the CLI exits `0`.
+no successful response and no reply on the connection. The CLI writes one
+line, `radicle-status-bridge: <reason>`, to standard error and exits `1`; a
+successful native response is written on the connected socket and the CLI
+exits `0`. An unknown option, or `--upstream` without a path, writes the same
+form of line and exits `2`. `--help` writes usage to standard output and
+exits `0`.
+
+The bridge is a responder in the [program conventions](conventions.md)'
+sense. It keeps the default signal dispositions: SIGINT or SIGTERM ends it by
+that signal, with nothing written and no reply sent.
 
 ## Installation boundary
 

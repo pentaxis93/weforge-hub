@@ -179,9 +179,18 @@ Each command writes exactly one compact JSON object followed by one newline to
 stdout, except `work`, whose output is described under [Work](#work).
 Diagnostics go to stderr. Exit status is 0 for success (including a busy
 reconciler and work left for retry), 1 for an operational, native, ledger, or
-storage failure, 2 for invalid input, and 130 for a handled SIGINT
-interruption. `work` instead exits 0 when SIGINT or SIGTERM stops it; every
-other command leaves SIGTERM its default disposition.
+storage failure, and 2 for invalid input. The
+[program conventions](conventions.md) give what the program shares with the
+others. `add`, `remove`, `status`, `import`, `reconcile` and `restore` are
+commands in their sense, and `work` and `serve` are services.
+
+SIGINT and SIGTERM interrupt a command alike. It cancels the current step,
+kills its child process group, writes its envelope with the `interrupted`
+error and is then ended by that signal, within the conventions' five-second
+budget: it does not exit with 130. An envelope that cannot be written makes
+a command that would have exited 0 write `registry: cannot write the result:
+<reason>` to stderr and exit 1; the work it did stays done. `work` instead
+exits 0 when SIGINT or SIGTERM stops it.
 
 `--help` or `-h`, before or after the command name, prints usage to stdout and
 exits 0 without a JSON envelope or journal line, and without requiring the
@@ -387,7 +396,11 @@ newline to stdout. SIGINT or SIGTERM cancels the current step, kills its child
 process group, and exits 0 without further output; an interrupted request
 stays pending. A failure that stops `work`, including a missing ledger, writes
 one reconcile-shaped envelope with `command` `work` and exits 1, or 2 for
-`invalid-option`.
+`invalid-option`. A signal does not hide that failure: `work` exits 1 with its
+envelope when it had already failed as the signal arrived, and when the step
+the signal found it in then fails. When an outcome line or that envelope
+cannot be written to stdout, `work` stops, writes
+`{"event":"work-failed","error":"<reason>"}` to stderr and exits 1.
 
 ## Status and import
 
@@ -592,7 +605,7 @@ interruption stops the status command instead.
 | `superseded` | 1 | yes | A newer request replaced the observed one; the next run handles it. |
 | `unsafe-storage` | 1 | no | Storage path safety checks refused deletion, or refused inspection during status verification. |
 | `storage-failed`, `operation-failed` | 1 | yes | Safe local storage work or an otherwise unclassified operation failed. |
-| `interrupted` | 130 | yes | The process handled an interruption; repeat the operation. |
+| `interrupted` | signal | yes | SIGINT or SIGTERM interrupted the command, which the signal then ends; repeat the operation. |
 | `content-unavailable`, `content-invalid`, `unsupported-external-objects`, `identity-mismatch`, `target-not-in-branch`, `not-public`, `timeout` | n/a | n/a | Predicate result reported by status target verification. |
 
 The reconciler uses the same codes inside per-RID outcome errors. Such an error

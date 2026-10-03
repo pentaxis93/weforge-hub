@@ -3,12 +3,11 @@ use std::io::Read as _;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::str::FromStr as _;
-use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use clap::error::{ContextKind, ContextValue};
 use clap::{CommandFactory as _, Parser, Subcommand};
+use conventions::{Ending, Exit, Stop, output};
 use registry::audit::{Request, Via};
 use registry::http::serve;
 use registry::translate::{self, StatusParts};
@@ -307,44 +306,26 @@ fn load_target(path: &Path) -> Result<Target, Error> {
     Target::from_json(&bytes)
 }
 
-/// Return a token that SIGINT cancels directly from its handler, and the flag
-/// behind it, so that `work` can let SIGTERM set it too.
-fn install_interrupt() -> Result<(CancellationToken, Arc<AtomicBool>), Error> {
-    let interrupted = Arc::new(AtomicBool::new(false));
-    signal_hook::flag::register(signal_hook::consts::SIGINT, Arc::clone(&interrupted)).map_err(
-        |error| Error::OperationFailed(format!("cannot install SIGINT handler: {error}")),
-    )?;
-    Ok((
-        CancellationToken::from_flag(Arc::clone(&interrupted)),
-        interrupted,
-    ))
-}
-
-/// Let SIGTERM cancel `work` as SIGINT does, so systemd stops it cleanly.
-/// Every other command keeps SIGTERM's default disposition.
-fn register_terminate(flag: &Arc<AtomicBool>) -> Result<(), Error> {
-    signal_hook::flag::register(signal_hook::consts::SIGTERM, Arc::clone(flag))
-        .map(|_| ())
-        .map_err(|error| Error::OperationFailed(format!("cannot install SIGTERM handler: {error}")))
-}
-
 /// How often `work` looks again for a reconcile lock held by another process.
 const LOCK_RETRY: Duration = Duration::from_millis(200);
 
+/// Work until `cancel` is cancelled, writing each outcome to stdout. An
+/// outcome that cannot be written stops the worker: the write's error is
+/// returned in the inner result.
 fn work_command(
     ledger: &Path,
     home: &Path,
     rad: &Path,
     timeout: u64,
     cancel: &CancellationToken,
-) -> Result<(), Error> {
+) -> Result<std::io::Result<()>, Error> {
     let timeout = Timeout::from_secs(timeout)?;
     // Like the registry, the worker never creates a ledger: a mistyped path
     // is refused before the lock file is created beside it.
     Registry::open_existing(ledger)?;
     let registry = loop {
         if cancel.is_cancelled() {
-            return Ok(());
+            return Ok(Ok(()));
         }
         if let Some(registry) = Registry::open_for_reconcile(ledger)? {
             break registry;
@@ -352,20 +333,64 @@ fn work_command(
         std::thread::sleep(LOCK_RETRY);
     };
     let profile = open_profile(home, rad)?;
+    let mut written = Ok(());
     registry.work(&profile, WorkOptions::new(timeout), cancel, |outcome| {
-        println!("{}", json(&outcome_json(outcome)).unwrap_or_default());
-    })
+        if written.is_ok() {
+            written = output::result(&outcome_json(outcome));
+            if written.is_err() {
+                cancel.cancel();
+            }
+        }
+    })?;
+    Ok(written)
 }
 
+/// Run `work` as a service: SIGINT or SIGTERM is the request to stop, and
+/// the exit says whether the worker failed, whatever stopped it.
+fn work(ledger: &Path, home: &Path, rad: &Path, timeout: u64) -> Exit {
+    let failed = |error: &std::io::Error| {
+        let _ = output::event(&serde_json::json!({
+            "event": "work-failed",
+            "error": format!("cannot write to stdout: {error}"),
+        }));
+        Exit::Failed
+    };
+    let result = Stop::observe()
+        .map_err(|error| Error::OperationFailed(format!("cannot handle signals: {error}")))
+        .and_then(|stop| {
+            work_command(
+                ledger,
+                home,
+                rad,
+                timeout,
+                &CancellationToken::from_stop(stop),
+            )
+        });
+    match result {
+        Ok(Ok(())) => Exit::Done,
+        Ok(Err(error)) => failed(&error),
+        Err(error) => {
+            let exit = exit_for(&error);
+            let envelope = reconcile_envelope("work", Err(error));
+            match output::result(&envelope) {
+                Ok(()) => exit,
+                Err(error) => failed(&error),
+            }
+        }
+    }
+}
+
+/// What a command writes and how it exits unless a signal ends it.
 struct Output {
+    /// The envelope, without its newline.
     stdout: String,
+    /// The audit line, without its newline.
     stderr: Option<String>,
-    code: i32,
+    exit: Exit,
 }
 
-fn exit_for(error: &Error) -> i32 {
+fn exit_for(error: &Error) -> Exit {
     match error.code() {
-        ErrorCode::Interrupted => 130,
         ErrorCode::InvalidOption
         | ErrorCode::InvalidInput
         | ErrorCode::InvalidJson
@@ -373,8 +398,8 @@ fn exit_for(error: &Error) -> i32 {
         | ErrorCode::InvalidRid
         | ErrorCode::InvalidNid
         | ErrorCode::InvalidTarget
-        | ErrorCode::InvalidHost => 2,
-        _ => 1,
+        | ErrorCode::InvalidHost => Exit::Usage,
+        _ => Exit::Failed,
     }
 }
 
@@ -382,7 +407,7 @@ fn finish<T: Serialize>(envelope: &T, error: Option<&Error>, stderr: Option<Stri
     Output {
         stdout: json(envelope).unwrap_or_default(),
         stderr,
-        code: error.map_or(0, exit_for),
+        exit: error.map_or(Exit::Done, exit_for),
     }
 }
 
@@ -405,8 +430,10 @@ fn journal(
     .line()
 }
 
+/// Run a command that completes. `work` and `serve` are services, which
+/// `main` runs itself.
 #[allow(clippy::too_many_lines)]
-fn execute(cli: Cli, cancel: &CancellationToken, flag: &Arc<AtomicBool>) -> Output {
+fn execute(cli: Cli, cancel: &CancellationToken) -> Output {
     match cli.command {
         Command::Add {
             rid,
@@ -540,36 +567,11 @@ fn execute(cli: Cli, cancel: &CancellationToken, flag: &Arc<AtomicBool>) -> Outp
             let envelope = reconcile_envelope("restore", result);
             finish(&envelope, error.as_ref(), None)
         }
-        Command::Work { timeout } => {
-            let result = register_terminate(flag)
-                .and_then(|()| work_command(&cli.ledger, &cli.rad_home, &cli.rad, timeout, cancel));
-            match result {
-                Ok(()) => Output {
-                    stdout: String::new(),
-                    stderr: None,
-                    code: 0,
-                },
-                Err(error) => {
-                    let envelope = reconcile_envelope("work", Err(error.clone()));
-                    finish(&envelope, Some(&error), None)
-                }
-            }
+        Command::Work { .. } | Command::Serve { .. } => {
+            let error = Error::OperationFailed("a service is not a command".to_owned());
+            let envelope = reconcile_envelope("reconcile", Err(error.clone()));
+            finish(&envelope, Some(&error), None)
         }
-        Command::Serve {
-            listen,
-            public_host,
-            explorer_url,
-        } => Output {
-            stdout: String::new(),
-            stderr: None,
-            code: serve::serve(serve::Options {
-                listen,
-                ledger: cli.ledger,
-                rad_home: cli.rad_home,
-                public_host,
-                explorer_url,
-            }),
-        },
     }
 }
 
@@ -658,13 +660,7 @@ fn execute_add(
                 }
                 envelope.reconcile = Some(nested);
             }
-            let code = envelope.error.as_ref().map_or(0, |error| {
-                if error.code == ErrorCode::Interrupted {
-                    130
-                } else {
-                    1
-                }
-            });
+            let exit = envelope.error.as_ref().map_or(Exit::Done, |_| Exit::Failed);
             let stderr = Some(journal(
                 "add",
                 Some(rid),
@@ -675,7 +671,7 @@ fn execute_add(
             Output {
                 stdout: json(&envelope).unwrap_or_default(),
                 stderr,
-                code,
+                exit,
             }
         }
         Err(error) => {
@@ -737,13 +733,7 @@ fn execute_remove(
                 }
                 envelope.reconcile = Some(nested);
             }
-            let code = envelope.error.as_ref().map_or(0, |error| {
-                if error.code == ErrorCode::Interrupted {
-                    130
-                } else {
-                    1
-                }
-            });
+            let exit = envelope.error.as_ref().map_or(Exit::Done, |_| Exit::Failed);
             let stderr = Some(journal(
                 "remove",
                 Some(rid),
@@ -754,7 +744,7 @@ fn execute_remove(
             Output {
                 stdout: json(&envelope).unwrap_or_default(),
                 stderr,
-                code,
+                exit,
             }
         }
         Err(error) => {
@@ -879,34 +869,60 @@ fn parse_failure(arguments: &[String], message: String) -> Output {
     Output {
         stdout,
         stderr,
-        code: 2,
+        exit: Exit::Usage,
     }
 }
 
-fn main() {
+/// Write a command's envelope and audit line. A command whose envelope
+/// cannot be written has failed; the audit line is not a result.
+fn deliver(output: Output) -> Exit {
+    let written = output::stdout(&format!("{}\n", output.stdout));
+    if let Some(line) = output.stderr {
+        let _ = output::stderr(&format!("{line}\n"));
+    }
+    output::finish("registry", written, output.exit)
+}
+
+fn main() -> Exit {
     let arguments = std::env::args().collect::<Vec<_>>();
-    let output = match install_interrupt() {
-        Ok((cancel, flag)) => match Cli::try_parse_from(&arguments) {
-            Ok(cli) => execute(cli, &cancel, &flag),
-            Err(error) if error.kind() == clap::error::ErrorKind::DisplayHelp => error.exit(),
-            Err(error) if detected_command(&arguments[1..]) == "serve" => error.exit(),
-            Err(error) => parse_failure(
+    let cli = match Cli::try_parse_from(&arguments) {
+        Ok(cli) => cli,
+        Err(error) if error.kind() == clap::error::ErrorKind::DisplayHelp => error.exit(),
+        Err(error) if detected_command(&arguments[1..]) == "serve" => error.exit(),
+        Err(error) => {
+            return deliver(parse_failure(
                 &arguments[1..],
                 parser_error_message(&arguments[1..], &error),
-            ),
-        },
-        Err(error) => {
-            let envelope = reconcile_envelope("reconcile", Err(error.clone()));
-            finish(&envelope, Some(&error), None)
+            ));
         }
     };
-    if !output.stdout.is_empty() {
-        println!("{}", output.stdout);
+    match cli.command {
+        Command::Serve {
+            listen,
+            public_host,
+            explorer_url,
+        } => serve::serve(serve::Options {
+            listen,
+            ledger: cli.ledger,
+            rad_home: cli.rad_home,
+            public_host,
+            explorer_url,
+        }),
+        Command::Work { timeout } => work(&cli.ledger, &cli.rad_home, &cli.rad, timeout),
+        _ => {
+            let ending = match Ending::install() {
+                Ok(ending) => ending,
+                Err(error) => {
+                    let error = Error::OperationFailed(format!("cannot handle signals: {error}"));
+                    let envelope = reconcile_envelope("reconcile", Err(error.clone()));
+                    return deliver(finish(&envelope, Some(&error), None));
+                }
+            };
+            let cancel = CancellationToken::from_stop(ending.stop().clone());
+            let exit = deliver(execute(cli, &cancel));
+            ending.end(exit)
+        }
     }
-    if let Some(stderr) = output.stderr {
-        eprintln!("{stderr}");
-    }
-    std::process::exit(output.code);
 }
 
 #[cfg(test)]
@@ -1112,10 +1128,22 @@ mod tests {
 
     #[test]
     fn exit_statuses_are_owned_by_the_cli() {
-        assert_eq!(exit_for(&Error::InvalidOption("bad option".to_owned())), 2);
-        assert_eq!(exit_for(&Error::Interrupted("signal".to_owned())), 130);
-        assert_eq!(exit_for(&Error::LedgerFailed("disk".to_owned())), 1);
-        assert_eq!(exit_for(&Error::NotDelegate("denied".to_owned())), 1);
+        assert_eq!(
+            exit_for(&Error::InvalidOption("bad option".to_owned())),
+            Exit::Usage
+        );
+        assert_eq!(
+            exit_for(&Error::Interrupted("signal".to_owned())),
+            Exit::Failed
+        );
+        assert_eq!(
+            exit_for(&Error::LedgerFailed("disk".to_owned())),
+            Exit::Failed
+        );
+        assert_eq!(
+            exit_for(&Error::NotDelegate("denied".to_owned())),
+            Exit::Failed
+        );
     }
 
     #[test]

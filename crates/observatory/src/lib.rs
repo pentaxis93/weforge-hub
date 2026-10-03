@@ -29,18 +29,28 @@ pub enum Error {
     },
     #[error("cannot format the published file: {0}")]
     Format(String),
+    /// A stop request was seen before the file was published.
+    #[error("interrupted")]
+    Interrupted,
 }
 
 /// Replace `output` with `document` by writing a temporary file beside it
 /// and renaming it into place, so a reader sees the old or the new file,
 /// never a partial one.
 ///
+/// The rename is the publication's commit point: its success makes the new
+/// file the published one. Immediately before it, `commit` is called once.
+/// A `commit` that returns false, because a stop was requested first,
+/// cancels the publication. Once it returns true the publication is carried
+/// through, and a stop requested afterwards does not undo it.
+///
 /// # Errors
 ///
 /// Returns [`Error::Write`] when `output`'s directory is missing or the file
-/// cannot be written or renamed; the temporary file is removed and `output`
-/// is unchanged.
-pub fn publish(document: &str, output: &Path) -> Result<(), Error> {
+/// cannot be written or renamed, and [`Error::Interrupted`] when `commit`
+/// refuses. In both cases the temporary file is removed and `output` is
+/// unchanged.
+pub fn publish(document: &str, output: &Path, commit: impl FnOnce() -> bool) -> Result<(), Error> {
     let failed = |source| Error::Write {
         path: output.to_owned(),
         source,
@@ -60,9 +70,16 @@ pub fn publish(document: &str, output: &Path) -> Result<(), Error> {
         .and_then(|mut file| {
             file.write_all(document.as_bytes())?;
             file.sync_all()
-        })
-        .and_then(|()| fs::rename(&temporary, output));
+        });
     if let Err(source) = written {
+        let _ = fs::remove_file(&temporary);
+        return Err(failed(source));
+    }
+    if !commit() {
+        let _ = fs::remove_file(&temporary);
+        return Err(Error::Interrupted);
+    }
+    if let Err(source) = fs::rename(&temporary, output) {
         let _ = fs::remove_file(&temporary);
         return Err(failed(source));
     }
@@ -95,7 +112,7 @@ mod tests {
         fs::write(&output, "old\n").unwrap();
         fs::hard_link(&output, root.0.join("reader")).unwrap();
 
-        publish("new\n", &output).unwrap();
+        publish("new\n", &output, || true).unwrap();
 
         assert_eq!(fs::read_to_string(&output).unwrap(), "new\n");
         assert_eq!(fs::read_to_string(root.0.join("reader")).unwrap(), "old\n");
@@ -108,9 +125,46 @@ mod tests {
         let output = root.0.join("missing").join("stats.json");
 
         assert!(matches!(
-            publish("new\n", &output),
+            publish("new\n", &output, || true),
             Err(Error::Write { .. })
         ));
         assert!(entries(&root.0).is_empty());
+    }
+
+    #[test]
+    fn a_refused_commit_cancels_the_publication_and_leaves_no_temporary_file() {
+        let root = TempDir::new();
+        let output = root.0.join("stats.json");
+        fs::write(&output, "old\n").unwrap();
+
+        assert!(matches!(
+            publish("new\n", &output, || false),
+            Err(Error::Interrupted)
+        ));
+
+        assert_eq!(fs::read_to_string(&output).unwrap(), "old\n");
+        assert_eq!(entries(&root.0), ["stats.json"]);
+    }
+
+    #[test]
+    fn the_commit_point_is_immediately_before_the_rename() {
+        let root = TempDir::new();
+        let output = root.0.join("stats.json");
+        fs::write(&output, "old\n").unwrap();
+
+        // At the commit point the new document is written and synced
+        // beside the output, and the output is still the old one.
+        let published = publish("new\n", &output, || {
+            assert_eq!(fs::read_to_string(&output).unwrap(), "old\n");
+            let names = entries(&root.0);
+            assert_eq!(names.len(), 2, "{names:?}");
+            let temporary = names.iter().find(|name| *name != "stats.json").unwrap();
+            assert_eq!(fs::read_to_string(root.0.join(temporary)).unwrap(), "new\n");
+            true
+        });
+
+        assert!(published.is_ok());
+        assert_eq!(fs::read_to_string(&output).unwrap(), "new\n");
+        assert_eq!(entries(&root.0), ["stats.json"]);
     }
 }

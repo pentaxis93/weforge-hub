@@ -3,10 +3,13 @@ use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::os::fd::AsFd as _;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::process::ExitCode;
 use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
+
+use conventions::{Exit, output};
+
+const PROGRAM: &str = "radicle-status-bridge";
 
 const DEFAULT_UPSTREAM: &str = "/var/lib/radicle/node/control.sock";
 const IO_TIMEOUT: Duration = Duration::from_secs(2);
@@ -143,29 +146,34 @@ fn arguments() -> Result<Arguments, String> {
     Ok(Arguments::Run { upstream })
 }
 
-fn run() -> Result<(), String> {
-    match arguments()? {
-        Arguments::Help => {
-            print!("{}", usage());
-            Ok(())
-        }
-        Arguments::Run { upstream } => {
-            let owned = std::io::stdin()
-                .as_fd()
-                .try_clone_to_owned()
-                .map_err(|error| error.to_string())?;
-            let client = UnixStream::from(owned);
-            serve(&client, &upstream)
-        }
-    }
+fn run(upstream: &Path) -> Result<(), String> {
+    let owned = std::io::stdin()
+        .as_fd()
+        .try_clone_to_owned()
+        .map_err(|error| error.to_string())?;
+    let client = UnixStream::from(owned);
+    serve(&client, upstream)
 }
 
-fn main() -> ExitCode {
-    match run() {
-        Ok(()) => ExitCode::SUCCESS,
+/// A responder: it keeps the default signal dispositions, so a signal ends
+/// it with nothing written and no reply sent.
+fn main() -> Exit {
+    let upstream = match arguments() {
+        Ok(Arguments::Help) => {
+            let _ = output::stdout(usage());
+            return Exit::Done;
+        }
+        Ok(Arguments::Run { upstream }) => upstream,
         Err(error) => {
-            eprintln!("node status request failed: {error}");
-            ExitCode::FAILURE
+            let _ = output::diagnostic(PROGRAM, &error);
+            return Exit::Usage;
+        }
+    };
+    match run(&upstream) {
+        Ok(()) => Exit::Done,
+        Err(error) => {
+            let _ = output::diagnostic(PROGRAM, &error);
+            Exit::Failed
         }
     }
 }

@@ -1,9 +1,9 @@
 //! `observatory`: publish `WeForge`'s public read models, one command per view.
 
 use std::path::PathBuf;
-use std::process::ExitCode;
 
 use clap::{Args, Parser, Subcommand};
+use conventions::{Ending, Exit, output};
 use observatory::{publish, stats};
 use seed_radicle::{CancellationToken, Profile};
 use time::OffsetDateTime;
@@ -40,25 +40,37 @@ fn profile(paths: &Paths) -> Result<Profile, String> {
     Ok(profile)
 }
 
-fn run(view: &View) -> Result<(), String> {
+fn run(view: &View, ending: &Ending) -> Result<(), String> {
     match view {
         View::Stats(paths) => {
             let profile = profile(paths)?;
-            let counts = stats::collect(&paths.ledger, &profile, &CancellationToken::new())
+            let cancellation = CancellationToken::from_stop(ending.stop().clone());
+            let counts = stats::collect(&paths.ledger, &profile, &cancellation)
                 .map_err(|error| error.to_string())?;
             let document = stats::document(&counts, OffsetDateTime::now_utc())
                 .map_err(|error| error.to_string())?;
-            publish(&document, &paths.output).map_err(|error| error.to_string())
+            // Publication is the commit point: from the rename on, no
+            // signal ends the command.
+            publish(&document, &paths.output, || ending.commit()).map_err(|error| error.to_string())
         }
     }
 }
 
-fn main() -> ExitCode {
-    match run(&Cli::parse().view) {
-        Ok(()) => ExitCode::SUCCESS,
+fn main() -> Exit {
+    let cli = Cli::parse();
+    let ending = match Ending::install() {
+        Ok(ending) => ending,
         Err(error) => {
-            eprintln!("observatory: {error}");
-            ExitCode::FAILURE
+            let _ = output::diagnostic("observatory", &format!("cannot handle signals: {error}"));
+            return Exit::Failed;
+        }
+    };
+    match run(&cli.view, &ending) {
+        // The command committed to the publication and it is made.
+        Ok(()) => ending.end(Exit::Done),
+        Err(error) => {
+            let _ = output::diagnostic("observatory", &error);
+            ending.end(Exit::Failed)
         }
     }
 }

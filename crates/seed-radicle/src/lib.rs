@@ -6,10 +6,9 @@ mod storage;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
+use conventions::Stop;
 use thiserror::Error;
 
 pub use contents::Contents;
@@ -91,33 +90,36 @@ pub enum Error {
     NoHome(PathBuf),
 }
 
-/// A clonable flag used to stop a running Radicle action.
+/// A clonable flag used to stop a running Radicle action. It reads a
+/// [`Stop`], so that a program's one stop request is also what cancels its
+/// Radicle actions.
 #[derive(Clone, Debug, Default)]
-pub struct CancellationToken(Arc<AtomicBool>);
+pub struct CancellationToken(Stop);
 
 impl CancellationToken {
-    /// Create a token in the running state.
+    /// Create a token in the running state, which no signal reaches.
     #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// Create a token observing `flag`, so that setting the flag, for
-    /// example from a signal handler, requests cancellation directly.
+    /// Create a token that `stop` cancels: the stop request a program
+    /// observes, or the one its command ending records.
     #[must_use]
-    pub fn from_flag(flag: Arc<AtomicBool>) -> Self {
-        Self(flag)
+    pub fn from_stop(stop: Stop) -> Self {
+        Self(stop)
     }
 
-    /// Request cancellation. All clones observe the request.
+    /// Request cancellation. All clones observe the request, and so does
+    /// the [`Stop`] the token was made from.
     pub fn cancel(&self) {
-        self.0.store(true, Ordering::Release);
+        self.0.request();
     }
 
     /// Return whether cancellation was requested.
     #[must_use]
     pub fn is_cancelled(&self) -> bool {
-        self.0.load(Ordering::Acquire)
+        self.0.is_requested()
     }
 }
 

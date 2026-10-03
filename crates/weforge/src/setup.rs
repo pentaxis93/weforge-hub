@@ -114,11 +114,11 @@ impl Environment {
 ///
 /// # Errors
 ///
-/// Returns `invalid_input` for a missing or unsupported project name or missing
-/// automated alias, `choice_conflict` when requested identity choices disagree with
-/// an existing profile, `existing_path` for an unowned creation target,
-/// `credential_required` when automated key protection lacks a passphrase, and
-/// `state_conflict` for filesystem failures or inconsistent recorded origin, HOME,
+/// Returns `invalid-input` for a missing or unsupported project name or missing
+/// automated alias, `choice-conflict` when requested identity choices disagree with
+/// an existing profile, `existing-path` for an unowned creation target,
+/// `credential-required` when automated key protection lacks a passphrase, and
+/// `state-conflict` for filesystem failures or inconsistent recorded origin, HOME,
 /// paths or adoption pointers. Passes through input, host, adoption, registry,
 /// profile, prompt, lock, journal, checkpoint and reconciliation errors.
 #[expect(
@@ -475,9 +475,9 @@ pub(crate) fn detect_host(cwd: &Path, env: &Environment) -> Result<crate::platfo
 ///
 /// # Errors
 ///
-/// Returns `state_conflict` for filesystem failures or a changed setup identity or
-/// HOME. Passes through lock errors (`busy`, `state_conflict`,
-/// `unsupported_environment`), journal, registry binding, profile inspection and
+/// Returns `state-conflict` for filesystem failures or a changed setup identity or
+/// HOME. Passes through lock errors (`busy`, `state-conflict`,
+/// `unsupported-environment`), journal, registry binding, profile inspection and
 /// reconciliation errors.
 pub fn reconcile(setup: &mut Setup, env: &mut Environment) -> Result<Report, Error> {
     let home = fs::canonicalize(&env.home).map_err(|e| state::io_error(&e))?;
@@ -1773,8 +1773,7 @@ pub(crate) fn prompt(env: &Environment, message: &str) -> Result<String, Error> 
 }
 
 fn prompt_raw(env: &Environment, message: &str) -> Result<String, Error> {
-    eprint!("{message}");
-    std::io::stderr().flush().map_err(|e| state::io_error(&e))?;
+    conventions::output::stderr(message).map_err(|e| state::io_error(&e))?;
     let mut answer = Vec::new();
     loop {
         env.processes.check_cancelled()?;
@@ -1849,7 +1848,7 @@ fn hidden_prompt(env: &Environment, message: &str) -> Result<String, Error> {
     let answer = prompt_raw(env, message);
     let restore =
         rustix::termios::tcsetattr(&stdin, rustix::termios::OptionalActions::Now, &original);
-    eprintln!();
+    let _ = conventions::output::stderr("\n");
     restore.map_err(state::errno_error)?;
     answer
 }

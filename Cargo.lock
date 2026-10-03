@@ -1445,6 +1445,7 @@ dependencies = [
  "clap",
  "radicle",
  "registry-core",
+ "rustix",
  "seed-radicle",
  "serde",
  "serde_json",
@@ -1452,6 +1453,7 @@ dependencies = [
  "test-fixture",
  "thiserror",
  "time",
+ "weforge-conventions",
 ]
 
 [[package]]
@@ -1943,13 +1945,13 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_urlencoded",
- "signal-hook",
  "sqlite",
  "ssh-key",
  "test-fixture",
  "thiserror",
  "tokio",
  "tower",
+ "weforge-conventions",
  "weforge-registry-api",
 ]
 
@@ -2227,6 +2229,7 @@ dependencies = [
  "rustix",
  "test-fixture",
  "thiserror",
+ "weforge-conventions",
 ]
 
 [[package]]
@@ -2538,6 +2541,8 @@ name = "status-bridge"
 version = "0.1.0"
 dependencies = [
  "serde_json",
+ "test-fixture",
+ "weforge-conventions",
 ]
 
 [[package]]
@@ -2639,6 +2644,7 @@ dependencies = [
 name = "test-fixture"
 version = "0.1.0"
 dependencies = [
+ "rustix",
  "serde_json",
 ]
 
@@ -3031,16 +3037,27 @@ dependencies = [
  "serde_json",
  "serde_urlencoded",
  "sha2",
- "signal-hook",
  "ssh-key",
  "tar",
  "tempfile",
+ "test-fixture",
  "thiserror",
  "time",
  "tokio",
  "uuid",
+ "weforge-conventions",
  "weforge-registry-api",
  "xz2",
+]
+
+[[package]]
+name = "weforge-conventions"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "signal-hook",
+ "test-fixture",
 ]
 
 [[package]]

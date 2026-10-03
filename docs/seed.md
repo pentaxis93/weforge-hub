@@ -68,7 +68,7 @@ released and has a separate release boundary. The qualifier rejects failures,
 skipped or filtered tests, version mismatches, and a dirty checkout:
 
 ```sh
-sudo env WEFORGE_SEED_TOOLS_INSTALL_TEST=1 CARGO_NET_OFFLINE=true \
+sudo env WEFORGE_INSTALL_TEST=1 CARGO_NET_OFFLINE=true \
   CARGO_BUILD_JOBS=2 CARGO_HOME=/root/.cargo RUSTUP_HOME=/root/.rustup \
   cargo xtask qualify \
   --rad-bin /opt/radicle/bin/rad \

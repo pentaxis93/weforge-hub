@@ -74,7 +74,7 @@ pub struct ArtifactBinary {
 ///
 /// # Errors
 ///
-/// Returns `tool_verification_failed` when the embedded manifest cannot be
+/// Returns `tool-verification-failed` when the embedded manifest cannot be
 /// deserialized.
 pub fn manifest() -> Result<ToolchainManifest, Error> {
     serde_json::from_str(include_str!("../assets/toolchains/radicle.json")).map_err(|_| {
@@ -106,7 +106,7 @@ pub enum InstallOutcome {
 ///
 /// # Errors
 ///
-/// Passes through composed tool validation errors (`missing_prerequisite`,
+/// Passes through composed tool validation errors (`missing-prerequisite`,
 /// `interrupted`).
 pub fn discover(bin: &Path) -> Result<Toolset, Error> {
     let paths = ["git", "ssh-keygen", "rad", "radicle-node", "git-remote-rad"]
@@ -122,7 +122,7 @@ pub fn discover(bin: &Path) -> Result<Toolset, Error> {
 /// # Errors
 ///
 /// Passes through discovery and composed tool validation errors
-/// (`missing_prerequisite`, `interrupted`).
+/// (`missing-prerequisite`, `interrupted`).
 pub fn discover_on_path(path: &OsStr, processes: &Processes) -> Result<Toolset, Error> {
     let paths = discover_named_on_path(
         path,
@@ -186,8 +186,8 @@ fn discover_named_on_path(
 ///
 /// # Errors
 ///
-/// Passes through manifest errors (`tool_verification_failed`) when artifact tools
-/// are selected, and composed validation errors (`missing_prerequisite`,
+/// Passes through manifest errors (`tool-verification-failed`) when artifact tools
+/// are selected, and composed validation errors (`missing-prerequisite`,
 /// `interrupted`) for absent, incompatible or unusable tools.
 pub fn validate_composed(
     candidates: &BTreeMap<String, PathBuf>,
@@ -429,8 +429,8 @@ fn radicle_version(text: &str) -> Option<String> {
 ///
 /// # Errors
 ///
-/// Returns `tool_verification_failed` for an empty key set, a non-UTF-8 verifier
-/// path or an unsuccessful verification command, and `state_conflict` for filesystem
+/// Returns `tool-verification-failed` for an empty key set, a non-UTF-8 verifier
+/// path or an unsuccessful verification command, and `state-conflict` for filesystem
 /// failures or non-UTF-8 signer or signature paths. Passes through native process
 /// execution errors.
 pub fn verify_signature_with(
@@ -496,11 +496,11 @@ impl Default for DownloadPolicy {
 ///
 /// # Errors
 ///
-/// Returns `tool_failed` when HTTPS initialization, the request or response reading
-/// fails; `tool_verification_failed` when the response exceeds the size limit; and
-/// `state_conflict` for filesystem failures or a destination without a parent.
+/// Returns `tool-failed` when HTTPS initialization, the request or response reading
+/// fails; `tool-verification-failed` when the response exceeds the size limit; and
+/// `state-conflict` for filesystem failures or a destination without a parent.
 /// Passes through cancellation (`interrupted`) and directory sync errors
-/// (`state_conflict`).
+/// (`state-conflict`).
 pub fn fetch_with_policy(
     url: &str,
     destination: &Path,
@@ -599,8 +599,8 @@ fn interrupted_staging() -> Error {
 ///
 /// # Errors
 ///
-/// Returns `tool_verification_failed` for an incomplete managed install, and
-/// `state_conflict` for unrelated or partial targets, missing parent paths,
+/// Returns `tool-verification-failed` for an incomplete managed install, and
+/// `state-conflict` for unrelated or partial targets, missing parent paths,
 /// interrupted staging, filesystem failures or a target appearing during
 /// installation. Passes through archive extraction, install validation, publication
 /// and sync errors.
@@ -682,8 +682,8 @@ pub(crate) fn expose_commands(
 ///
 /// # Errors
 ///
-/// Returns `state_conflict` when an existing command or link is preserved instead of
-/// replaced. Passes through command exposure errors (`state_conflict`).
+/// Returns `state-conflict` when an existing command or link is preserved instead of
+/// replaced. Passes through command exposure errors (`state-conflict`).
 pub fn expose(toolchain: &Path, user_bin: &Path) -> Result<(), Error> {
     let preserved = expose_commands(
         &toolchain.join("bin"),
@@ -707,8 +707,8 @@ pub fn expose(toolchain: &Path, user_bin: &Path) -> Result<(), Error> {
 ///
 /// # Errors
 ///
-/// Returns `unsupported_environment` when no pinned bundle matches the target, and
-/// `state_conflict` for filesystem failures. Passes through manifest, download,
+/// Returns `unsupported-environment` when no pinned bundle matches the target, and
+/// `state-conflict` for filesystem failures. Passes through manifest, download,
 /// digest, signature, archive installation and command exposure errors.
 pub fn install_managed_with(
     home: &Path,
@@ -792,9 +792,9 @@ pub struct ArtifactInstall {
 ///
 /// # Errors
 ///
-/// Returns `unsupported_environment` when no pinned target exists,
-/// `tool_verification_failed` when a required binary is missing or a copied digest
-/// differs, and `state_conflict` for interrupted staging or filesystem failures.
+/// Returns `unsupported-environment` when no pinned target exists,
+/// `tool-verification-failed` when a required binary is missing or a copied digest
+/// differs, and `state-conflict` for interrupted staging or filesystem failures.
 /// Passes through target verification, download, publication, sync and command
 /// exposure errors.
 pub fn install_artifact_tools_with(
@@ -917,7 +917,7 @@ fn download_artifact_tools(
                 processes,
             )
             .map_err(|error| {
-                if error.code == "tool_verification_failed" {
+                if error.code == "tool-verification-failed" {
                     artifact_verification_error()
                 } else {
                     error
@@ -983,8 +983,8 @@ fn is_weforge_staging_name(name: &OsStr) -> bool {
 ///
 /// # Errors
 ///
-/// Returns `state_conflict` when directory enumeration, metadata inspection or
-/// removal fails. Passes through directory sync errors (`state_conflict`).
+/// Returns `state-conflict` when directory enumeration, metadata inspection or
+/// removal fails. Passes through directory sync errors (`state-conflict`).
 pub fn remove_interrupted_staging(home: &Path, manifest: &ToolchainManifest) -> Result<(), Error> {
     let root = home.join(".local/share/weforge/toolchains");
     for versions in [
@@ -1026,8 +1026,8 @@ fn artifact_verification_error() -> Error {
 ///
 /// # Errors
 ///
-/// Returns `state_conflict` when the file cannot be opened or read, and
-/// `tool_verification_failed` when its digest differs.
+/// Returns `state-conflict` when the file cannot be opened or read, and
+/// `tool-verification-failed` when its digest differs.
 pub fn verify_sha256(path: &Path, expected: &str) -> Result<(), Error> {
     let mut file = fs::File::open(path).map_err(|e| state::io_error(&e))?;
     let mut digest = Sha256::new();

@@ -8,6 +8,8 @@
     reason = "test fixtures report failure by panicking"
 )]
 
+pub mod conformance;
+
 use std::ffi::OsStr;
 use std::fmt::Write as _;
 use std::fs;

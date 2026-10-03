@@ -9,6 +9,7 @@ publish.workspace = true
 
 [dependencies]
 clap.workspace = true
+conventions.workspace = true
 radicle.workspace = true
 registry-api.workspace = true
 reqwest.workspace = true
@@ -17,7 +18,6 @@ serde.workspace = true
 serde_json.workspace = true
 serde_urlencoded.workspace = true
 sha2.workspace = true
-signal-hook.workspace = true
 tar.workspace = true
 tempfile = "3"
 thiserror.workspace = true
@@ -28,6 +28,7 @@ xz2.workspace = true
 [dev-dependencies]
 rustix = { workspace = true, features = ["pty"] }
 ssh-key.workspace = true
+test-fixture.workspace = true
 
 # The registry service runs on Linux only, so its router is built for the
 # contract test there and never for the client's other platforms.

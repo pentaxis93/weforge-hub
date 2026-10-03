@@ -7,9 +7,10 @@
 //!
 //! Run it with `cargo xtask registry-native`, which builds the `registry`
 //! binary from this tree and names it in `WEFORGE_REGISTRY_BIN`. It also needs
-//! `WEFORGE_RADICLE_BIN` (holding `rad`, `radicle-node` and `git-remote-rad`
-//! 1.10.3), `WEFORGE_ARTIFACT_BIN` (holding `rad-artifact` and
-//! `rad-artifact-node` 0.20.0), `git` and `ssh-keygen`.
+//! `WEFORGE_RAD_BIN` (the `rad` 1.10.3 executable, with `radicle-node` and
+//! `git-remote-rad` beside it), `WEFORGE_RAD_ARTIFACT_BIN` (the `rad-artifact`
+//! 0.20.0 executable, with `rad-artifact-node` beside it), `git` and
+//! `ssh-keygen`.
 
 #[path = "support/pty.rs"]
 mod pty;
@@ -59,7 +60,9 @@ impl Tools {
     }
 }
 
-fn prerequisite(variable: &str) -> PathBuf {
+/// The directory of the executable `program` that `variable` names. The
+/// programs released with it are found beside it.
+fn prerequisite(variable: &str, program: &str) -> PathBuf {
     let value = std::env::var_os(variable).unwrap_or_else(|| {
         panic!(
             "missing prerequisite: set {variable} (see docs/testing.md, \"Public setup against the registry\")"
@@ -67,11 +70,15 @@ fn prerequisite(variable: &str) -> PathBuf {
     });
     let path = PathBuf::from(value);
     assert!(
-        path.is_absolute() && path.is_dir(),
-        "missing prerequisite: {variable} must be an absolute directory, not {}",
+        path.is_absolute()
+            && path.is_file()
+            && path.file_name().is_some_and(|name| name == program),
+        "missing prerequisite: {variable} must be the absolute path of the {program} executable, not {}",
         path.display()
     );
-    path
+    path.parent()
+        .expect("an absolute file path has a parent")
+        .to_owned()
 }
 
 /// The `registry` binary that `cargo xtask registry-native` built from this
@@ -96,8 +103,8 @@ fn registry_binary() -> PathBuf {
 /// The guard every case starts with.
 fn tools() -> Tools {
     let registry = registry_binary();
-    let radicle = prerequisite("WEFORGE_RADICLE_BIN");
-    let artifact = prerequisite("WEFORGE_ARTIFACT_BIN");
+    let radicle = prerequisite("WEFORGE_RAD_BIN", "rad");
+    let artifact = prerequisite("WEFORGE_RAD_ARTIFACT_BIN", "rad-artifact");
     for (directory, binary) in [
         (&radicle, "rad"),
         (&radicle, "radicle-node"),
@@ -1083,7 +1090,7 @@ fn a_lost_add_response_is_resumed_without_a_second_add() {
     let lost = site.new_public("my-project", &["--timeout", "4s"]);
 
     let lost_report = lost.expect(1, "incomplete");
-    assert_eq!(lost_report["error"]["code"], "tool_failed", "{lost}");
+    assert_eq!(lost_report["error"]["code"], "tool-failed", "{lost}");
     assert_eq!(site.relays[0].withheld(), 1, "no PUT reached the relay");
     let ready = site.ready_public("my-project");
     assert_eq!(ready["rid"], lost_report["rid"]);
@@ -1101,7 +1108,7 @@ fn a_timeout_leaves_local_work_usable_and_a_rerun_completes() {
     let timed_out = site.new_public("my-project", &["--timeout", "2s"]);
 
     let report = timed_out.expect(1, "incomplete");
-    assert_eq!(report["error"]["code"], "tool_failed", "{timed_out}");
+    assert_eq!(report["error"]["code"], "tool-failed", "{timed_out}");
     let project = site.work().join("my-project");
     site.git(&project, &["log", "--oneline"]);
     let inspect = site
@@ -1138,7 +1145,7 @@ fn remove_confirms_by_prompt_or_yes_and_deletes_the_seed_copy() {
     let refused = site.weforge(&site.creator, &project, &["remove"]);
     assert_eq!(refused.code, 2, "{refused}");
     let error = &refused.json()["error"];
-    assert_eq!(error["code"], "invalid_input", "{refused}");
+    assert_eq!(error["code"], "invalid-input", "{refused}");
     assert!(
         error["message"]
             .as_str()
@@ -1201,7 +1208,7 @@ fn a_non_delegate_cannot_remove() {
 
     assert_eq!(refused.code, 1, "{refused}");
     let error = &refused.json()["error"];
-    assert_eq!(error["code"], "public_unavailable", "{refused}");
+    assert_eq!(error["code"], "public-unavailable", "{refused}");
     let message = error["message"].as_str().unwrap();
     assert!(
         message.contains(&outsider.nid) && message.contains("delegate"),

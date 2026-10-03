@@ -682,6 +682,7 @@ mod tests {
                 "seed-radicle",
                 "status-bridge",
                 "test-fixture",
+                "weforge-conventions",
                 "weforge-registry-api",
                 "xtask",
             ]

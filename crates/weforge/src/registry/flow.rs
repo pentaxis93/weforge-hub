@@ -44,7 +44,7 @@ pub trait Announce {
     /// # Errors
     ///
     /// Errors depend on the announcer and are classified as retryable or fatal. The
-    /// setup announcer returns `node_unavailable` for an unavailable node or expired
+    /// setup announcer returns `node-unavailable` for an unavailable node or expired
     /// deadline, and passes through cancellation (`interrupted`).
     fn announce(&mut self, processes: &Processes, deadline: Instant) -> Result<(), AnnounceError>;
 }
@@ -460,10 +460,10 @@ fn signed_mutation<S: RequestSigner + ?Sized>(
 ///
 /// # Errors
 ///
-/// Returns `public_unavailable` when the seed rejects the repository or reports a
-/// final target failure, and `tool_verification_failed` for missing target evidence.
-/// Passes through registry protocol errors (`public_unavailable`,
-/// `tool_verification_failed`), deadline errors (`tool_failed`), cancellation
+/// Returns `public-unavailable` when the seed rejects the repository or reports a
+/// final target failure, and `tool-verification-failed` for missing target evidence.
+/// Passes through registry protocol errors (`public-unavailable`,
+/// `tool-verification-failed`), deadline errors (`tool-failed`), cancellation
 /// (`interrupted`), signing errors and fatal announcement errors.
 #[expect(
     clippy::too_many_lines,
@@ -673,8 +673,8 @@ pub fn confirm_add<S: RequestSigner + ?Sized>(
 ///
 /// # Errors
 ///
-/// Passes through registry reply errors (`public_unavailable`,
-/// `tool_verification_failed`), deadline errors (`tool_failed`) and cancellation
+/// Passes through registry reply errors (`public-unavailable`,
+/// `tool-verification-failed`), deadline errors (`tool-failed`) and cancellation
 /// (`interrupted`).
 pub fn lookup(
     client: &Client,
@@ -708,8 +708,8 @@ pub fn lookup(
 ///
 /// # Errors
 ///
-/// Passes through registry reply errors (`public_unavailable`,
-/// `tool_verification_failed`), deadline errors (`tool_failed`), cancellation
+/// Passes through registry reply errors (`public-unavailable`,
+/// `tool-verification-failed`), deadline errors (`tool-failed`), cancellation
 /// (`interrupted`) and authorization or signing errors.
 pub fn remove<S: RequestSigner + ?Sized>(
     client: &Client,
