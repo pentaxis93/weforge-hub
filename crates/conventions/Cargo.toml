@@ -6,7 +6,11 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-publish.workspace = true
+readme = "README.md"
+keywords = ["weforge", "cli", "exit-status", "signals"]
+categories = ["command-line-interface"]
+include = ["/src/", "/README.md", "/CHANGELOG.md", "/LICENSE"]
+publish = true
 
 [dependencies]
 serde.workspace = true

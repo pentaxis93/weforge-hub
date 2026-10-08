@@ -17,19 +17,19 @@ resolver = "3"
 edition = "2024"
 rust-version = "1.98.0"
 license = "MIT"
-repository = "https://seed.weforge.build/nodes/seed.weforge.build/rad:zyT4ocmuv2yx1aT2B9CQVwtVoFzr"
+repository = "https://weforge.build/nodes/seed.weforge.build/rad:zyT4ocmuv2yx1aT2B9CQVwtVoFzr"
 publish = false
 
 [workspace.dependencies]
 axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "tokio"] }
 base64ct = { version = "1.8", features = ["alloc"] }
 clap = { version = "4.5", features = ["derive"] }
-conventions = { package = "weforge-conventions", path = "crates/conventions" }
+conventions = { package = "weforge-conventions", version = "0.1.0", path = "crates/conventions" }
 getrandom = "0.3"
 git2 = { version = "0.21", default-features = false }
 radicle = { version = "0.25.1", default-features = false }
 registry = { path = "crates/registry" }
-registry-api = { package = "weforge-registry-api", path = "crates/registry-api" }
+registry-api = { package = "weforge-registry-api", version = "0.1.0", path = "crates/registry-api" }
 registry-core = { path = "crates/registry-core" }
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls-native-roots"] }
 rustix = { version = "1.1", default-features = false, features = ["std", "process"] }

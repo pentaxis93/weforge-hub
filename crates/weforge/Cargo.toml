@@ -1,11 +1,16 @@
 [package]
 name = "weforge"
 version = "0.1.0"
+description = "The weforge command: creates a project or adopts an existing Git project for WeForge and Radicle collaboration"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-publish.workspace = true
+readme = "README.md"
+keywords = ["weforge", "radicle", "git", "forge", "agents"]
+categories = ["command-line-utilities", "development-tools"]
+include = ["/src/", "/assets/", "/README.md", "/CHANGELOG.md", "/LICENSE"]
+publish = true
 
 [dependencies]
 clap.workspace = true

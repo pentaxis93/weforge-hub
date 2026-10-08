@@ -12,6 +12,7 @@ use sha2::{Digest as _, Sha256};
 
 mod macos;
 mod native;
+mod publish;
 
 const EXPECTED_RAD: &str = "rad 1.10.3 ";
 const EXPECTED_NODE: &str = "radicle-node 1.10.3 ";
@@ -40,7 +41,8 @@ where
     if arguments.next().as_deref() != Some(std::ffi::OsStr::new("qualify")) {
         return Err(concat!(
             "usage: cargo xtask qualify --rad-bin PATH --httpd-bin PATH, ",
-            "cargo xtask check-macos, or cargo xtask registry-native [TEST ARGUMENTS]"
+            "cargo xtask check-macos, cargo xtask check-publish [--build] [--offline], ",
+            "or cargo xtask registry-native [TEST ARGUMENTS]"
         )
         .to_owned());
     }
@@ -598,6 +600,9 @@ fn main() -> ExitCode {
     let mut arguments = std::env::args_os().skip(1);
     match arguments.next().as_deref() {
         Some(command) if command == OsStr::new("check-macos") => return macos::check(arguments),
+        Some(command) if command == OsStr::new("check-publish") => {
+            return publish::check(arguments);
+        }
         Some(command) if command == OsStr::new("registry-native") => {
             return native::registry(arguments);
         }

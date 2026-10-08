@@ -1,8 +1,8 @@
 # WeForge CLI roadmap
 
-WeForge CLI helps people and coding agents create repositories and bring existing
-Git projects into Radicle collaboration. It handles local setup, supplies shared
-collaboration guidance, and preserves the owner's history and unfinished work.
+WeForge CLI creates repositories and brings existing Git projects into Radicle
+collaboration. It handles local setup, supplies shared collaboration guidance,
+and preserves the owner's history and unfinished work.
 The [product specification](product-spec.md) defines the intended experience.
 
 ## Direction

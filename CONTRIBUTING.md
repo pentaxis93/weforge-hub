@@ -15,6 +15,8 @@ Contributions to the command should serve the intent in its
 - network access to `static.rust-lang.org` for the first run of
   `cargo xtask check-macos`, and a host `ar`, which a native C build toolchain
   provides;
+- network access to `index.crates.io` for `cargo xtask check-publish`, or its
+  `--offline` form;
 - OpenSSH `ssh-keygen` for the registry's signature tests and the `weforge`
   command's identity tests, plus `ssh-agent` for the command's tests;
 - pseudo-terminals, which the `weforge` command's prompt tests open;
@@ -41,6 +43,7 @@ cargo fmt --check
 cargo clippy --all-targets -- -D warnings
 cargo test
 cargo xtask check-macos
+cargo xtask check-publish
 ```
 
 The default suite covers the seed's libraries, CLI envelopes, reconciliation
@@ -67,6 +70,20 @@ version, `rustc --version` line and SHA-256 together, taking the line from the
 official release's `rustc --version` and the SHA-256 from the archive's
 published `.sha256` file; `xtask`'s tests fail until the pin matches the
 toolchain.
+
+`cargo xtask check-publish` answers whether `cargo publish` would succeed for
+the three packages this repository publishes to crates.io:
+`weforge-conventions`, `weforge-registry-api` and `weforge`. It uploads
+nothing. It checks each package's metadata and file list, then runs Cargo's
+publish dry run, which reads the crates.io index. Where there is no network,
+`cargo xtask check-publish --offline` works from Cargo's local copy of the
+index. It makes every check but one: it does not resolve the dependencies
+against the live crates.io index. A published package holds its `src/`,
+`README.md`, `CHANGELOG.md` and `LICENSE`, and the command's `assets/`; a new
+file elsewhere in one of those crates must stay out of its manifest's
+`include` list. The [release guide](docs/release.md) describes the check's
+`--build` form, the version policy and the release procedure. When a change
+alters what a published crate does, add it to that crate's `CHANGELOG.md`.
 
 ## Native suites
 

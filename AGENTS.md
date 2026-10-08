@@ -13,9 +13,11 @@ Checks, from the repository root:
     cargo clippy --all-targets -- -D warnings
     cargo test
     cargo xtask check-macos
+    cargo xtask check-publish
 
 Delivery: none from this repository. A change is done once its patch is merged
 to `main`. The seed at `seed.weforge.build` takes a revision when WeForge
 Operations (`rad:z3ndq6bqb61mu7hUwfwFjZDZNJEJb`) pins it, after the
 [release qualification](docs/compatibility.md#release-qualification). The
-`weforge` client has never been released and has no delivery yet.
+`weforge` client is released to crates.io by the procedure in
+[docs/release.md](docs/release.md), which has not yet been run.
