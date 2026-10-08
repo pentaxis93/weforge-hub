@@ -217,6 +217,13 @@ pub fn request() -> SetupRequest {
         ..Default::default()
     }
 }
+/// `weforge init` as automation runs it: JSON, no prompts.
+pub fn init_request() -> weforge::cli::InitRequest {
+    weforge::cli::InitRequest {
+        json: true,
+        ..Default::default()
+    }
+}
 pub fn json(out: &Output, exit: i32, code: &str) -> serde_json::Value {
     let value: serde_json::Value =
         serde_json::from_slice(&out.stdout).expect("one final JSON object");
@@ -493,7 +500,11 @@ fn fixture_rad_init(
 
 /// An independently initialized project; native tools remain isolated in Fixture.
 pub fn independent(f: &Fixture, committed: bool) -> PathBuf {
-    let path = f.parent.join("my-project");
+    independent_at(f, "my-project", committed)
+}
+
+pub fn independent_at(f: &Fixture, name: &str, committed: bool) -> PathBuf {
+    let path = f.parent.join(name);
     fs::create_dir(&path).unwrap();
     assert!(
         f.git(&path, &["init", "--template=", "--initial-branch=topic"])

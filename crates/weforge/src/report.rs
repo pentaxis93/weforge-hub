@@ -37,6 +37,8 @@ pub enum ErrorCode {
     UnverifiedEnvironment,
     UnownedRadicleRepository,
     ToolVerificationFailed,
+    UnsupportedRepository,
+    PermissionDenied,
 }
 impl ErrorCode {
     #[cfg(test)]
@@ -63,6 +65,8 @@ impl ErrorCode {
         Self::UnverifiedEnvironment,
         Self::UnownedRadicleRepository,
         Self::ToolVerificationFailed,
+        Self::UnsupportedRepository,
+        Self::PermissionDenied,
     ];
     #[must_use]
     pub fn as_str(self) -> &'static str {
@@ -89,6 +93,8 @@ impl ErrorCode {
             Self::UnverifiedEnvironment => "unverified-environment",
             Self::UnownedRadicleRepository => "unowned-radicle-repository",
             Self::ToolVerificationFailed => "tool-verification-failed",
+            Self::UnsupportedRepository => "unsupported-repository",
+            Self::PermissionDenied => "permission-denied",
         }
     }
 }
@@ -176,6 +182,10 @@ impl Error {
     pub(crate) fn owned(mut self, setup: &Setup) -> Self {
         self.path = Some(setup.path.clone());
         self.operation = Some(Box::new(setup.clone()));
+        self
+    }
+    pub(crate) fn with_path(mut self, path: PathBuf) -> Self {
+        self.path = Some(path);
         self
     }
     pub(crate) fn with_rid(mut self, rid: impl Into<String>) -> Self {
@@ -416,7 +426,7 @@ mod contract_tests {
         for code in ErrorCode::ALL {
             assert!(conventions::code::is_kebab(code.as_str()), "{code}");
         }
-        assert_eq!(ErrorCode::ALL.len(), 22);
+        assert_eq!(ErrorCode::ALL.len(), 24);
     }
 
     #[test]

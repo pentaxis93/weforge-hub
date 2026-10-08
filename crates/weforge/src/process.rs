@@ -1,6 +1,7 @@
 //! Bounded, argv-safe child execution. Output is captured. A native
 //! diagnostic reaches a report only where its caller names it, sanitized and
-//! bounded: `rad init`'s failure is the one such caller.
+//! bounded: the failures of `rad init` and of Git's commands are the callers
+//! that do.
 use crate::report::Error;
 use conventions::Stop;
 use std::{

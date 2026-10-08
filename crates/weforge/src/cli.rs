@@ -16,6 +16,27 @@ pub struct SetupRequest {
     pub json: bool,
     pub timeout: Option<String>,
 }
+/// What `weforge init` was asked to do.
+#[derive(Clone, Debug, Default)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent yes-or-no choices, each its own flag"
+)]
+pub struct InitRequest {
+    /// The project root, relative to the current directory; the current
+    /// directory when absent.
+    pub directory: Option<PathBuf>,
+    pub name: Option<String>,
+    pub description: Option<String>,
+    pub existing: Option<String>,
+    pub alias: Option<String>,
+    pub protect_key: bool,
+    pub no_install: bool,
+    pub no_startup: bool,
+    pub external_node: bool,
+    pub json: bool,
+    pub timeout: Option<String>,
+}
 #[derive(Clone, Debug)]
 pub struct RemoveRequest {
     pub rid: Option<String>,
