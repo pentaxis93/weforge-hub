@@ -124,6 +124,22 @@ impl Fixture {
             .output()
             .unwrap()
     }
+    /// Make the fixture's `rad <subcommand>` touch `rad_started(subcommand)`
+    /// and sleep, so a test can interrupt `init` while it runs. `"clean"`
+    /// hangs before the removal; `"clean-after"` hangs after it, so the
+    /// interruption lands between `rad clean` and the remote's removal.
+    pub fn hang_rad(&self, subcommand: &str) {
+        fs::write(self.home.join(format!(".test-rad-{subcommand}-hang")), "").unwrap();
+    }
+
+    /// Stop making `rad <subcommand>` hang.
+    pub fn release_rad(&self, subcommand: &str) {
+        fs::remove_file(self.home.join(format!(".test-rad-{subcommand}-hang"))).unwrap();
+    }
+
+    pub fn rad_started(&self, subcommand: &str) -> PathBuf {
+        self.home.join(format!(".test-rad-{subcommand}-started"))
+    }
 }
 
 pub fn script(path: &std::path::Path, body: &str) {
@@ -298,23 +314,23 @@ pub fn rad_fixture_script() -> String {
     format!(
         r#"if [ "$1" = --version ]; then echo 'rad 1.10.3'; exit 0; fi
 if [ "$1" = auth ]; then
+  if [ -f "$HOME/.test-rad-auth-hang" ]; then : > "$HOME/.test-rad-auth-started"; sleep 30; exit 1; fi
   test "$2" = --stdin && test "$3" = --alias || exit 2
   WEFORGE_FIXTURE_ALIAS="$4" {helper} --exact support::profile_child --ignored >/dev/null 2>&1
   exit $?
 fi
 if [ "$1" = init ]; then
-  test "$2" = --existing && test "$4" = --no-confirm && test "$5" = --set-upstream || exit 2
-  rid="${{3#rad:}}"
-  nid=$(cat "$RAD_HOME/.test-nid") || exit 1
-  branch=$(git symbolic-ref --short HEAD) || exit 1
-  git config remote.rad.url "rad://$rid" &&
-  git config remote.rad.pushurl "rad://$rid/$nid" &&
-  git config --add remote.rad.fetch '+refs/heads/*:refs/remotes/rad/*' &&
-  git config --add remote.rad.fetch '+refs/tags/*:refs/remotes/rad/tags/*' &&
-  git config push.default upstream &&
-  git config "branch.$branch.remote" rad &&
-  git config "branch.$branch.merge" "refs/heads/$branch"
-  exit $?
+  if [ -f "$HOME/.test-rad-init-hang" ]; then : > "$HOME/.test-rad-init-started"; sleep 30; exit 1; fi
+  printf '%s\n' "$@" > "$RAD_HOME/.test-rad-init-args" || exit 1
+  WEFORGE_FIXTURE_RAD_INIT=1 exec {helper} --exact support::rad_init_child --ignored --nocapture
+fi
+if [ "$1" = clean ]; then
+  if [ -f "$HOME/.test-rad-clean-hang" ]; then : > "$HOME/.test-rad-clean-started"; sleep 30; exit 1; fi
+  id=${{2#rad:}}; nid=$(cat "$RAD_HOME/.test-nid") || exit 1
+  if git -C "$RAD_HOME/storage/$id" show-ref --verify --quiet "refs/namespaces/$nid/refs/rad/sigrefs"; then exit 0; fi
+  rm -rf "$RAD_HOME/storage/$id"
+  if [ -f "$HOME/.test-rad-clean-after-hang" ]; then : > "$HOME/.test-rad-clean-after-started"; sleep 30; exit 1; fi
+  exit 0
 fi
 if [ "$1" = node ] && [ "$2" = status ]; then
   test -f "$RAD_HOME/.weforge-test-node-running" || exit 1
@@ -357,6 +373,122 @@ fn profile_child() {
         &alias,
         (!passphrase.is_empty()).then_some(passphrase),
     );
+}
+
+#[test]
+#[ignore = "subprocess entrypoint for the fixture's rad init"]
+fn rad_init_child() {
+    if std::env::var_os("WEFORGE_FIXTURE_RAD_INIT").is_none() {
+        return;
+    }
+    let profile = PathBuf::from(std::env::var_os("RAD_HOME").unwrap());
+    let args = fs::read_to_string(profile.join(".test-rad-init-args")).unwrap();
+    let args: Vec<&str> = args.lines().collect();
+    if let Err(message) = fixture_rad_init(&std::env::current_dir().unwrap(), &profile, &args) {
+        println!("✗ Error: {message}");
+        std::process::exit(1);
+    }
+}
+
+/// The fixture's `rad init`: the arguments `weforge` passes, and the
+/// refusals of rad 1.10.3 that its tests rely on.
+fn fixture_rad_init(
+    root: &std::path::Path,
+    profile: &std::path::Path,
+    args: &[&str],
+) -> Result<(), String> {
+    let mut name = None;
+    let mut description = String::new();
+    let mut existing = None;
+    let (mut public, mut no_confirm, mut seed, mut upstream) = (false, false, true, false);
+    let mut rest = args.iter().skip(1);
+    while let Some(arg) = rest.next() {
+        match *arg {
+            "--public" => public = true,
+            "--name" => name = rest.next().map(|v| (*v).to_owned()),
+            "--description" => {
+                description = rest.next().map(|v| (*v).to_owned()).unwrap_or_default();
+            }
+            "--existing" => existing = rest.next().map(|v| (*v).to_owned()),
+            "--no-confirm" => no_confirm = true,
+            "--no-seed" => seed = false,
+            "--set-upstream" | "-u" => upstream = true,
+            other => return Err(format!("unexpected argument '{other}' found")),
+        }
+    }
+    if !no_confirm {
+        return Err("the fixture's rad init runs only with --no-confirm".into());
+    }
+    let git = |args: &[&str]| {
+        Command::new("git")
+            .current_dir(root)
+            .args(args)
+            .output()
+            .map_err(|e| e.to_string())
+    };
+    let url = git(&["config", "--get", "remote.rad.url"])?;
+    if url.status.success() {
+        return Err(format!(
+            "repository is already initialized with remote {}",
+            String::from_utf8_lossy(&url.stdout).trim()
+        ));
+    }
+    let Some(rid) = existing else {
+        if !public {
+            return Err("the fixture's rad init creates only public repositories".into());
+        }
+        let name = name.ok_or("the fixture's rad init needs --name")?;
+        let visibility = radicle::identity::Visibility::Public;
+        return rad_init_with(
+            root,
+            profile,
+            profile,
+            &name,
+            &description,
+            visibility,
+            seed,
+        )
+        .map(|_| ());
+    };
+    let id = rid.trim_start_matches("rad:");
+    if !profile.join("storage").join(id).is_dir() {
+        return Err(format!("repository {rid} was not found in storage"));
+    }
+    let nid = fs::read_to_string(profile.join(".test-nid")).map_err(|e| e.to_string())?;
+    let mut settings = vec![
+        ("remote.rad.url".to_owned(), format!("rad://{id}")),
+        (
+            "remote.rad.pushurl".to_owned(),
+            format!("rad://{id}/{}", nid.trim()),
+        ),
+    ];
+    if upstream {
+        let head = git(&["symbolic-ref", "--short", "HEAD"])?;
+        let branch = String::from_utf8_lossy(&head.stdout).trim().to_owned();
+        settings.push(("push.default".into(), "upstream".into()));
+        settings.push((format!("branch.{branch}.remote"), "rad".into()));
+        settings.push((
+            format!("branch.{branch}.merge"),
+            format!("refs/heads/{branch}"),
+        ));
+    }
+    for (key, value) in settings {
+        if !git(&["config", &key, &value])?.status.success() {
+            return Err(format!("git config {key} failed"));
+        }
+    }
+    for refspec in [
+        "+refs/heads/*:refs/remotes/rad/*",
+        "+refs/tags/*:refs/remotes/rad/tags/*",
+    ] {
+        if !git(&["config", "--add", "remote.rad.fetch", refspec])?
+            .status
+            .success()
+        {
+            return Err("git config remote.rad.fetch failed".into());
+        }
+    }
+    Ok(())
 }
 
 /// An independently initialized project; native tools remain isolated in Fixture.
@@ -436,4 +568,154 @@ pub fn snapshot(path: &std::path::Path) -> std::collections::BTreeMap<PathBuf, (
     let mut out = std::collections::BTreeMap::new();
     visit(path, path, &mut out);
     out
+}
+
+/// What `rad init` does to create a repository, run in-process: the
+/// identity document and storage through `radicle::rad::init`, the seeding
+/// policy unless `seed` is false (`--no-seed`), and the upstream of the
+/// current branch, as rad 1.10.3 sets it. `signer` is the profile whose key
+/// becomes the delegate; `profile` is the profile whose storage receives it.
+/// Returns the RID.
+pub fn rad_init_with(
+    root: &std::path::Path,
+    profile: &std::path::Path,
+    signer: &std::path::Path,
+    name: &str,
+    description: &str,
+    visibility: radicle::identity::Visibility,
+    seed: bool,
+) -> Result<String, String> {
+    use radicle::{crypto::ssh::Keystore, profile::Home, storage::git::Storage};
+    let home = Home::load(profile).map_err(|e| e.to_string())?;
+    let signer_home = Home::load(signer).map_err(|e| e.to_string())?;
+    let passphrase = std::env::var("RAD_PASSPHRASE").ok().map(Into::into);
+    let key = radicle::crypto::SigningKey::load(&Keystore::new(&signer_home.keys()), passphrase)
+        .map_err(|e| e.to_string())?;
+    let alias = radicle::profile::Config::load(&signer_home.config())
+        .map_err(|e| e.to_string())?
+        .alias()
+        .clone();
+    let storage = Storage::open(
+        home.storage(),
+        radicle::git::UserInfo {
+            alias,
+            key: *radicle::crypto::Signer::public_key(&key),
+        },
+    )
+    .map_err(|e| e.to_string())?;
+    let repo = radicle::git::raw::Repository::open(root).map_err(|e| e.to_string())?;
+    let branch = repo
+        .head()
+        .map_err(|e| e.to_string())?
+        .shorthand()
+        .map_err(|e| e.to_string())?
+        .to_owned();
+    let (rid, _, _) = radicle::rad::init(
+        &repo,
+        name.parse().map_err(|e| format!("{e}"))?,
+        description,
+        radicle::git::fmt::RefString::try_from(branch.as_str()).map_err(|e| e.to_string())?,
+        visibility,
+        &key,
+        &storage,
+    )
+    .map_err(|e| e.to_string())?;
+    if seed {
+        home.policies_mut()
+            .map_err(|e| e.to_string())?
+            .seed(&rid, radicle::node::policy::Scope::All)
+            .map_err(|e| e.to_string())?;
+    }
+    for (key, value) in [
+        (format!("branch.{branch}.remote"), "rad".to_owned()),
+        (
+            format!("branch.{branch}.merge"),
+            format!("refs/heads/{branch}"),
+        ),
+        ("push.default".to_owned(), "upstream".to_owned()),
+    ] {
+        let status = Command::new("git")
+            .current_dir(root)
+            .args(["config", &key, &value])
+            .status()
+            .map_err(|e| e.to_string())?;
+        if !status.success() {
+            return Err(format!("git config {key} failed"));
+        }
+    }
+    Ok(rid.to_string())
+}
+
+/// A Radicle repository made from the Git repository at `root`, named after
+/// its directory, in `profile`'s storage with `signer`'s key as delegate.
+pub fn stored_project(
+    root: &std::path::Path,
+    profile: &std::path::Path,
+    signer: &std::path::Path,
+    visibility: radicle::identity::Visibility,
+    seed: bool,
+) -> String {
+    let name = root.file_name().unwrap().to_string_lossy().into_owned();
+    rad_init_with(root, profile, signer, &name, "", visibility, seed).unwrap()
+}
+
+/// Reduce the stored repository to what an interrupted `rad init` leaves
+/// after it has written the identity document and before it signs the refs:
+/// `nid`'s signed refs and the `main` branch refs where present go; the identity stays. (Observed with rad
+/// 1.10.3: `rad init` then refuses the directory with `attempt to
+/// reinitialize`, `rad init --existing` sets only the remote, and `git push
+/// rad` answers `remote repository … not found`.)
+pub fn remove_signed_refs(profile: &std::path::Path, rid: &str, nid: &str) {
+    let storage = profile.join("storage").join(rid.trim_start_matches("rad:"));
+    for reference in [
+        format!("refs/namespaces/{nid}/refs/rad/sigrefs"),
+        format!("refs/namespaces/{nid}/refs/heads/main"),
+        "refs/heads/main".to_owned(),
+    ] {
+        // A ref that is not there is not an error: the branch may be named
+        // otherwise, and this helper is about the signed refs.
+        let _ = Command::new("git")
+            .current_dir(&storage)
+            .args(["update-ref", "-d", &reference])
+            .status();
+    }
+}
+
+/// Damage an established repository: its identity refs go, this identity's
+/// signed refs stay. Not a state `rad init` leaves; what `init` must leave
+/// alone.
+pub fn remove_identity_refs(profile: &std::path::Path, rid: &str, nid: &str) {
+    let storage = profile.join("storage").join(rid.trim_start_matches("rad:"));
+    for reference in [
+        "refs/rad/id".to_owned(),
+        format!("refs/namespaces/{nid}/refs/rad/id"),
+        format!("refs/namespaces/{nid}/refs/rad/root"),
+    ] {
+        assert!(
+            Command::new("git")
+                .current_dir(&storage)
+                .args(["update-ref", "-d", &reference])
+                .status()
+                .unwrap()
+                .success(),
+            "{reference}"
+        );
+    }
+}
+
+/// Replace the stored repository by what an interrupted `rad init` leaves
+/// when it was killed inside `Repository::create`: a bare Git directory at
+/// the RID's path with no identity document.
+pub fn empty_storage_directory(profile: &std::path::Path, rid: &str) {
+    let storage = profile.join("storage").join(rid.trim_start_matches("rad:"));
+    if storage.exists() {
+        fs::remove_dir_all(&storage).unwrap();
+    }
+    assert!(
+        Command::new("git")
+            .args(["init", "-q", "--bare", storage.to_str().unwrap()])
+            .status()
+            .unwrap()
+            .success()
+    );
 }

@@ -1435,3 +1435,406 @@ fn tree_has_files(path: &Path) -> Result<bool, Error> {
     }
     Ok(false)
 }
+
+/// A Radicle repository in the profile's storage, as `weforge init` reads it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoredRepository {
+    /// The identity document's project name, description and default
+    /// branch: the inputs that, with the sole delegate, hash to the RID.
+    pub name: String,
+    pub description: String,
+    pub default_branch: String,
+    /// Whether the identity document makes the repository public.
+    pub public: bool,
+    /// The delegates' DIDs, `did:key:…`, in the document's order.
+    pub delegates: Vec<String>,
+    /// Whether the profile's key has signed refs in the repository. `rad init`
+    /// signs them last, so a repository this identity created and never
+    /// signed is one `rad init` did not finish.
+    pub signed: bool,
+}
+
+/// What the profile's storage holds at a RID.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StorageState {
+    /// No profile, or no directory for the RID.
+    Absent,
+    /// A directory for the RID that Git cannot open as a repository; the
+    /// detail is Git's message. Never an interrupted `rad init`, which
+    /// creates the Git repository first.
+    Unopenable(String),
+    /// A Git repository for the RID whose Radicle repository or identity
+    /// document cannot be read; the detail is the library's message.
+    /// `signed` is read through Git on its own: an interrupted creation has
+    /// no signed refs of this identity, damaged established storage has.
+    Unreadable {
+        detail: String,
+        signed: bool,
+    },
+    Present(StoredRepository),
+}
+
+/// The profile's identity as a DID, read from its public key without
+/// unlocking the key. `None` when there is no profile at `profile`.
+///
+/// # Errors
+///
+/// Returns `profile-partial` when the profile exists but its public key
+/// cannot be read.
+pub fn profile_did(profile: &Path) -> Result<Option<String>, Error> {
+    if !profile.try_exists().map_err(|_| partial())? {
+        return Ok(None);
+    }
+    let home = Home::load(profile).map_err(|_| partial())?;
+    let public = Keystore::new(&home.keys())
+        .public_key()
+        .map_err(|_| partial())?
+        .ok_or_else(partial)?;
+    Ok(Some(Did::from(public).to_string()))
+}
+
+/// Read `rid`'s identity document, and whether this profile's key has signed
+/// refs there, from the profile's storage.
+///
+/// # Errors
+///
+/// Returns `invalid-input` for an RID that is not canonical and
+/// `profile-partial` for an unreadable profile. A directory whose repository
+/// or identity document cannot be read is [`StorageState::Unreadable`], not
+/// an error: `init` decides what it means.
+pub fn stored_repository(profile: &Path, rid: &str) -> Result<StorageState, Error> {
+    let rid = parse_rid(rid)?;
+    if !profile.try_exists().map_err(|_| partial())? {
+        return Ok(StorageState::Absent);
+    }
+    let home = Home::load(profile).map_err(|_| partial())?;
+    let path = home
+        .storage()
+        .join(rid.to_string().trim_start_matches("rad:"));
+    if !path
+        .try_exists()
+        .map_err(|error| storage_error(&rid, error))?
+    {
+        return Ok(StorageState::Absent);
+    }
+    let key = Keystore::new(&home.keys())
+        .public_key()
+        .map_err(|_| partial())?
+        .ok_or_else(partial)?;
+    // This identity's signed refs, read through Git on their own, so that a
+    // repository whose Radicle layer cannot be read is still known to be
+    // signed or not.
+    let raw = match ::radicle::git::raw::Repository::open_bare(&path) {
+        Ok(raw) => raw,
+        Err(error) => return Ok(StorageState::Unopenable(error.to_string())),
+    };
+    let signed = match raw.find_reference(&format!("refs/namespaces/{key}/refs/rad/sigrefs")) {
+        Ok(_) => true,
+        Err(error) if error.code() == ::radicle::git::raw::ErrorCode::NotFound => false,
+        Err(error) => return Err(storage_error(&rid, error)),
+    };
+    drop(raw);
+    let repository = match Repository::open(&path, rid) {
+        Ok(repository) => repository,
+        Err(error) => {
+            return Ok(StorageState::Unreadable {
+                detail: error.to_string(),
+                signed,
+            });
+        }
+    };
+    let doc = match repository.identity_doc() {
+        Ok(doc) => doc.doc,
+        Err(error) => {
+            return Ok(StorageState::Unreadable {
+                detail: error.to_string(),
+                signed,
+            });
+        }
+    };
+    let project = match doc.project() {
+        Ok(project) => project,
+        Err(error) => {
+            return Ok(StorageState::Unreadable {
+                detail: error.to_string(),
+                signed,
+            });
+        }
+    };
+    Ok(StorageState::Present(StoredRepository {
+        name: project.name().to_string(),
+        description: project.description().to_string(),
+        default_branch: project.default_branch().to_string(),
+        public: matches!(doc.visibility(), Visibility::Public),
+        delegates: doc
+            .delegates()
+            .as_ref()
+            .iter()
+            .map(ToString::to_string)
+            .collect(),
+        signed,
+    }))
+}
+
+/// The RID `rad init --public` creates for a project with this name,
+/// description and default branch by the identity `did`: the object ID of the
+/// initial identity document, as `radicle::rad::init` and `Repository::init`
+/// compute it. Nothing in the document varies between runs.
+///
+/// # Errors
+///
+/// Returns `invalid-input` when the name, description or branch breaks
+/// Radicle's project rules, or `did` is not a `did:key:…`.
+pub fn would_be_rid(
+    name: &str,
+    description: &str,
+    default_branch: &str,
+    did: &str,
+) -> Result<String, Error> {
+    let invalid = |message: String| Error::new(crate::report::ErrorCode::InvalidInput, message);
+    let name = ::radicle::identity::project::ProjectName::from_str(name).map_err(|error| {
+        invalid(format!(
+            "{name:?} is not a valid Radicle repository name: {error}."
+        ))
+    })?;
+    let branch = ::radicle::git::fmt::RefString::try_from(default_branch).map_err(|error| {
+        invalid(format!(
+            "{default_branch:?} is not a valid branch name: {error}."
+        ))
+    })?;
+    let project = ::radicle::identity::project::Project::new(name, description.to_owned(), branch)
+        .map_err(|errors| {
+            invalid(format!(
+                "The repository's project payload is invalid: {}.",
+                errors
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ))
+        })?;
+    let did = Did::from_str(did).map_err(|_| invalid(format!("{did:?} is not a did:key.")))?;
+    let doc = ::radicle::identity::Doc::initial(project, did, Visibility::Public);
+    let (oid, _) = doc
+        .encode()
+        .map_err(|e| invalid(format!("The identity document cannot be encoded: {e}.")))?;
+    Ok(RepoId::from(oid).to_string())
+}
+
+/// Seed `rid` with scope `all`, as `rad seed <rid>` does, unless the node's
+/// policy already allows it. Returns whether the policy changed.
+///
+/// # Errors
+///
+/// Returns `invalid-input` for an RID that is not canonical, `profile-partial`
+/// for an unreadable profile, and `state-conflict` when the policy blocks
+/// `rid` or the policy store cannot be read or written.
+pub fn ensure_seeded(profile: &Path, rid: &str) -> Result<bool, Error> {
+    let rid = parse_rid(rid)?;
+    let home = Home::load(profile).map_err(|_| partial())?;
+    let mut store = home.policies_mut().map_err(|e| policy_error(&rid, e))?;
+    match store
+        .seed_policy(&rid)
+        .map_err(|e| policy_error(&rid, e))?
+        .map(|seed| seed.policy)
+    {
+        Some(policy::SeedingPolicy::Allow { .. }) => Ok(false),
+        Some(policy::SeedingPolicy::Block) => Err(Error::new(
+            crate::report::ErrorCode::StateConflict,
+            format!(
+                "The node's seeding policy blocks {rid}. Seed it with rad seed {rid}, then run weforge init again."
+            ),
+        )),
+        None => {
+            store
+                .seed(&rid, Scope::All)
+                .map_err(|e| policy_error(&rid, e))?;
+            Ok(true)
+        }
+    }
+}
+
+/// Check a repository name against Radicle's project-name rules.
+///
+/// # Errors
+///
+/// Returns `invalid-input` naming the rule the name breaks.
+pub fn validate_name(name: &str) -> Result<(), Error> {
+    ::radicle::identity::project::ProjectName::from_str(name)
+        .map(|_| ())
+        .map_err(|error| {
+            Error::new(
+                crate::report::ErrorCode::InvalidInput,
+                format!("{name:?} is not a valid Radicle repository name: {error}."),
+            )
+        })
+}
+
+/// Check a repository description against Radicle's project rules.
+///
+/// # Errors
+///
+/// Returns `invalid-input` when the description is longer than Radicle allows.
+pub fn validate_description(description: &str) -> Result<(), Error> {
+    if description.len() > ::radicle::identity::doc::MAX_STRING_LENGTH {
+        return Err(Error::new(
+            crate::report::ErrorCode::InvalidInput,
+            format!(
+                "A Radicle repository description is at most {} bytes.",
+                ::radicle::identity::doc::MAX_STRING_LENGTH
+            ),
+        ));
+    }
+    Ok(())
+}
+
+fn parse_rid(rid: &str) -> Result<RepoId, Error> {
+    registry_api::canonical_rid(rid)
+        .and_then(|rid| RepoId::from_str(&rid.to_string()).ok())
+        .ok_or_else(|| {
+            Error::new(
+                crate::report::ErrorCode::InvalidInput,
+                "Repository ID must be a canonical rad:z… identifier.",
+            )
+        })
+}
+
+fn storage_error(rid: &RepoId, error: impl std::fmt::Display) -> Error {
+    Error::new(
+        crate::report::ErrorCode::StateConflict,
+        format!(
+            "The Radicle storage of {rid} cannot be read: {error}. Inspect it with rad inspect {rid}."
+        ),
+    )
+}
+
+fn policy_error(rid: &RepoId, error: impl std::fmt::Display) -> Error {
+    Error::new(
+        crate::report::ErrorCode::StateConflict,
+        format!("The node's seeding policy for {rid} cannot be read or written: {error}."),
+    )
+}
+
+/// How long `rad init` may take: it pushes the current branch into storage.
+const RAD_INIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(600);
+/// How much of `rad init`'s own message a report carries.
+const RAD_INIT_MESSAGE_CHARS: usize = 500;
+
+/// Create a public Radicle repository from the Git repository at `root` with
+/// the native `rad init`. Its default branch is the current branch, as
+/// `rad init` chooses by default; it seeds the repository as `rad init` does.
+///
+/// # Errors
+///
+/// Returns `tool-failed` carrying `rad init`'s own message when it fails,
+/// `state-conflict` for a non-UTF-8 `rad` path, and passes through process
+/// errors (`missing-prerequisite`, `tool-failed`, `interrupted`).
+pub fn rad_init(
+    processes: &Processes,
+    rad: &Path,
+    root: &Path,
+    name: &str,
+    description: &str,
+    passphrase: Option<&str>,
+) -> Result<(), Error> {
+    run_rad_init(
+        processes,
+        rad,
+        root,
+        &[
+            "init",
+            "--public",
+            "--name",
+            name,
+            "--description",
+            description,
+            "--no-confirm",
+        ],
+        passphrase,
+    )
+}
+
+/// Attach the Git repository at `root` to `rid`, already in storage, with
+/// `rad init --existing`.
+///
+/// # Errors
+///
+/// As for [`rad_init`].
+pub fn rad_init_existing(
+    processes: &Processes,
+    rad: &Path,
+    root: &Path,
+    rid: &str,
+    passphrase: Option<&str>,
+) -> Result<(), Error> {
+    run_rad_init(
+        processes,
+        rad,
+        root,
+        &["init", "--existing", rid, "--no-confirm"],
+        passphrase,
+    )
+}
+
+/// Remove `rid` from the profile's storage as `rad clean <rid>` does: a
+/// repository this identity has not signed goes, one it has signed stays.
+/// `init` runs it on the repository an interrupted `rad init` left behind,
+/// before running `rad init` again.
+///
+/// # Errors
+///
+/// As for [`rad_init`], with `rad clean`'s own message.
+pub fn rad_clean(processes: &Processes, rad: &Path, root: &Path, rid: &str) -> Result<(), Error> {
+    run_rad_init(processes, rad, root, &["clean", rid, "--no-confirm"], None)
+}
+
+/// Report a failed native command's diagnostic from trimmed stderr when it is
+/// non-empty, otherwise from trimmed stdout, sanitized and bounded.
+fn run_rad_init(
+    processes: &Processes,
+    rad: &Path,
+    root: &Path,
+    args: &[&str],
+    passphrase: Option<&str>,
+) -> Result<(), Error> {
+    // The failure message names the subcommand, `rad init` or `rad clean`.
+    let command = format!("rad {}", args.first().copied().unwrap_or_default());
+    let program = rad.to_str().ok_or_else(|| {
+        Error::new(
+            crate::report::ErrorCode::StateConflict,
+            "Radicle path is not UTF-8.",
+        )
+    })?;
+    let output = match passphrase {
+        Some(passphrase) => processes.execute_with_variable(
+            root,
+            program,
+            args,
+            RAD_INIT_TIMEOUT,
+            std::ffi::OsStr::new("RAD_PASSPHRASE"),
+            std::ffi::OsStr::new(passphrase),
+        ),
+        None => processes.execute(root, program, args, RAD_INIT_TIMEOUT),
+    }?;
+    if output.status.success() {
+        return Ok(());
+    }
+    let stderr = output.stderr.trim();
+    let diagnostic = if stderr.is_empty() {
+        output.stdout.trim()
+    } else {
+        stderr
+    };
+    let message: String = crate::report::sanitize(diagnostic)
+        .chars()
+        .take(RAD_INIT_MESSAGE_CHARS)
+        .collect();
+    Err(Error::new(
+        crate::report::ErrorCode::ToolFailed,
+        if message.is_empty() {
+            format!("{command} failed ({}).", output.status)
+        } else {
+            format!("{command} failed: {message}")
+        },
+    ))
+}

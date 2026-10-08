@@ -1,5 +1,6 @@
-//! Bounded, argv-safe child execution. Output is captured; native diagnostics are
-//! never copied into reports (they can contain credentials or terminal escapes).
+//! Bounded, argv-safe child execution. Output is captured. A native
+//! diagnostic reaches a report only where its caller names it, sanitized and
+//! bounded: `rad init`'s failure is the one such caller.
 use crate::report::Error;
 use conventions::Stop;
 use std::{
@@ -16,6 +17,9 @@ use std::{
 pub struct ProcessOutput {
     pub status: ExitStatus,
     pub stdout: String,
+    /// What the command wrote to stderr, decoded lossily. Never copy it into
+    /// a report without `report::sanitize` and a length bound.
+    pub stderr: String,
 }
 pub struct Processes {
     pub(crate) tools: BTreeMap<String, std::path::PathBuf>,
@@ -295,7 +299,7 @@ impl Processes {
             ));
         };
         let mut stdout = Capture::new(stdout, true);
-        let mut stderr = Capture::new(stderr, false);
+        let mut stderr = Capture::new(stderr, true);
         if let Err(error) = stdout.nonblocking().and_then(|()| stderr.nonblocking()) {
             terminate(&mut child)?;
             return Err(Error::new(
@@ -350,6 +354,7 @@ impl Processes {
                 "Native output exceeded the capture limit; truncated output cannot be used as readback evidence.",
             ));
         }
+        let stderr = String::from_utf8_lossy(&stderr.bytes).into_owned();
         let bytes = stdout.bytes;
         let stdout = String::from_utf8(bytes).map_err(|_| {
             Error::new(
@@ -357,7 +362,11 @@ impl Processes {
                 format!("{program} returned non-UTF-8 output."),
             )
         })?;
-        Ok(ProcessOutput { status, stdout })
+        Ok(ProcessOutput {
+            status,
+            stdout,
+            stderr,
+        })
     }
 }
 
