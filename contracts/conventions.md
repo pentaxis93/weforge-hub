@@ -62,6 +62,12 @@ surrounding script.
   `--json` is given or when either stdin or stdout is not a terminal, and
   text otherwise.
 
+A diagnostic is `<program>: <reason>` on stderr. In the reason, every
+control character other than tab and line feed is written as `?`. A reason
+of several lines is written one line at a time, each as `<program>: <line>`;
+a line feed that ends the reason adds no line, and an empty reason is the
+single line `<program>: `.
+
 What happens when output cannot be written depends on what was being
 written.
 
@@ -87,7 +93,7 @@ Where a failure is reported follows from what the program has.
 | is a command with a result document | in that document, with an error code |
 | is a service | as a JSON event on stderr, `{"event":"<name>-failed", ...}`, where `<name>` is the service's name in its contract |
 | is a responder | on stderr as `<program>: <reason>`; its own contract says which failures, if any, it also answers on the connection |
-| is anything else | on stderr as one line, `<program>: <reason>` |
+| is anything else | on stderr as a diagnostic, `<program>: <reason>` |
 
 Every result document of one program carries failure in the same members,
 so a caller can read a failure without knowing which document it received.

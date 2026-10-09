@@ -54,13 +54,37 @@ pub fn event(document: &impl Serialize) -> io::Result<()> {
     stderr(&line(document)?)
 }
 
-/// Write the one-line diagnostic `<program>: <reason>` to stderr.
+fn diagnostic_text(program: &str, reason: &str) -> String {
+    let printable: String = reason
+        .chars()
+        .map(|character| {
+            if character.is_control() && character != '\t' && character != '\n' {
+                '?'
+            } else {
+                character
+            }
+        })
+        .collect();
+    let reason = printable.strip_suffix('\n').unwrap_or(&printable);
+    let mut text = String::new();
+    for line in reason.split('\n') {
+        text.push_str(program);
+        text.push_str(": ");
+        text.push_str(line);
+        text.push('\n');
+    }
+    text
+}
+
+/// Write a diagnostic to stderr, prefixing every reason line with `<program>: `.
+/// Control characters other than tab and line feed become `?`. A trailing
+/// line feed adds no line; an empty reason gives one prefixed empty line.
 ///
 /// # Errors
 ///
 /// Returns the write's error.
 pub fn diagnostic(program: &str, reason: &str) -> io::Result<()> {
-    stderr(&format!("{program}: {reason}\n"))
+    stderr(&diagnostic_text(program, reason))
 }
 
 /// The exit of a command whose result document was `written`, when it would
@@ -86,8 +110,24 @@ mod tests {
 
     use serde::Serialize;
 
-    use super::{finish, line};
+    use super::{diagnostic_text, finish, line};
     use crate::Exit;
+
+    #[test]
+    fn diagnostic_reasons_are_printable_and_each_line_is_prefixed() {
+        for (reason, expected) in [
+            ("plain", "p: plain\n"),
+            ("\u{1b}\r\u{7f}\u{85}", "p: ????\n"),
+            ("a\tb", "p: a\tb\n"),
+            ("a\nb\n", "p: a\np: b\n"),
+            ("a\r\nb", "p: a?\np: b\n"),
+            ("", "p: \n"),
+            ("\n", "p: \n"),
+            ("a\n\n", "p: a\np: \n"),
+        ] {
+            assert_eq!(diagnostic_text("p", reason), expected, "{reason:?}");
+        }
+    }
 
     #[derive(Serialize)]
     struct Document {

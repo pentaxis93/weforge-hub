@@ -32,7 +32,7 @@ is the authority. In short:
 | --- | --- |
 | `Exit` | The three ordinary exits. `main` may return it. |
 | `code::is_kebab` | Tests that a code has the contract's form. |
-| `output` | Writers for a result, an event and a diagnostic, and `finish`, which fails a command whose result could not be written. |
+| `output` | Writers for a result, an event and a diagnostic, and `finish`, which fails a command whose result could not be written. A diagnostic's reason is made printable, and each of its lines carries the program's prefix. |
 | `Stop` | Observes a stop request. A service polls it. |
 | `Ending` | A command's ending policy: it ends the command by the signal that interrupted it. |
 

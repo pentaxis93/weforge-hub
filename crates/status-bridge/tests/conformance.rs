@@ -69,6 +69,28 @@ fn a_usage_failure_exits_two_with_a_diagnostic_and_an_empty_stdout() {
 }
 
 #[test]
+fn a_multiline_usage_reason_is_printable_and_prefixed_on_every_line() {
+    let output = bridge().arg("--bad\nline\u{1b}[31m").output().unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stdout.is_empty());
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        stderr
+            .lines()
+            .all(|line| line.starts_with("radicle-status-bridge: ")),
+        "every diagnostic line must carry the program prefix: {stderr:?}"
+    );
+    assert!(
+        !stderr.as_bytes().contains(&0x1b),
+        "ESC must be made printable"
+    );
+    assert!(
+        stderr.contains("\nradicle-status-bridge: line?[31m"),
+        "the reason's second line must be its own prefixed line: {stderr:?}"
+    );
+}
+
+#[test]
 fn a_failure_is_one_line_naming_the_program_and_answers_nothing() {
     let (mut child, mut client) = connected();
     client.write_all(b"{\"command\":\"shutdown\"}\n").unwrap();
