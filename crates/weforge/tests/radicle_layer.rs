@@ -243,6 +243,17 @@ fn a_seeded_repository_keeps_its_scope() {
         )
         .unwrap();
     assert!(!adapter::ensure_seeded(&profile, &rid).unwrap());
+    assert_eq!(
+        home.policies_mut()
+            .unwrap()
+            .seed_policy(&rid.parse().unwrap())
+            .unwrap()
+            .unwrap()
+            .policy,
+        radicle::node::policy::SeedingPolicy::Allow {
+            scope: radicle::node::policy::Scope::Followed
+        }
+    );
 }
 
 #[test]
@@ -263,6 +274,15 @@ fn a_blocking_policy_is_left_for_its_owner() {
         error.message.contains(&format!("rad seed {rid}")),
         "{}",
         error.message
+    );
+    assert_eq!(
+        home.policies_mut()
+            .unwrap()
+            .seed_policy(&rid.parse().unwrap())
+            .unwrap()
+            .unwrap()
+            .policy,
+        radicle::node::policy::SeedingPolicy::Block
     );
 }
 
@@ -468,4 +488,35 @@ fn rad_clean_removes_an_unsigned_repository_and_keeps_a_signed_one() {
         format!("rad:{}", remote(&f, &root).trim_start_matches("rad://")),
         rid
     );
+}
+
+#[test]
+fn rad_init_failure_sanitizes_and_bounds_the_native_diagnostic() {
+    let cases = [
+        (
+            "printf '\\033[31mbad\\033[0m\\001\\r\\tline\\nnext\\n' >&2; exit 1".to_owned(),
+            "rad init failed: [31mbad[0m\tline\nnext".to_owned(),
+        ),
+        (
+            format!("printf '%s' '{}' >&2; exit 1", "λ".repeat(600)),
+            format!("rad init failed: {}", "λ".repeat(500)),
+        ),
+        (
+            "exit 7".to_owned(),
+            "rad init failed (exit status: 7).".to_owned(),
+        ),
+        (
+            "printf ' \\t\\n' >&2; printf 'fallback\\001\\r\\n'; exit 1".to_owned(),
+            "rad init failed: fallback".to_owned(),
+        ),
+    ];
+    for (body, expected) in cases {
+        let f = Fixture::new();
+        let root = independent(&f, true);
+        support::script(&rad(&f), &body);
+        let error =
+            adapter::rad_init(&processes(&f), &rad(&f), &root, "orchard", "", None).unwrap_err();
+        assert_eq!(error.code, "tool-failed");
+        assert_eq!(error.message, expected);
+    }
 }

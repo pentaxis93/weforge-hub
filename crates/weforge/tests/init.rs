@@ -2337,3 +2337,48 @@ fn completed_invocation_releases_locks_even_while_an_unrelated_child_runs() {
     let resumed = site.run(init_request());
     assert_eq!(resumed.unwrap().status, "ready");
 }
+
+#[test]
+fn a_non_delegate_is_told_what_registration_work_is_pending() {
+    for (registered, unverified, pending, recovery) in [
+        (false, true, "an add pending", "once the add completes"),
+        (false, false, "a removal pending", "Ask a delegate"),
+        (
+            true,
+            false,
+            "a restore pending",
+            "once the restore completes",
+        ),
+    ] {
+        let site = Site::new();
+        let bob_profile = site.f.temp.path().join("bob");
+        let bob = create_profile(&bob_profile, "bob", None);
+        let rid = stored_project(
+            &site.root,
+            &site.profile,
+            &bob_profile,
+            Visibility::Public,
+            true,
+        );
+        let config = fs::read(site.root.join(".git/config")).unwrap();
+        let node_config = fs::read(site.profile.join("config.json")).unwrap();
+        site.seed
+            .script(move |request| match request.method.as_str() {
+                "GET" => seed::plain(registered, Some(unverified)),
+                other => panic!("unexpected registry request {other}"),
+            });
+        let error = site.run(init_request()).unwrap_err();
+        assert_eq!(error.code, "permission-denied");
+        assert_eq!(error.exit(), conventions::Exit::Failed);
+        assert_eq!(error.report().rid.as_deref(), Some(rid.as_str()));
+        assert!(error.message.contains(pending), "{}", error.message);
+        assert!(error.recovery.contains(recovery), "{}", error.recovery);
+        assert!(error.message.contains(&bob.did), "{}", error.message);
+        assert_eq!(fs::read(site.root.join(".git/config")).unwrap(), config);
+        assert_eq!(
+            fs::read(site.profile.join("config.json")).unwrap(),
+            node_config
+        );
+        assert_eq!(site.seed.methods(), ["GET"]);
+    }
+}

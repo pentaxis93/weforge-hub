@@ -28,6 +28,7 @@ fn an_existing_identity_is_reused_and_its_options_are_ignored_with_warnings() {
     let local = local::ensure(&request, &mut f.env()).unwrap();
     assert_eq!(local.did, alice.did);
     assert!(!local.encrypted);
+    assert_eq!(local.signer, adapter::SignerState::Active);
     assert_eq!(
         local.warnings[..2],
         [
@@ -56,6 +57,8 @@ fn a_new_identity_takes_the_given_alias() {
         .unwrap();
     assert_eq!(created.alias, "alice");
     assert_eq!(local.did, created.did);
+    assert!(!local.encrypted);
+    assert_eq!(local.signer, adapter::SignerState::Active);
     assert!(!local.warnings.iter().any(|w| w.starts_with("re-init")));
 }
 
@@ -140,6 +143,7 @@ fn an_existing_identity_is_reused_before_any_tool_effect() {
     let local = local::ensure(&request, &mut env).unwrap();
 
     assert_eq!(local.did, identity.did);
+    assert_eq!(local.signer, adapter::SignerState::Active);
 }
 
 #[test]
@@ -242,6 +246,7 @@ test "$RAD_PASSPHRASE" = disposable-passphrase || exit 7
             .any(|w| w.contains("each login") && w.contains("passphrase"))
     );
     assert!(profile.join(".credential-present").is_file());
+    assert_eq!(local.signer, adapter::SignerState::Active);
 }
 
 #[test]
@@ -427,6 +432,8 @@ exec /usr/bin/git "$@""#,
 exit 9"#,
     );
     let bin = f.temp.path().join("weforge-tools");
+    let selected_git = bin.join("git");
+    support::executable(&selected_git, "exec /usr/bin/git \"$@\"");
     let base = fs::read_to_string(bin.join("rad")).unwrap();
     test_fixture::write_executable(
         &bin.join("rad"),
@@ -457,7 +464,12 @@ exit 9"#,
         !f.home.join(".wrong-node").exists(),
         "native helper PATH must select the validated node"
     );
-    result.unwrap();
+    let local = result.unwrap();
+    assert_eq!(local.tools["git"], fs::canonicalize(selected_git).unwrap());
+    assert_eq!(
+        local.tools["radicle-node"],
+        fs::canonicalize(bin.join("radicle-node")).unwrap()
+    );
 }
 
 #[test]
@@ -538,6 +550,7 @@ fn a_protected_key_signs_through_a_bounded_agent() {
     request.no_startup = true;
     let local = local::ensure(&request, &mut env).unwrap();
 
+    assert_eq!(local.signer, adapter::SignerState::Active);
     assert_eq!(local.artifact_downloads, ArtifactDownloads::NotRunning);
     assert!(
         local.warnings.iter().any(|warning| {

@@ -993,9 +993,19 @@ fn remove_rad_remote(root: &Path, env: &Environment) -> Result<(), Error> {
     Ok(())
 }
 
+/// When the registry's answer is due, `env.seed_timeout` from now.
+fn registration_deadline(env: &Environment) -> Result<Instant, Error> {
+    Instant::now().checked_add(env.seed_timeout).ok_or_else(|| {
+        Error::new(
+            ErrorCode::InvalidInput,
+            "The registration timeout is too large.",
+        )
+    })
+}
+
 /// A non-delegate cannot register the repository. Registered: the registry's
-/// status, and only the local layers remain. Not registered:
-/// `permission-denied`, with nothing changed.
+/// status, and only the local layers remain. Not registered, or with work
+/// pending: `permission-denied`, with nothing changed.
 fn not_a_delegate(
     observation: &Observation,
     config: &RegistryConfig,
@@ -1005,27 +1015,34 @@ fn not_a_delegate(
     let rid = observation.radicle.rid().unwrap_or_default().to_owned();
     let client = Client::new(config)?;
     // A status read unanswered at the timeout is resumable like any other.
-    let status = flow::lookup(
-        &client,
-        &rid,
-        &env.processes,
-        Instant::now() + env.seed_timeout,
-    )
-    .map_err(|stop| match stop {
-        flow::Stop::Resumable(error) => error.with_rid(&rid).with_resume(resume.clone()),
-        flow::Stop::Failed(error) => error.with_rid(&rid),
-    })?;
+    let deadline = registration_deadline(env)?;
+    let status =
+        flow::lookup(&client, &rid, &env.processes, deadline).map_err(|stop| match stop {
+            flow::Stop::Resumable(error) => error.with_rid(&rid).with_resume(resume.clone()),
+            flow::Stop::Failed(error) => error.with_rid(&rid),
+        })?;
     if status.registered && status.pending.is_none() {
         return Ok(status);
     }
+    // The registry's pending work is an add when it has a requester, and
+    // otherwise a removal or, for a registered repository, a restore.
+    let (registration, settling) = match &status.pending {
+        None => ("is not registered with WeForge", None),
+        Some(pending) if pending.unverified => ("has an add pending with WeForge", Some("add")),
+        Some(_) if status.registered => ("has a restore pending with WeForge", Some("restore")),
+        Some(_) => ("has a removal pending with WeForge", None),
+    };
     let mut error = Error::new(
         ErrorCode::PermissionDenied,
         format!(
-            "{rid} is not registered with WeForge, and only its delegates can register it: {}. This profile's identity is not one of them.",
+            "{rid} {registration}, and only its delegates can register it: {}. This profile's identity is not one of them.",
             observation.delegates.join(", ")
         ),
     );
-    error.recovery = "Ask a delegate to run weforge init in their copy of the repository.".into();
+    error.recovery = match settling {
+        Some(work) => format!("Run weforge init again once the {work} completes."),
+        None => "Ask a delegate to run weforge init in their copy of the repository.".into(),
+    };
     Err(error.with_rid(&rid))
 }
 
@@ -1050,14 +1067,7 @@ fn register(
     )?;
     let client = Client::new(config)?;
     env.processes.check_cancelled()?;
-    let deadline = Instant::now()
-        .checked_add(env.seed_timeout)
-        .ok_or_else(|| {
-            Error::new(
-                ErrorCode::InvalidInput,
-                "The registration timeout is too large.",
-            )
-        })?;
+    let deadline = registration_deadline(env)?;
     // The signer is made at the first add, so a registered repository, or
     // one whose add is already pending, needs no key.
     let signer = || {
@@ -1149,5 +1159,36 @@ pub fn resume(request: &InitRequest, env: &Environment) -> Resume {
     Resume {
         cwd: env.cwd.clone(),
         argv,
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_non_delegates_overflowing_registration_deadline_is_invalid_input() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut env = Environment::new(temp.path().to_owned(), temp.path().to_owned());
+        env.seed_timeout = std::time::Duration::MAX;
+        let config = RegistryConfig::new(
+            "http://127.0.0.1:9/registry/v1",
+            registry::config::PRODUCTION_SEED_NID,
+            "127.0.0.1:8776",
+        )
+        .unwrap();
+        let observation = Observation {
+            radicle: Radicle::Present("rad:z3gqcJUoA1n9HaHKufZs5FCSGazv5".into()),
+            delegate: false,
+            delegates: vec![],
+            warnings: vec![],
+        };
+        let resume = Resume {
+            cwd: temp.path().to_owned(),
+            argv: vec![],
+        };
+        let error = not_a_delegate(&observation, &config, &env, &resume).unwrap_err();
+        assert_eq!(error.code, ErrorCode::InvalidInput);
     }
 }

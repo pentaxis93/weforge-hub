@@ -72,6 +72,20 @@ impl Fixture {
         env.registry = Some(fixture_registry());
         env
     }
+    /// Point the built command's registry configuration at `config`.
+    pub fn use_registry(&self, config: &RegistryConfig) {
+        fs::write(
+            self.registry_config(),
+            serde_json::json!({
+                "version": 1,
+                "url": config.url(),
+                "seed_nid": config.seed_nid(),
+                "seed_address": config.seed_address(),
+            })
+            .to_string(),
+        )
+        .unwrap();
+    }
     pub fn registry_config(&self) -> PathBuf {
         self.temp.path().join("registry.json")
     }
@@ -723,22 +737,5 @@ pub fn local_request() -> weforge::local::LocalRequest {
         alias: Some("alice".into()),
         json: true,
         ..Default::default()
-    }
-}
-
-impl Fixture {
-    /// Point the built command's registry configuration at `config`.
-    pub fn use_registry(&self, config: &RegistryConfig) {
-        fs::write(
-            self.registry_config(),
-            serde_json::json!({
-                "version": 1,
-                "url": config.url(),
-                "seed_nid": config.seed_nid(),
-                "seed_address": config.seed_address(),
-            })
-            .to_string(),
-        )
-        .unwrap();
     }
 }
