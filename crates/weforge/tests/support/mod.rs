@@ -126,8 +126,7 @@ impl Fixture {
 }
 
 pub fn script(path: &std::path::Path, body: &str) {
-    fs::write(path, format!("#!/bin/sh\n{body}\n")).unwrap();
-    fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+    test_fixture::write_executable(path, &format!("#!/bin/sh\n{body}\n"));
 }
 
 /// Marks a fake artifact daemon as running for the profile in `$RAD_HOME`.
@@ -174,8 +173,7 @@ exit 1"#
 
 pub fn artifact_tools_at(dir: &std::path::Path, version: &str) {
     for name in ["rad-artifact", "rad-artifact-node"] {
-        fs::write(dir.join(name), artifact_script(name, version)).unwrap();
-        fs::set_permissions(dir.join(name), fs::Permissions::from_mode(0o700)).unwrap();
+        test_fixture::write_executable(&dir.join(name), &artifact_script(name, version));
     }
 }
 
@@ -237,12 +235,10 @@ pub fn git_wrapper(f: &Fixture, body: &str) -> Environment {
         .unwrap();
     let bin = f.temp.path().join("bin");
     fs::create_dir(&bin).unwrap();
-    fs::write(
-        bin.join("git"),
-        format!("#!/bin/sh\n{body}\nexec \"$REAL_GIT\" \"$@\"\n"),
-    )
-    .unwrap();
-    fs::set_permissions(bin.join("git"), fs::Permissions::from_mode(0o700)).unwrap();
+    test_fixture::write_executable(
+        &bin.join("git"),
+        &format!("#!/bin/sh\n{body}\nexec \"$REAL_GIT\" \"$@\"\n"),
+    );
     let mut env = f.env();
     env.processes
         .variables

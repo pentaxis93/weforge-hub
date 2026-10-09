@@ -162,7 +162,6 @@ mod tests {
     use crate::process::Processes;
     use std::{
         collections::BTreeMap,
-        os::unix::fs::PermissionsExt,
         time::{Duration, Instant},
     };
 
@@ -190,15 +189,14 @@ mod tests {
         let profile = temp.path();
         let status = profile.join("rad-artifact");
         let daemon = profile.join("rad-artifact-node");
-        std::fs::write(&status, "#!/bin/sh\nif [ \"$1\" = node ] && [ \"$2\" = status ]; then exec sleep 5; fi\nexit 1\n").unwrap();
-        std::fs::write(
+        test_fixture::write_executable(
+            &status,
+            "#!/bin/sh\nif [ \"$1\" = node ] && [ \"$2\" = status ]; then exec sleep 5; fi\nexit 1\n",
+        );
+        test_fixture::write_executable(
             &daemon,
             "#!/bin/sh\necho $$ > \"$RAD_HOME/daemon.pid\"\nexec sleep 30\n",
-        )
-        .unwrap();
-        for path in [&status, &daemon] {
-            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
-        }
+        );
         let mut processes = Processes::new(profile);
         processes
             .variables

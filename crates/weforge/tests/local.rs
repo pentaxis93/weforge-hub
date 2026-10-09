@@ -262,15 +262,14 @@ exit 1"#
         ),
     );
     let status = fs::read_to_string(tools.join("rad-artifact")).unwrap();
-    fs::write(
-        tools.join("rad-artifact"),
-        status.replacen(
+    test_fixture::write_executable(
+        &tools.join("rad-artifact"),
+        &status.replacen(
             "#!/bin/sh\n",
             "#!/bin/sh\nif [ -n \"$RAD_PASSPHRASE\" ]; then exit 91; fi\n",
             1,
         ),
-    )
-    .unwrap();
+    );
     support::executable(
         &tools.join("radicle-node"),
         r#"if [ "$1" = --version ]; then echo 'radicle-node 1.10.3'; exit 0; fi
@@ -429,14 +428,13 @@ exit 9"#,
     );
     let bin = f.temp.path().join("weforge-tools");
     let base = fs::read_to_string(bin.join("rad")).unwrap();
-    fs::write(
-        bin.join("rad"),
-        base.replace(
+    test_fixture::write_executable(
+        &bin.join("rad"),
+        &base.replace(
             ": > \"$RAD_HOME/.weforge-test-node-running\"; exit 0;",
             "radicle-node --fixture-start; exit $?;",
         ),
-    )
-    .unwrap();
+    );
     support::executable(
         &bin.join("radicle-node"),
         r#"if [ "$1" = --version ]; then echo 'radicle-node 1.10.3'; exit 0; fi
@@ -466,7 +464,7 @@ exit 9"#,
 fn startup_succeeds_on_a_rerun_once_the_manager_is_available() {
     let f = support::Fixture::new();
     let manager = f.temp.path().join("weforge-tools/systemctl");
-    let good = fs::read(&manager).unwrap();
+    let good = fs::read_to_string(&manager).unwrap();
     support::executable(&manager, "exit 1");
     assert_eq!(
         local::ensure(&local_request(), &mut f.env())
@@ -474,7 +472,7 @@ fn startup_succeeds_on_a_rerun_once_the_manager_is_available() {
             .code,
         "startup-unavailable"
     );
-    fs::write(&manager, good).unwrap();
+    test_fixture::write_executable(&manager, &good);
     assert!(local::ensure(&local_request(), &mut f.env()).is_ok());
 }
 

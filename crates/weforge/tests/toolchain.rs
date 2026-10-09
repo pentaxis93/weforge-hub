@@ -466,7 +466,7 @@ fn managed_artifact_reuse_rejects_a_modified_binary() {
     let manifest = fake_manifest(&home);
     install(&home, &manifest).unwrap();
     let binary = managed(&home).join("bin/rad-artifact-node");
-    fs::write(&binary, b"#!/bin/sh\necho modified\n").unwrap();
+    test_fixture::write_executable(&binary, "#!/bin/sh\necho modified\n");
 
     let error = install(&home, &manifest).unwrap_err();
     assert_eq!(error.code, "tool-verification-failed");

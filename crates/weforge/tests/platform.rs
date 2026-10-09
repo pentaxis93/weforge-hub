@@ -1088,3 +1088,21 @@ fn protected_start_cancellation_stops_owned_descendants() {
         "cancelled node startup must stop owned descendants as well as its direct child"
     );
 }
+
+#[test]
+fn fixture_scripts_execute_during_parallel_writes_and_spawns() {
+    std::thread::scope(|scope| {
+        for _ in 0..8 {
+            scope.spawn(|| {
+                let temp = tempfile::tempdir().unwrap();
+                let executable = temp.path().join("fixture script");
+                for _ in 0..25 {
+                    support::script(&executable, "printf fixture-ok");
+                    let output = std::process::Command::new(&executable).output().unwrap();
+                    assert!(output.status.success());
+                    assert_eq!(output.stdout, b"fixture-ok");
+                }
+            });
+        }
+    });
+}

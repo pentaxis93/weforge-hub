@@ -10,7 +10,11 @@ export CARGO_BUILD_JOBS=2
 Run `cargo test -p weforge` from the repository root for the command's default
 suite, covering `init`, the local environment, tools and removal; `cargo test`
 there runs it together with the seed's suites. It uses isolated homes, fake
-native commands, real Git and native Radicle library types.
+native commands, real Git and native Radicle library types. Write a fake
+command with `test_fixture::write_executable`, directly or through the
+helpers in `tests/support`: it writes in a child process, so a test running
+in parallel cannot fork while holding the file open for writing, which would
+make the command fail to start with "text file busy".
 Tests marked ignored need explicit native prerequisites; a default-suite pass
 does not exercise them.
 

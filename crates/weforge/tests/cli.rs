@@ -451,7 +451,6 @@ fn runner_starts_the_artifact_daemon_when_it_starts_the_node() {
 
 #[test]
 fn runner_without_saved_artifact_paths_still_runs_the_node() {
-    use std::os::unix::fs::PermissionsExt;
     let f = Fixture::new();
     let profile = f.home.join(".radicle");
     support::create_profile(&profile, "alice", None);
@@ -465,8 +464,10 @@ fn runner_without_saved_artifact_paths_still_runs_the_node() {
         .paths;
     weforge::node::save_runner_tools(&f.home, &fs::canonicalize(&profile).unwrap(), &five).unwrap();
     let bin = f.temp.path().join("weforge-tools");
-    fs::write(bin.join("radicle-node"), "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'radicle-node 1.10.3'; exit 0; fi\n: > \"$RAD_HOME/.taken-over\"\n").unwrap();
-    fs::set_permissions(bin.join("radicle-node"), fs::Permissions::from_mode(0o700)).unwrap();
+    test_fixture::write_executable(
+        &bin.join("radicle-node"),
+        "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'radicle-node 1.10.3'; exit 0; fi\n: > \"$RAD_HOME/.taken-over\"\n",
+    );
     let out = env
         .processes
         .execute(
@@ -523,7 +524,6 @@ fn second_runner_for_a_profile_reports_busy() {
 
 #[test]
 fn runner_with_outdated_saved_artifact_pair_still_runs_the_node() {
-    use std::os::unix::fs::PermissionsExt;
     let f = Fixture::new();
     let profile = f.home.join(".radicle");
     support::create_profile(&profile, "alice", None);
@@ -541,8 +541,10 @@ fn runner_with_outdated_saved_artifact_pair_still_runs_the_node() {
     weforge::node::save_runner_tools(&f.home, &fs::canonicalize(&profile).unwrap(), &saved)
         .unwrap();
     support::artifact_tools_at(&pair, "0.21.0");
-    fs::write(pair.join("radicle-node"), "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'radicle-node 1.10.3'; exit 0; fi\n: > \"$RAD_HOME/.taken-over\"\n").unwrap();
-    fs::set_permissions(pair.join("radicle-node"), fs::Permissions::from_mode(0o700)).unwrap();
+    test_fixture::write_executable(
+        &pair.join("radicle-node"),
+        "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'radicle-node 1.10.3'; exit 0; fi\n: > \"$RAD_HOME/.taken-over\"\n",
+    );
     let out = f
         .command()
         .env("PATH", tool_path)
@@ -566,24 +568,24 @@ fn runner_with_outdated_saved_artifact_pair_still_runs_the_node() {
 
 #[test]
 fn protected_runner_keeps_passphrase_out_of_artifact_status_probe() {
-    use std::os::unix::fs::PermissionsExt;
     let f = Fixture::new();
     let profile = f.home.join(".radicle");
     support::create_profile(&profile, "alice", Some("runner-secret"));
     let bin = f.temp.path().join("weforge-tools");
     let artifact = bin.join("rad-artifact");
     let script = fs::read_to_string(&artifact).unwrap();
-    fs::write(
+    test_fixture::write_executable(
         &artifact,
-        script.replacen(
+        &script.replacen(
             "#!/bin/sh\n",
             "#!/bin/sh\nif [ \"$1\" = node ] && [ \"$2\" = status ] && [ -n \"$RAD_PASSPHRASE\" ]; then : > \"$RAD_HOME/.status-saw-passphrase\"; fi\n",
             1,
         ),
-    )
-    .unwrap();
-    fs::write(bin.join("radicle-node"), "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'radicle-node 1.10.3'; exit 0; fi\ntest \"$RAD_PASSPHRASE\" = runner-secret || exit 7\n: > \"$RAD_HOME/.taken-over\"\n").unwrap();
-    fs::set_permissions(bin.join("radicle-node"), fs::Permissions::from_mode(0o700)).unwrap();
+    );
+    test_fixture::write_executable(
+        &bin.join("radicle-node"),
+        "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'radicle-node 1.10.3'; exit 0; fi\ntest \"$RAD_PASSPHRASE\" = runner-secret || exit 7\n: > \"$RAD_HOME/.taken-over\"\n",
+    );
     let out = f
         .command()
         .env("PATH", explicit_tool_path(&f))
@@ -603,16 +605,17 @@ fn protected_runner_keeps_passphrase_out_of_artifact_status_probe() {
 
 #[test]
 fn cli_preserves_session_environment_for_user_manager_and_git() {
-    use std::os::unix::fs::PermissionsExt;
     let f = Fixture::new();
     independent(&f, true);
     let bin = f.temp.path().join("weforge-tools");
     let manager = bin.join("systemctl");
     let original = fs::read_to_string(&manager).unwrap();
-    fs::write(&manager, original.replacen("#!/bin/sh\n", "#!/bin/sh\n test \"$XDG_RUNTIME_DIR\" = /test/runtime || exit 71\n test \"$DBUS_SESSION_BUS_ADDRESS\" = unix:path=/test/bus || exit 72\n", 1)).unwrap();
+    test_fixture::write_executable(&manager, &original.replacen("#!/bin/sh\n", "#!/bin/sh\n test \"$XDG_RUNTIME_DIR\" = /test/runtime || exit 71\n test \"$DBUS_SESSION_BUS_ADDRESS\" = unix:path=/test/bus || exit 72\n", 1));
     let git = bin.join("git");
-    fs::write(&git, "#!/bin/sh\nif [ \"$1\" != --version ]; then test \"$SSH_AUTH_SOCK\" = /test/agent || exit 73; fi\nexec /usr/bin/git \"$@\"\n").unwrap();
-    fs::set_permissions(git, fs::Permissions::from_mode(0o700)).unwrap();
+    test_fixture::write_executable(
+        &git,
+        "#!/bin/sh\nif [ \"$1\" != --version ]; then test \"$SSH_AUTH_SOCK\" = /test/agent || exit 73; fi\nexec /usr/bin/git \"$@\"\n",
+    );
     let out = f
         .command()
         .env("XDG_RUNTIME_DIR", "/test/runtime")
@@ -674,14 +677,13 @@ fn protected_runner_declines_without_passphrase_and_reports_unlock() {
 
 #[test]
 fn runner_monitors_reused_node_and_takes_over_only_after_it_stops() {
-    use std::os::unix::fs::PermissionsExt;
     let f = Fixture::new();
     let profile = f.home.join(".radicle");
     let info = support::create_profile(&profile, "alice", None);
     let bin = f.temp.path().join("weforge-tools");
-    fs::write(
-        bin.join("rad"),
-        format!(
+    test_fixture::write_executable(
+        &bin.join("rad"),
+        &format!(
             r#"#!/bin/sh
 if [ "$1" = --version ]; then echo 'rad 1.10.3'; exit 0; fi
 if [ ! -f "$RAD_HOME/.probed" ]; then : > "$RAD_HOME/.probed"; echo '{}'; exit 0; fi
@@ -689,10 +691,11 @@ exit 1
 "#,
             info.did.strip_prefix("did:key:").unwrap()
         ),
-    )
-    .unwrap();
-    fs::write(bin.join("radicle-node"), "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'radicle-node 1.10.3'; exit 0; fi\n: > \"$RAD_HOME/.taken-over\"\n").unwrap();
-    fs::set_permissions(bin.join("radicle-node"), fs::Permissions::from_mode(0o700)).unwrap();
+    );
+    test_fixture::write_executable(
+        &bin.join("radicle-node"),
+        "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'radicle-node 1.10.3'; exit 0; fi\n: > \"$RAD_HOME/.taken-over\"\n",
+    );
     let out = f
         .env()
         .processes
@@ -716,18 +719,15 @@ exit 1
 
 #[test]
 fn runner_validates_tools_before_executing_them() {
-    use std::os::unix::fs::PermissionsExt;
     let f = Fixture::new();
     let profile = f.home.join(".radicle");
     support::create_profile(&profile, "alice", None);
     let earlier = f.temp.path().join("bad-tools");
     fs::create_dir(&earlier).unwrap();
-    fs::write(earlier.join("radicle-node"), "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'radicle-node 0.1.0'; exit 0; fi\n: > \"$HOME/.wrong-runner\"\nexit 9\n").unwrap();
-    fs::set_permissions(
-        earlier.join("radicle-node"),
-        fs::Permissions::from_mode(0o700),
-    )
-    .unwrap();
+    test_fixture::write_executable(
+        &earlier.join("radicle-node"),
+        "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'radicle-node 0.1.0'; exit 0; fi\n: > \"$HOME/.wrong-runner\"\nexit 9\n",
+    );
     let out = f
         .command()
         .env(
@@ -813,17 +813,14 @@ fn stalled_agent_obeys_cancellation() {
 
 #[test]
 fn init_discovery_uses_a_validated_git() {
-    use std::os::unix::fs::PermissionsExt;
     let f = Fixture::new();
     let root = independent(&f, true);
     let bin = f.temp.path().join("bad-init-tools");
     fs::create_dir(&bin).unwrap();
-    fs::write(
-        bin.join("git"),
+    test_fixture::write_executable(
+        &bin.join("git"),
         "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'git version 2.0.0'; exit 0; fi\nexit 9\n",
-    )
-    .unwrap();
-    fs::set_permissions(bin.join("git"), fs::Permissions::from_mode(0o700)).unwrap();
+    );
     let out = f
         .command()
         .current_dir(&root)

@@ -2197,7 +2197,7 @@ fn init_with_parked_git(f: &Fixture) -> (std::process::Child, i32) {
         "\"$REAL_GIT\"",
         &weforge::report::shell_quote(real_git.to_str().unwrap()),
     );
-    fs::write(wrapper, script).unwrap();
+    test_fixture::write_executable(&wrapper, &script);
     let mut child = f
         .command()
         .envs(&env.processes.variables)
