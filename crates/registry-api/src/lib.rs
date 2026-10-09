@@ -30,7 +30,7 @@ pub use reply::{
     Added, ChallengeReply, Delegate, ErrorDetail, ErrorReply, Pending, Policy, Removed, Scope,
     Seeding, Status, TargetResult, Verification,
 };
-pub use request::{Action, Challenge, InvalidChallenge, TargetQuery, signed_text};
+pub use request::{Action, Challenge, InvalidChallenge, signed_text};
 pub use signature::{BadSignature, SignError, sign, verify};
 
 /// Every registry path starts with this prefix.
@@ -47,9 +47,6 @@ pub const MAX_AUTHORIZATION_BYTES: usize = 2048;
 
 /// How long an issued challenge stays valid; also its `expires_in`.
 pub const CHALLENGE_LIFETIME: Duration = Duration::from_secs(60);
-
-/// The largest status query string a server accepts, in bytes.
-pub const MAX_QUERY_BYTES: usize = 16 * 1024;
 
 /// The path that issues challenges: `/registry/v1/challenges`.
 #[must_use]

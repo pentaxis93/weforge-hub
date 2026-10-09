@@ -143,11 +143,11 @@ impl Service {
         (response.status, response.json())
     }
 
-    fn status(&self, rid: &str, query: &str) -> Value {
+    fn status(&self, rid: &str) -> Value {
         let response = http(
             self.address,
             "GET",
-            &format!("/registry/v1/repositories/{rid}{query}"),
+            &format!("/registry/v1/repositories/{rid}"),
             &[],
         );
         assert_eq!(response.status, 200, "{}", response.body);
@@ -258,10 +258,10 @@ impl Seed {
     }
 }
 
-fn wait_settled(registry: &Service, rid: &str, query: &str) -> Value {
+fn wait_settled(registry: &Service, rid: &str) -> Value {
     let deadline = Instant::now() + Duration::from_secs(180);
     loop {
-        let status = registry.status(rid, query);
+        let status = registry.status(rid);
         if status["pending"].is_null() {
             return status;
         }
@@ -298,19 +298,15 @@ fn a_delegate_adds_and_removes_through_a_read_only_registry() {
     assert_eq!(body["signer"], site.creator_nid.as_str());
     assert_eq!(worker.next(), (rid.clone(), ResultKind::Verified));
 
-    let query = format!(
-        "?creator_nid={}&branch=refs/heads/master&initial_commit={commit}",
-        site.creator_nid
-    );
-    let settled = wait_settled(&registry, &rid, &query);
+    let settled = wait_settled(&registry, &rid);
     assert_eq!(settled["registered"], true, "{settled}");
     assert_eq!(
         settled["seeding"],
         serde_json::json!({"policy": "allow", "scope": "all"})
     );
     assert_eq!(
-        settled["target"],
-        serde_json::json!({"verification": "verified", "error_code": null})
+        settled["delegates"],
+        serde_json::json!([{"nid": site.creator_nid, "branches": {"refs/heads/master": commit}}])
     );
     assert_eq!(
         settled["url"],
@@ -336,7 +332,7 @@ fn a_delegate_adds_and_removes_through_a_read_only_registry() {
     assert_eq!(status, 200, "{body}");
     assert_eq!(body["removed"], true);
     assert_eq!(worker.next(), (rid.clone(), ResultKind::Removed));
-    let removed = wait_settled(&registry, &rid, "");
+    let removed = wait_settled(&registry, &rid);
     assert_eq!(removed["registered"], false);
     assert!(
         !site
@@ -412,7 +408,7 @@ fn a_non_delegates_add_is_rejected_and_its_storage_deleted() {
     assert_eq!(body["signer"], outsider_nid.as_str());
 
     assert_eq!(worker.next(), (rid.clone(), ResultKind::Rejected));
-    let rejected = wait_settled(&registry, &rid, "");
+    let rejected = wait_settled(&registry, &rid);
     assert_eq!(rejected["registered"], false, "{rejected}");
     assert_eq!(rejected["seeding"], Value::Null, "{rejected}");
     assert!(

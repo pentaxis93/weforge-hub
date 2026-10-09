@@ -15,12 +15,9 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use registry_api::{
-    Action, Authorization, ChallengeReply, ErrorCode, ErrorReply, MAX_QUERY_BYTES, PREFIX,
-    TargetQuery, signed_text,
+    Action, Authorization, ChallengeReply, ErrorCode, ErrorReply, PREFIX, signed_text,
 };
-use registry_core::{
-    Error, ExplorerUrl, Host, PublicUrl, Registry, StatusQuery, Target, parse_rid,
-};
+use registry_core::{Error, ExplorerUrl, Host, PublicUrl, Registry, StatusQuery, parse_rid};
 use seed_radicle::{CancellationToken, Nid, Profile, Rid};
 use serde::Serialize;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
@@ -52,9 +49,7 @@ pub struct Config {
 pub struct Limits {
     /// Concurrent add or remove calls.
     pub writes: usize,
-    /// Concurrent status calls that verify a target.
-    pub verifications: usize,
-    /// Concurrent status calls without a target.
+    /// Concurrent status calls.
     pub statuses: usize,
     pub challenge_capacity: usize,
     pub challenge_lifetime: Duration,
@@ -64,7 +59,6 @@ impl Default for Limits {
     fn default() -> Self {
         Self {
             writes: 4,
-            verifications: 2,
             statuses: 32,
             challenge_capacity: challenge::CAPACITY,
             challenge_lifetime: challenge::LIFETIME,
@@ -92,7 +86,6 @@ pub(crate) struct Shared {
     pub(crate) config: Config,
     pub(crate) challenges: Store,
     pub(crate) writes: Arc<Semaphore>,
-    pub(crate) verifications: Arc<Semaphore>,
     pub(crate) statuses: Arc<Semaphore>,
     pub(crate) audit: Arc<dyn AuditSink>,
 }
@@ -104,7 +97,6 @@ pub fn router(config: Config, limits: Limits, audit: Arc<dyn AuditSink>) -> Rout
         config,
         challenges: Store::new(limits.challenge_lifetime, limits.challenge_capacity),
         writes: Arc::new(Semaphore::new(limits.writes)),
-        verifications: Arc::new(Semaphore::new(limits.verifications)),
         statuses: Arc::new(Semaphore::new(limits.statuses)),
         audit,
     });
@@ -264,36 +256,11 @@ async fn issue_challenge(
     }
 }
 
-fn status_query(rid: Rid, query: Option<&str>) -> Result<StatusQuery, ApiError> {
-    let query = query.unwrap_or("");
-    if query.len() > MAX_QUERY_BYTES {
-        return Err(ApiError::InvalidRequest(
-            "status query exceeds 16 KiB".to_owned(),
-        ));
-    }
-    let fields: TargetQuery = serde_urlencoded::from_str(query)
-        .map_err(|error| ApiError::InvalidRequest(format!("invalid status query: {error}")))?;
-    if fields.is_empty() {
-        return Ok(StatusQuery::of(rid));
-    }
-    match fields.complete() {
-        Some((creator_nid, branch, initial_commit)) => {
-            let document = serde_json::json!({
-                "schema_version": 1,
-                "rid": rid.to_string(),
-                "creator_nid": creator_nid,
-                "branch": branch,
-                "initial_commit": initial_commit,
-            });
-            let bytes = serde_json::to_vec(&document)
-                .map_err(|error| ApiError::Library(Error::OperationFailed(error.to_string())))?;
-            Target::from_json(&bytes)
-                .and_then(|target| StatusQuery::with_target(rid, target))
-                .map_err(ApiError::Library)
-        }
-        None => Err(ApiError::Library(Error::InvalidTarget(
-            "creator_nid, branch and initial_commit must be given together".to_owned(),
-        ))),
+/// Status takes no query; a non-empty one is refused.
+fn no_query(query: Option<&str>) -> Result<(), ApiError> {
+    match query {
+        None | Some("") => Ok(()),
+        Some(_) => Err(ApiError::InvalidRequest("status takes no query".to_owned())),
     }
 }
 
@@ -317,18 +284,12 @@ async fn status_response(
     let config = shared.config.clone();
     let url =
         PublicUrl::new(config.public_host.clone(), config.explorer_url.clone()).repository(&rid);
-    let query = status_query(rid, query.as_deref())?;
-    let permit = match query.target() {
-        Some(_) => acquire(
-            &shared.verifications,
-            "too many status verifications are running",
-        )?,
-        None => acquire(&shared.statuses, "too many status requests are running")?,
-    };
+    no_query(query.as_deref())?;
+    let permit = acquire(&shared.statuses, "too many status requests are running")?;
     let status = blocking(permit, move |cancellation| {
         let registry = Registry::open_existing(&config.ledger)?;
         let profile = open_profile(&config)?;
-        registry.status(&query, &profile, None, cancellation)
+        registry.status(&StatusQuery::of(rid), &profile, None, cancellation)
     })
     .await?;
     Ok(ok(StatusCode::OK, StatusParts::from(status).with_url(url)))
@@ -719,94 +680,30 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_target_needs_all_three_parameters_and_nothing_else() {
+    async fn a_status_query_is_invalid_request() {
         let harness = harness(Limits::default());
-        for (query, code) in [
-            ("?creator_nid=z6Mk", "invalid-target"),
-            ("?creator_nid=&branch=&initial_commit=", "invalid-target"),
-            ("?other=1", "invalid-request"),
-            (
-                "?creator_nid=a&creator_nid=b&branch=c&initial_commit=d",
-                "invalid-request",
-            ),
-        ] {
-            let (status, _, body) =
-                send(&harness.router, Method::GET, &status_uri(query), &[], "").await;
-            assert_error(status, &body, StatusCode::BAD_REQUEST, code, false);
-        }
-        let oversized = format!("?other={}", "a".repeat(super::MAX_QUERY_BYTES));
-        let (status, _, body) = send(
-            &harness.router,
-            Method::GET,
-            &status_uri(&oversized),
-            &[],
-            "",
-        )
-        .await;
-        assert_error(
-            status,
-            &body,
-            StatusCode::BAD_REQUEST,
-            "invalid-request",
-            false,
-        );
-    }
-
-    #[tokio::test]
-    async fn a_complete_target_reports_its_verification() {
-        let harness = harness(Limits::default());
-        let commit = harness.site.identity(RID, &[NID]);
-        let query = format!("?creator_nid={NID}&branch=refs/heads/main&initial_commit={commit}");
-
-        let (status, _, body) =
-            send(&harness.router, Method::GET, &status_uri(&query), &[], "").await;
-
-        assert_eq!(status, StatusCode::OK, "{body}");
-        assert_eq!(body["target"]["verification"], "failed");
-        assert!(body["target"]["error_code"].is_string());
-    }
-
-    #[tokio::test]
-    async fn a_public_repository_on_the_site_verifies_its_target() {
-        let harness = harness(Limits::default());
-        let (rid, initial) = harness.site.public_repository(NID);
-        let query = format!("?creator_nid={NID}&branch=refs/heads/main&initial_commit={initial}");
-
-        let (status, _, body) = send(
-            &harness.router,
-            Method::GET,
-            &format!("/registry/v1/repositories/{rid}{query}"),
-            &[],
-            "",
-        )
-        .await;
-
-        assert_eq!(status, StatusCode::OK, "{body}");
-        assert_eq!(
-            body["target"],
-            json!({"verification": "verified", "error_code": null})
-        );
-    }
-
-    #[tokio::test]
-    async fn target_verification_beyond_its_limit_is_busy() {
-        let harness = harness(Limits {
-            verifications: 0,
-            ..Limits::default()
-        });
-        let query = format!(
+        let target = format!(
             "?creator_nid={NID}&branch=refs/heads/main&initial_commit={}",
             "0".repeat(40)
         );
-        let (status, _, body) =
-            send(&harness.router, Method::GET, &status_uri(&query), &[], "").await;
-        assert_error(status, &body, StatusCode::SERVICE_UNAVAILABLE, "busy", true);
-        let (plain, _, _) = send(&harness.router, Method::GET, &status_uri(""), &[], "").await;
-        assert_eq!(plain, StatusCode::OK);
+        let long = format!("?other={}", "a".repeat(17 * 1024));
+        for query in [target.as_str(), "?other=1", "?=", long.as_str()] {
+            let (status, _, body) =
+                send(&harness.router, Method::GET, &status_uri(query), &[], "").await;
+            assert_error(
+                status,
+                &body,
+                StatusCode::BAD_REQUEST,
+                "invalid-request",
+                false,
+            );
+        }
+        let (status, _, _) = send(&harness.router, Method::GET, &status_uri("?"), &[], "").await;
+        assert_eq!(status, StatusCode::OK);
     }
 
     #[tokio::test]
-    async fn status_without_a_target_beyond_its_limit_is_busy() {
+    async fn status_beyond_its_limit_is_busy() {
         let harness = harness(Limits {
             statuses: 0,
             ..Limits::default()
@@ -818,10 +715,7 @@ mod tests {
     #[test]
     fn deployed_limits_bound_every_kind_of_blocking_call() {
         let limits = Limits::default();
-        assert_eq!(
-            (limits.writes, limits.verifications, limits.statuses),
-            (4, 2, 32)
-        );
+        assert_eq!((limits.writes, limits.statuses), (4, 32));
     }
 
     #[tokio::test]

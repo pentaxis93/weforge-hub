@@ -87,9 +87,8 @@ Poll the status until `pending` is null:
 - `registered: true` after an add that answered `added: true`: the add was
   verified. The seed fetched the repository, and the identity document in its
   copy names the signer as a delegate and makes the repository public.
-  Verification does not show which branches or commits arrived; to confirm
-  particular content, request the status with a target and check that
-  `target.verification` is `verified`;
+  Verification does not show which branches or commits arrived; the status's
+  `delegates` lists the branch tips the seed holds for each delegate;
 - `registered: false` and `added_at: null` after an add: the add was rejected,
   because the signer was not a delegate or the repository was not public, or
   because it was still unverified seven days after it was requested. A rejected
@@ -112,16 +111,9 @@ the registry contract's [status envelope](registry.md#result-envelopes).
 Explorer origin and defaults to `https://<host>`. WeForge's is
 `https://weforge.build/nodes/seed.weforge.build/<rid>`.
 
-The optional query parameters `creator_nid`, `branch` and `initial_commit`
-select a target. The seed builds the registry's
-[schema-1 target document](registry.md#status-target-document) from them and
-the path's RID, evaluates the registry's verification predicate, and reports
-the result in `target`. Give all three parameters or none. A partial set is
-`invalid-target`, as are values that do not form a valid target document,
-empty ones included. Any other parameter, a repeated parameter or a query
-longer than 16 KiB is `invalid-request`. At most two target verifications and
-at most 32 status requests without a target run at once; beyond either limit
-the answer is `503 busy`.
+Status takes no query; a request with a non-empty query is `invalid-request`.
+At most 32 status requests run at once; beyond that the answer is
+`503 busy`.
 
 ## Signed requests
 

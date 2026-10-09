@@ -811,7 +811,7 @@ fn resumable(stop: flow::Stop) -> Error {
     }
 }
 
-fn no_target_query(stub: &StubRegistry) {
+fn status_has_no_query(stub: &StubRegistry) {
     assert!(
         stub.requests().iter().all(|r| r.query().is_none()),
         "{:?}",
@@ -831,7 +831,7 @@ fn a_registered_repository_is_already_registered_without_an_add() {
         (stub.count("POST"), stub.count("PUT"), recorder.calls),
         (0, 0, 0)
     );
-    no_target_query(&stub);
+    status_has_no_query(&stub);
 }
 
 #[test]
@@ -857,7 +857,7 @@ fn an_unregistered_repository_is_announced_added_once_and_registered() {
     assert!(!registered.already);
     assert_eq!(stub.count("PUT"), 1);
     assert!(recorder.calls >= 1);
-    no_target_query(&stub);
+    status_has_no_query(&stub);
 }
 
 #[test]

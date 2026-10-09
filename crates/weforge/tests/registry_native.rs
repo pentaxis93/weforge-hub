@@ -682,11 +682,11 @@ impl Site {
         ready
     }
 
-    fn status(&self, rid: &str, query: &str) -> Value {
+    fn status(&self, rid: &str) -> Value {
         let response = http(
             self.registry().address,
             "GET",
-            &format!("/registry/v1/repositories/{rid}{query}"),
+            &format!("/registry/v1/repositories/{rid}"),
         );
         assert_eq!(response.0, 200, "{}", response.1);
         serde_json::from_str(&response.1).expect("status JSON")
@@ -696,7 +696,7 @@ impl Site {
     /// as the registry's status links it.
     fn assert_explorer_link(&self, ready: &Value) {
         let rid = ready["rid"].as_str().expect("RID");
-        let url = self.status(rid, "")["url"].clone();
+        let url = self.status(rid)["url"].clone();
         assert_eq!(url, format!("{EXPLORER}/nodes/127.0.0.1/{rid}"));
         let link = format!("View it at {}.", url.as_str().unwrap());
         assert!(
@@ -820,7 +820,7 @@ impl Site {
     }
 
     fn assert_unregistered(&self, rid: &str) {
-        let status = self.status(rid, "");
+        let status = self.status(rid);
         assert_eq!(
             (&status["registered"], &status["pending"]),
             (&json!(false), &Value::Null),
@@ -1082,13 +1082,13 @@ fn init_registers_over_the_creators_outbound_connection() {
 
     site.assert_explorer_link(&ready);
     let rid = ready["rid"].as_str().expect("RID");
-    let registered = site.status(rid, "");
+    let registered = site.status(rid);
     assert_eq!(
         (&registered["registered"], &registered["pending"]),
         (&json!(true), &Value::Null),
         "{registered}"
     );
-    assert_eq!(site.status(rid, "")["registered"], true);
+    assert_eq!(site.status(rid)["registered"], true);
     let commit = site.git(&site.work().join("my-project"), &["rev-parse", "HEAD"]);
     assert!(site.seed_has_commit(rid, commit.trim()));
     let sessions = site.seed_sessions();
@@ -1169,7 +1169,7 @@ fn init_keeps_history_and_work_in_progress_and_registers() {
         assert_eq!(fs::read(path).unwrap(), bytes);
     }
     let rid = ready["rid"].as_str().unwrap();
-    assert_eq!(site.status(rid, "")["registered"], true);
+    assert_eq!(site.status(rid)["registered"], true);
     site.assert_seed_never_dialled();
 }
 
@@ -1308,7 +1308,7 @@ fn a_non_delegate_cannot_remove() {
         message.contains(&outsider.nid) && message.contains("delegate"),
         "{message}"
     );
-    let status = site.status(rid, "");
+    let status = site.status(rid);
     assert_eq!(status["registered"], true, "{status}");
     let audit = site.audit_until("a remove", |audit| {
         audit.iter().any(|line| line["action"] == "remove")
@@ -1526,7 +1526,7 @@ fn an_interrupted_rad_init_is_repaired_by_init() {
         let adds = site.adds();
         assert_eq!(adds.len(), 1, "{adds:?}");
         assert_eq!(adds[0]["rid"], rid, "{adds:?}");
-        assert_eq!(site.status(&rid, "")["registered"], true);
+        assert_eq!(site.status(&rid)["registered"], true);
     }
 }
 

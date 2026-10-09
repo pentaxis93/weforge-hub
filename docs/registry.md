@@ -343,10 +343,9 @@ journalctl --since YYYY-MM-DD | grep -E 'registry-request|seed-list-request'
 ```
 
 There are no automated limits beyond bounded concurrency: at most four adds
-or removes, two status checks that verify a target and 32 plain status checks
-run at once, and 10,000 challenges can be outstanding. Requests beyond those
-bounds are answered `503 busy` at once. Watch these lines and the disk for
-abuse.
+or removes and 32 status checks run at once, and 10,000 challenges can be
+outstanding. Requests beyond those bounds are answered `503 busy` at once. Watch
+these lines and the disk for abuse.
 
 ## Back up and restore
 

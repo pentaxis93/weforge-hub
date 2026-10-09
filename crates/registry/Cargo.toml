@@ -26,7 +26,6 @@ registry-api.workspace = true
 seed-radicle.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-serde_urlencoded.workspace = true
 sqlite = { workspace = true, optional = true }
 test-fixture = { workspace = true, optional = true }
 thiserror.workspace = true
