@@ -1,6 +1,7 @@
 pub mod cli;
 pub mod git;
 pub mod init;
+pub mod local;
 pub mod node;
 pub mod platform;
 pub mod process;

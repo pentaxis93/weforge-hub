@@ -1045,7 +1045,7 @@ fn ensure_node(setup: &mut Setup, env: &mut Environment) -> Result<(), Error> {
             }
             startup_pending = true;
         }
-        observed = poll_node(
+        observed = crate::local::poll_node(
             &env.processes,
             &rad,
             &profile,
@@ -1152,7 +1152,9 @@ fn ensure_artifact_downloads(
             .get("rad-artifact")
             .ok_or_else(|| state::conflict("Recorded artifact tools are missing."))?;
         let deadline = std::time::Instant::now() + env.artifact_wait;
-        if artifact_status_before_deadline(env, cli, &profile, deadline)?.unwrap_or(false) {
+        if crate::local::artifact_status_before_deadline(env, cli, &profile, deadline)?
+            .unwrap_or(false)
+        {
             return Ok(true);
         }
         if setup.choices.external_node || (protected && env.passphrase.is_none()) {
@@ -1162,7 +1164,7 @@ fn ensure_artifact_downloads(
         // starts it only when the runner has not.
         if !setup.choices.no_startup
             && !protected
-            && wait_for_artifact_daemon(env, cli, &profile, deadline)?
+            && crate::local::wait_for_artifact_daemon(env, cli, &profile, deadline)?
         {
             return Ok(true);
         }
@@ -1203,70 +1205,6 @@ fn ensure_artifact_downloads(
     Ok(())
 }
 
-fn artifact_status_before_deadline(
-    env: &Environment,
-    cli: &Path,
-    profile: &Path,
-    deadline: std::time::Instant,
-) -> Result<Option<bool>, Error> {
-    env.processes.check_cancelled()?;
-    let remaining = deadline.saturating_duration_since(std::time::Instant::now());
-    if remaining.is_zero() {
-        return Ok(None);
-    }
-    let timeout = remaining.min(Duration::from_secs(10));
-    let probe_deadline = std::time::Instant::now() + timeout;
-    match crate::node::artifact_running_with_timeout(&env.processes, cli, profile, timeout) {
-        Ok(running) => Ok(Some(running)),
-        Err(error) if error.code == "interrupted" => Err(error),
-        Err(_) if std::time::Instant::now() >= deadline => Ok(None),
-        Err(_) if std::time::Instant::now() >= probe_deadline => Ok(Some(false)),
-        Err(error) => Err(error),
-    }
-}
-
-fn wait_for_artifact_daemon(
-    env: &Environment,
-    cli: &Path,
-    profile: &Path,
-    deadline: std::time::Instant,
-) -> Result<bool, Error> {
-    loop {
-        env.processes.check_cancelled()?;
-        match artifact_status_before_deadline(env, cli, profile, deadline)? {
-            Some(true) => return Ok(true),
-            Some(false) => {}
-            None => return Ok(false),
-        }
-        std::thread::sleep(
-            Duration::from_millis(250)
-                .min(deadline.saturating_duration_since(std::time::Instant::now())),
-        );
-    }
-}
-
-fn poll_node(
-    processes: &Processes,
-    rad: &Path,
-    profile: &Path,
-    did: &str,
-    signer: SignerState,
-) -> Result<crate::node::NodeState, Error> {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-    loop {
-        let state = crate::node::probe(processes, rad, profile, did)?;
-        if state != crate::node::NodeState::Stopped || signer == SignerState::Locked {
-            return Ok(state);
-        }
-        let now = std::time::Instant::now();
-        if now >= deadline {
-            return Ok(state);
-        }
-        std::thread::sleep(
-            std::time::Duration::from_millis(50).min(deadline.saturating_duration_since(now)),
-        );
-    }
-}
 fn validate_parent(setup: &Setup) -> Result<(), Error> {
     state::plain_path(&setup.parent)?;
     if fs::canonicalize(&setup.parent).map_err(|e| state::io_error(&e))? != setup.parent
@@ -1820,7 +1758,7 @@ fn prompt_raw(env: &Environment, message: &str) -> Result<String, Error> {
     })
 }
 
-fn prompt_confirmed_passphrase(env: &Environment) -> Result<String, Error> {
+pub(crate) fn prompt_confirmed_passphrase(env: &Environment) -> Result<String, Error> {
     let first = hidden_prompt(env, "Enter key passphrase: ")?;
     let second = hidden_prompt(env, "Confirm key passphrase: ")?;
     if first.is_empty() {

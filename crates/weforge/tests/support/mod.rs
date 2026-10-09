@@ -5,7 +5,7 @@ use std::{
     ffi::OsString,
     fs,
     os::unix::fs::PermissionsExt,
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{Command, Output},
 };
 use tempfile::TempDir;
@@ -729,4 +729,47 @@ pub fn empty_storage_directory(profile: &std::path::Path, rid: &str) {
             .unwrap()
             .success()
     );
+}
+
+pub fn create_native_profile(
+    path: &Path,
+    alias: &str,
+    passphrase: Option<&str>,
+) -> weforge::radicle::ProfileInfo {
+    create_profile(path, alias, passphrase)
+}
+
+pub fn executable(path: &Path, body: &str) {
+    script(path, body);
+}
+
+// Override node lifecycle while retaining the fixture's auth/link contract.
+pub fn node_tool(path: &Path, body: &str) {
+    let base = rad_fixture_script();
+    executable(
+        path,
+        &format!("if [ \"$1\" = init ] || [ \"$1\" = auth ]; then\n{base}\nfi\n{body}"),
+    );
+}
+
+pub fn complete_tool_path(temp: &TempDir) -> std::ffi::OsString {
+    let bin = temp.path().join("complete-tools");
+    fs::create_dir(&bin).unwrap();
+    executable(&bin.join("rad"), &rad_fixture_script());
+    executable(&bin.join("radicle-node"), "echo 'radicle-node 1.10.3'");
+    executable(&bin.join("git-remote-rad"), "echo 'git-remote-rad 1.10.3'");
+    artifact_tools(&bin);
+    std::env::join_paths(
+        std::iter::once(bin).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+    )
+    .unwrap()
+}
+
+/// The local environment as automation asks for it with a new identity.
+pub fn local_request() -> weforge::local::LocalRequest {
+    weforge::local::LocalRequest {
+        alias: Some("alice".into()),
+        json: true,
+        ..Default::default()
+    }
 }

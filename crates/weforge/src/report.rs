@@ -144,7 +144,8 @@ pub struct Report {
 pub struct Error {
     pub code: ErrorCode,
     pub message: String,
-    pub(crate) path: Option<PathBuf>,
+    // Optional context stays small in every Result that carries Error.
+    pub(crate) path: Option<Box<PathBuf>>,
     #[expect(
         clippy::box_collection,
         reason = "Boxing optional context keeps Error small for every Result that carries it"
@@ -153,6 +154,7 @@ pub struct Error {
     pub(crate) resume: Option<Box<Resume>>,
     pub recovery: String,
     pub(crate) operation: Option<Box<Setup>>,
+    pub warnings: Vec<String>,
 }
 impl Error {
     /// Error codes are a closed v1 automation contract.
@@ -163,6 +165,7 @@ impl Error {
         Self {
             code,
             message: message.into(),
+            warnings: Vec::new(),
             path: None,
             rid: None,
             resume: None,
@@ -180,12 +183,12 @@ impl Error {
         )
     }
     pub(crate) fn owned(mut self, setup: &Setup) -> Self {
-        self.path = Some(setup.path.clone());
+        self.path = Some(Box::new(setup.path.clone()));
         self.operation = Some(Box::new(setup.clone()));
         self
     }
     pub(crate) fn with_path(mut self, path: PathBuf) -> Self {
-        self.path = Some(path);
+        self.path = Some(Box::new(path));
         self
     }
     pub(crate) fn with_rid(mut self, rid: impl Into<String>) -> Self {
@@ -216,7 +219,7 @@ impl Error {
                 "error"
             }
             .into(),
-            path: self.path.clone(),
+            path: self.path.as_deref().cloned(),
             rid: setup
                 .and_then(|o| o.rid.clone())
                 .or_else(|| self.rid.as_deref().cloned()),
@@ -229,7 +232,7 @@ impl Error {
                 .into()
             }),
             initial_commit: setup.and_then(|o| o.initial_commit.clone()),
-            warnings: setup.map(|o| o.warnings.clone()).unwrap_or_default(),
+            warnings: setup.map_or_else(|| self.warnings.clone(), |o| o.warnings.clone()),
             error: Some(ErrorDetail {
                 code: self.code,
                 message: sanitize(&format!("{} {}", self.message, self.recovery)),

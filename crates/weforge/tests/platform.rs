@@ -60,19 +60,6 @@ fn pinned_manifest_drives_target_and_trust_verification() {
     assert!(linux.url.contains("/releases/1.10.3/"));
 }
 
-fn executable(path: &Path, body: &str) {
-    fs::write(path, format!("#!/bin/sh\n{body}\n")).unwrap();
-    fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
-}
-
-fn create_native_profile(
-    path: &Path,
-    alias: &str,
-    passphrase: Option<&str>,
-) -> native::ProfileInfo {
-    support::create_profile(path, alias, passphrase)
-}
-
 #[test]
 fn detects_supported_linux_macos_and_wsl2_targets() {
     let linux = platform::detect(&Facts {
@@ -241,17 +228,17 @@ fn discovers_only_a_complete_compatible_toolset() {
     let temp = TempDir::new().unwrap();
     let bin = temp.path().join("bin");
     fs::create_dir(&bin).unwrap();
-    executable(&bin.join("git"), "echo 'git version 2.55.0'");
-    executable(&bin.join("ssh-keygen"), "echo 'ssh-keygen 9.9'");
-    executable(
+    support::executable(&bin.join("git"), "echo 'git version 2.55.0'");
+    support::executable(&bin.join("ssh-keygen"), "echo 'ssh-keygen 9.9'");
+    support::executable(
         &bin.join("rad"),
         r#"if [ "$1" = --version ]; then echo 'rad 1.10.3'; exit 0; fi
 if [ "$1" = node ] && [ "$2" = status ]; then test -f "$RAD_HOME/.weforge-test-node-running"; exit $?; fi
 if [ "$1" = node ] && [ "$2" = start ]; then : > "$RAD_HOME/.weforge-test-node-running"; exit 0; fi
 exit 1"#,
     );
-    executable(&bin.join("radicle-node"), "echo 'radicle-node 1.10.3'");
-    executable(&bin.join("git-remote-rad"), "echo 'git-remote-rad 1.10.3'");
+    support::executable(&bin.join("radicle-node"), "echo 'radicle-node 1.10.3'");
+    support::executable(&bin.join("git-remote-rad"), "echo 'git-remote-rad 1.10.3'");
     let found = tools::discover(&bin).unwrap();
     assert_eq!(found.version, "1.10.3");
     assert_eq!(found.paths.len(), 5);
@@ -268,9 +255,9 @@ fn discovery_reports_every_missing_or_incompatible_component() {
     let temp = TempDir::new().unwrap();
     let bin = temp.path().join("bin");
     fs::create_dir(&bin).unwrap();
-    executable(&bin.join("git"), "echo 'git version 2.20.0'");
+    support::executable(&bin.join("git"), "echo 'git version 2.20.0'");
     fs::write(bin.join("ssh-keygen"), b"not executable").unwrap();
-    executable(&bin.join("rad"), "echo 'rad 1.10.3'");
+    support::executable(&bin.join("rad"), "echo 'rad 1.10.3'");
 
     let error = tools::discover(&bin).unwrap_err();
     assert_eq!(error.code, "missing-prerequisite");
@@ -418,7 +405,7 @@ fn native_authentication_uses_absolute_rad_and_explicit_empty_stdin() {
     let marker = temp.path().join("auth-called");
     let empty = temp.path().join("empty-passphrase");
     let rad = temp.path().join("rad");
-    executable(
+    support::executable(
         &rad,
         &format!(
             r#"test "$1" = auth || exit 10
@@ -519,7 +506,7 @@ fn path_exposure_is_non_overwriting_and_duplicate_free() {
     let root = temp.path().join("toolchain");
     fs::create_dir_all(root.join("bin")).unwrap();
     for name in ["rad", "radicle-node", "git-remote-rad"] {
-        executable(&root.join("bin").join(name), "exit 0");
+        support::executable(&root.join("bin").join(name), "exit 0");
     }
     let user_bin = temp.path().join("home/.local/bin");
     tools::expose(&root, &user_bin).unwrap();
@@ -963,13 +950,13 @@ fn node_probe_requires_exact_nonempty_nid() {
     let rad = temp.path().join("rad");
     let processes = weforge::process::Processes::new(temp.path());
 
-    executable(&rad, "exit 0");
+    support::executable(&rad, "exit 0");
     assert_eq!(
         node::probe(&processes, &rad, &profile, "did:key:z6MkExpected").unwrap(),
         node::NodeState::Stopped
     );
 
-    executable(&rad, "echo 'prefix-z6MkExpected-suffix'");
+    support::executable(&rad, "echo 'prefix-z6MkExpected-suffix'");
     assert_eq!(
         node::probe(&processes, &rad, &profile, "did:key:z6MkExpected").unwrap(),
         node::NodeState::Foreign
@@ -982,7 +969,7 @@ fn launchd_activation_is_idempotent_when_agent_is_already_loaded() {
     let bin = temp.path().join("bin");
     fs::create_dir(&bin).unwrap();
     let loaded = temp.path().join("loaded");
-    executable(
+    support::executable(
         &bin.join("launchctl"),
         &format!(
             r#"case "$1" in
@@ -1024,7 +1011,7 @@ fn enabled_but_inactive_systemd_unit_is_not_active() {
     let temp = TempDir::new().unwrap();
     let bin = temp.path().join("bin");
     fs::create_dir(&bin).unwrap();
-    executable(
+    support::executable(
         &bin.join("systemctl"),
         r#"case "$*" in
   *is-enabled*) exit 0;;
@@ -1046,217 +1033,11 @@ esac"#,
     );
 }
 
-fn complete_tool_path(temp: &TempDir) -> std::ffi::OsString {
-    let bin = temp.path().join("complete-tools");
-    fs::create_dir(&bin).unwrap();
-    executable(&bin.join("rad"), &support::rad_fixture_script());
-    executable(&bin.join("radicle-node"), "echo 'radicle-node 1.10.3'");
-    executable(&bin.join("git-remote-rad"), "echo 'git-remote-rad 1.10.3'");
-    support::artifact_tools(&bin);
-    std::env::join_paths(
-        std::iter::once(bin).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
-    )
-    .unwrap()
-}
-
-#[test]
-fn existing_native_alias_is_reused_before_owned_effects() {
-    let fixture = support::Fixture::new();
-    let profile = fixture.home.join(".radicle");
-    let identity = create_native_profile(&profile, "native-alice", None);
-    let mut request = support::request();
-    request.alias = None;
-    request.no_startup = Some(true);
-    let mut env = fixture.env();
-    env.processes
-        .variables
-        .insert("PATH".into(), complete_tool_path(&fixture.temp));
-    let ready = run(request, &mut env).unwrap();
-    assert_eq!(ready.status, "ready");
-    let state = fixture.state();
-    assert_eq!(state["policy"]["alias"], "native-alice");
-    assert_eq!(state["did"], identity.did);
-}
-
-#[test]
-fn explicit_alias_mismatch_has_no_effects() {
-    let fixture = support::Fixture::new();
-    create_native_profile(&fixture.home.join(".radicle"), "native-alice", None);
-    let mut request = support::request();
-    request.alias = Some("bob".into());
-    let error = run(request, &mut fixture.env()).unwrap_err();
-    assert_eq!(error.code, "choice-conflict");
-    assert!(!fixture.parent.join("my-project").exists());
-    assert!(!state_root_exists(&fixture.home));
-}
-
-fn state_root_exists(home: &Path) -> bool {
-    home.join(".local/state/weforge").exists()
-}
-
-#[test]
-fn missing_tools_leave_owned_project_before_git_or_identity() {
-    let fixture = support::Fixture::new();
-    let bin = fixture.temp.path().join("system-only");
-    fs::create_dir(&bin).unwrap();
-    for name in ["git", "ssh-keygen"] {
-        let source = std::env::split_paths(&std::env::var_os("PATH").unwrap())
-            .map(|dir| dir.join(name))
-            .find(|path| path.is_file())
-            .unwrap();
-        std::os::unix::fs::symlink(source, bin.join(name)).unwrap();
-    }
-    let mut request = support::request();
-    request.no_install = Some(true);
-    request.no_startup = Some(true);
-    let mut env = fixture.env();
-    env.processes
-        .variables
-        .insert("PATH".into(), bin.into_os_string());
-    let error = run(request, &mut env).unwrap_err();
-    assert_eq!(error.code, "missing-prerequisite");
-    assert!(fixture.parent.join("my-project").is_dir());
-    assert!(!fixture.parent.join("my-project/.git").exists());
-    assert!(fixture.state()["did"].is_null());
-}
-
-#[test]
-fn locked_identity_is_preserved_until_node_reports_unlock_required() {
-    let fixture = support::Fixture::new();
-    create_native_profile(
-        &fixture.home.join(".radicle"),
-        "alice",
-        Some("disposable-passphrase"),
-    );
-    executable(
-        &fixture.temp.path().join("weforge-tools/systemctl"),
-        r#"case "$*" in
-  *show-environment*|*daemon-reload*|*enable*--now*|*is-enabled*|*is-active*) exit 0;;
-  *) exit 1;;
-esac"#,
-    );
-    let error = run(support::request(), &mut fixture.env()).unwrap_err();
-    assert_eq!(error.code, "unlock-required", "{}", error.message);
-    assert_eq!(fixture.state()["transitions"]["identity"], "complete");
-    assert_eq!(fixture.state()["transitions"]["startup"], "uncertain");
-}
-
-#[test]
-fn supplied_passphrase_is_scoped_to_current_node_start() {
-    let fixture = support::Fixture::new();
-    let profile = fixture.home.join(".radicle");
-    let identity = create_native_profile(&profile, "alice", Some("disposable-passphrase"));
-    let nid = identity.did.strip_prefix("did:key:").unwrap();
-    let rad = fixture.temp.path().join("weforge-tools/rad");
-    node_tool(
-        &rad,
-        &format!(
-            r#"if [ "$1" = --version ]; then echo 'rad 1.10.3'; exit 0; fi
-if [ "$1" = node ] && [ "$2" = status ]; then test -f "$RAD_HOME/.running" || exit 1; echo '{nid}'; exit 0; fi
-if [ -n "$RAD_PASSPHRASE" ]; then exit 91; fi
-if [ "$1" = node ] && [ "$2" = start ]; then exit 92; fi
-exit 1"#
-        ),
-    );
-    executable(
-        &fixture.temp.path().join("weforge-tools/systemctl"),
-        r#"case "$*" in *is-active*) exit 1;; *) exit 0;; esac"#,
-    );
-    executable(
-        &fixture.temp.path().join("weforge-tools/radicle-node"),
-        r#"if [ "$1" = --version ]; then echo 'radicle-node 1.10.3'; exit 0; fi
-test "$RAD_PASSPHRASE" = disposable-passphrase || exit 7
-: > "$RAD_HOME/.credential-present"
-: > "$RAD_HOME/.running"
-"#,
-    );
-    let request = support::request();
-    let mut env = fixture.env();
-    env.passphrase_present = true;
-    env.passphrase = Some("disposable-passphrase".into());
-    let ready = run(request, &mut env).unwrap();
-    assert_eq!(ready.status, "ready");
-    assert!(
-        ready
-            .warnings
-            .iter()
-            .any(|w| w.contains("each login") && w.contains("passphrase"))
-    );
-    assert!(profile.join(".credential-present").is_file());
-}
-
-#[test]
-fn protected_session_passes_the_passphrase_only_to_the_daemon() {
-    use weforge::report::ArtifactDownloads;
-    let fixture = support::Fixture::new();
-    let profile = fixture.home.join(".radicle");
-    let identity = create_native_profile(&profile, "alice", Some("disposable-passphrase"));
-    let nid = identity.did.strip_prefix("did:key:").unwrap();
-    let tools = fixture.temp.path().join("weforge-tools");
-    // rad and rad-artifact fail if they ever see the passphrase.
-    node_tool(
-        &tools.join("rad"),
-        &format!(
-            r#"if [ -n "$RAD_PASSPHRASE" ]; then exit 91; fi
-if [ "$1" = --version ]; then echo 'rad 1.10.3'; exit 0; fi
-if [ "$1" = node ] && [ "$2" = status ]; then test -f "$RAD_HOME/.running" || exit 1; echo '{nid}'; exit 0; fi
-exit 1"#
-        ),
-    );
-    let status = fs::read_to_string(tools.join("rad-artifact")).unwrap();
-    fs::write(
-        tools.join("rad-artifact"),
-        status.replacen(
-            "#!/bin/sh\n",
-            "#!/bin/sh\nif [ -n \"$RAD_PASSPHRASE\" ]; then exit 91; fi\n",
-            1,
-        ),
-    )
-    .unwrap();
-    executable(
-        &tools.join("radicle-node"),
-        r#"if [ "$1" = --version ]; then echo 'radicle-node 1.10.3'; exit 0; fi
-test "$RAD_PASSPHRASE" = disposable-passphrase || exit 7
-: > "$RAD_HOME/.running""#,
-    );
-    executable(
-        &tools.join("rad-artifact-node"),
-        &format!(
-            r#"if [ "$1" = --version ]; then echo 'rad-artifact-node 0.20.0'; exit 0; fi
-test "$RAD_PASSPHRASE" = disposable-passphrase || exit 7
-: > "$RAD_HOME/{}""#,
-            support::ARTIFACT_RUNNING
-        ),
-    );
-    let mut request = support::request();
-    request.no_startup = Some(true);
-    let mut env = fixture.env();
-    env.passphrase_present = true;
-    env.passphrase = Some("disposable-passphrase".into());
-    env.artifact_wait = std::time::Duration::from_secs(2);
-    let ready = run(request, &mut env).unwrap();
-    assert_eq!(ready.status, "ready");
-    assert_eq!(
-        ready.artifact_downloads,
-        Some(ArtifactDownloads::Ready),
-        "{:?}",
-        ready.warnings
-    );
-    assert!(profile.join(support::ARTIFACT_RUNNING).exists());
-    for rendered in [
-        weforge::report::render(&ready, true),
-        weforge::report::render(&ready, false),
-        fs::read_to_string(fixture.journal()).unwrap(),
-    ] {
-        assert!(!rendered.contains("disposable-passphrase"));
-    }
-}
-
 #[test]
 fn resumed_operation_inspects_profile_before_tool_effects() {
     let fixture = support::Fixture::new();
     let profile = fixture.home.join(".radicle");
-    create_native_profile(&profile, "alice", None);
+    support::create_native_profile(&profile, "alice", None);
     let mut request = support::request();
     request.no_install = Some(true);
     request.no_startup = Some(true);
@@ -1274,126 +1055,12 @@ fn resumed_operation_inspects_profile_before_tool_effects() {
 }
 
 #[test]
-fn package_success_requires_tool_readback_before_completion() {
-    let fixture = support::Fixture::new();
-    create_native_profile(&fixture.home.join(".radicle"), "alice", None);
-    let bin = fixture.temp.path().join("package-tools");
-    fs::create_dir(&bin).unwrap();
-    for name in ["rad", "radicle-node", "git-remote-rad"] {
-        executable(&bin.join(name), &format!("echo '{name} 1.10.3'"));
-    }
-    executable(&bin.join("git"), "echo 'git version 2.20.0'");
-    executable(
-        &bin.join("ssh-keygen"),
-        "test \"$1\" = -Y && exit 255; exit 1",
-    );
-    executable(&bin.join("apt-get"), "exit 0");
-    executable(&bin.join("sudo"), "shift; exec \"$@\"");
-    let mut env = fixture.env();
-    env.processes
-        .variables
-        .insert("PATH".into(), bin.into_os_string());
-    env.host = Some(platform::Host {
-        platform: Platform::LinuxApt,
-        architecture: Architecture::X86_64,
-        target: "x86_64-unknown-linux-musl".into(),
-    });
-    let error = run(support::request(), &mut env).unwrap_err();
-    assert_eq!(error.code, "missing-prerequisite", "{}", error.message);
-    assert!(
-        fixture.state()["transitions"]
-            .get("system_prerequisites")
-            .is_none(),
-        "prerequisite installation keeps no project state"
-    );
-}
-
-#[test]
-fn supervisor_activation_is_reprobed_before_direct_node_start() {
-    let fixture = support::Fixture::new();
-    let profile = fixture.home.join(".radicle");
-    let identity = create_native_profile(&profile, "alice", None);
-    let nid = identity.did.strip_prefix("did:key:").unwrap();
-    node_tool(
-        &fixture.temp.path().join("weforge-tools/rad"),
-        &format!(
-            r#"if [ "$1" = --version ]; then echo 'rad 1.10.3'; exit 0; fi
-if [ "$1" = node ] && [ "$2" = status ]; then test -f "$RAD_HOME/.service-running" || exit 1; echo '{nid}'; exit 0; fi
-if [ "$1" = node ] && [ "$2" = start ]; then : > "$RAD_HOME/.direct-start"; exit 0; fi
-exit 1"#
-        ),
-    );
-    executable(
-        &fixture.temp.path().join("weforge-tools/systemctl"),
-        r#"case "$*" in
-  *show-environment*) exit 0;;
-  *daemon-reload*) exit 0;;
-  *enable*--now*) : > "$RAD_HOME/.service-running"; : > "$RAD_HOME/.weforge-test-artifact-running"; exit 0;;
-  *is-active*) test -f "$RAD_HOME/.service-running";;
-  *) exit 0;;
-esac"#,
-    );
-    let ready = run(support::request(), &mut fixture.env()).unwrap();
-    assert_eq!(ready.status, "ready");
-    assert!(!profile.join(".direct-start").exists());
-}
-
-#[test]
-fn supervisor_gets_thirty_seconds_to_become_ready_before_direct_start() {
-    let fixture = support::Fixture::new();
-    let profile = fixture.home.join(".radicle");
-    let identity = create_native_profile(&profile, "alice", None);
-    let nid = identity.did.strip_prefix("did:key:").unwrap();
-    node_tool(
-        &fixture.temp.path().join("weforge-tools/rad"),
-        &format!(
-            r#"if [ "$1" = --version ]; then echo 'rad 1.10.3'; exit 0; fi
-if [ "$1" = node ] && [ "$2" = status ]; then test -f "$RAD_HOME/.delayed-service" || exit 1; echo '{nid}'; exit 0; fi
-if [ "$1" = node ] && [ "$2" = start ]; then : > "$RAD_HOME/.direct-start"; exit 0; fi
-exit 1"#
-        ),
-    );
-    executable(
-        &fixture.temp.path().join("weforge-tools/systemctl"),
-        r#"case "$*" in
-  *show-environment*|*daemon-reload*|*is-enabled*|*is-active*) exit 0;;
-  *enable*--now*) (sleep 3; : > "$RAD_HOME/.delayed-service"; : > "$RAD_HOME/.weforge-test-artifact-running") >/dev/null 2>&1 & exit 0;;
-  *) exit 1;;
-esac"#,
-    );
-    let mut env = fixture.env();
-    let started = std::time::Instant::now();
-    let ready = run(support::request(), &mut env).unwrap();
-    assert!(!profile.join(".direct-start").exists());
-    assert_eq!(ready.status, "ready");
-    assert!(started.elapsed() >= std::time::Duration::from_secs(2));
-    assert_eq!(fixture.state()["transitions"]["startup"], "complete");
-}
-
-#[test]
-fn inactive_systemd_readback_keeps_startup_uncertain() {
-    let fixture = support::Fixture::new();
-    create_native_profile(&fixture.home.join(".radicle"), "alice", None);
-    executable(
-        &fixture.temp.path().join("weforge-tools/systemctl"),
-        r#"case "$*" in
-  *show-environment*|*daemon-reload*|*enable*--now*|*is-enabled*) exit 0;;
-  *is-active*) exit 1;;
-  *) exit 2;;
-esac"#,
-    );
-    let error = run(support::request(), &mut fixture.env()).unwrap_err();
-    assert_eq!(error.code, "startup-unavailable", "{}", error.message);
-    assert_eq!(fixture.state()["transitions"]["startup"], "uncertain");
-}
-
-#[test]
 fn uncertain_startup_is_reconciled_from_registration_and_manager_readback() {
     let fixture = support::Fixture::new();
     let profile = fixture.home.join(".radicle");
-    let identity = create_native_profile(&profile, "alice", None);
+    let identity = support::create_native_profile(&profile, "alice", None);
     let nid = identity.did.strip_prefix("did:key:").unwrap();
-    node_tool(
+    support::node_tool(
         &fixture.temp.path().join("weforge-tools/rad"),
         &format!(
             r#"if [ "$1" = --version ]; then echo 'rad 1.10.3'; exit 0; fi
@@ -1415,90 +1082,10 @@ exit 1"#
     assert_eq!(fixture.state()["transitions"]["startup"], "complete");
 }
 
-// Override node lifecycle while retaining the fixture's auth/link contract.
-fn node_tool(path: &Path, body: &str) {
-    let base = support::rad_fixture_script();
-    executable(
-        path,
-        &format!("if [ \"$1\" = init ] || [ \"$1\" = auth ]; then\n{base}\nfi\n{body}"),
-    );
-}
-
-#[test]
-fn setup_executes_selected_git_and_selected_native_helper() {
-    let f = support::Fixture::new();
-    let bad = f.temp.path().join("earlier");
-    fs::create_dir(&bad).unwrap();
-    executable(
-        &bad.join("git"),
-        r#"if [ "$1" = --version ]; then echo 'git version 2.0.0'; exit 0; fi
-: > "$HOME/.wrong-git"
-exec /usr/bin/git "$@""#,
-    );
-    executable(
-        &bad.join("radicle-node"),
-        r#"if [ "$1" = --version ]; then echo 'radicle-node 0.1.0'; exit 0; fi
-: > "$HOME/.wrong-node"
-exit 9"#,
-    );
-    let bin = f.temp.path().join("weforge-tools");
-    let base = fs::read_to_string(bin.join("rad")).unwrap();
-    fs::write(
-        bin.join("rad"),
-        base.replace(
-            ": > \"$RAD_HOME/.weforge-test-node-running\"; exit 0;",
-            "radicle-node --fixture-start; exit $?;",
-        ),
-    )
-    .unwrap();
-    executable(
-        &bin.join("radicle-node"),
-        r#"if [ "$1" = --version ]; then echo 'radicle-node 1.10.3'; exit 0; fi
-: > "$RAD_HOME/.weforge-test-node-running""#,
-    );
-    let mut env = f.env();
-    env.processes.variables.insert(
-        "PATH".into(),
-        std::env::join_paths(std::iter::once(bad).chain(std::env::split_paths(&f.tool_path)))
-            .unwrap(),
-    );
-    let mut request = support::request();
-    request.no_startup = Some(true);
-    let result = run(request, &mut env);
-    assert!(
-        !f.home.join(".wrong-git").exists(),
-        "execution must use the validated Git path"
-    );
-    assert!(
-        !f.home.join(".wrong-node").exists(),
-        "native helper PATH must select the validated node"
-    );
-    assert_eq!(result.unwrap().status, "ready");
-}
-
-#[test]
-fn startup_failure_resumes_after_manager_becomes_available() {
-    let f = support::Fixture::new();
-    let manager = f.temp.path().join("weforge-tools/systemctl");
-    let good = fs::read(&manager).unwrap();
-    executable(&manager, "exit 1");
-    assert_eq!(
-        run(support::request(), &mut f.env()).unwrap_err().code,
-        "startup-unavailable"
-    );
-    let id = f.state()["id"].clone();
-    fs::write(&manager, good).unwrap();
-    assert_eq!(
-        run(support::request(), &mut f.env()).unwrap().status,
-        "ready"
-    );
-    assert_eq!(f.state()["id"], id);
-}
-
 #[test]
 fn startup_failure_accepts_explicit_journaled_override() {
     let f = support::Fixture::new();
-    executable(&f.temp.path().join("weforge-tools/systemctl"), "exit 1");
+    support::executable(&f.temp.path().join("weforge-tools/systemctl"), "exit 1");
     assert_eq!(
         run(support::request(), &mut f.env()).unwrap_err().code,
         "startup-unavailable"
@@ -1520,83 +1107,6 @@ fn startup_failure_accepts_explicit_journaled_override() {
 }
 
 #[test]
-fn protected_repository_uses_bounded_agent_signing() {
-    use std::{
-        process::{Command, Stdio},
-        time::{Duration, Instant},
-    };
-    struct Agent(std::process::Child);
-    impl Drop for Agent {
-        fn drop(&mut self) {
-            let _ = self.0.kill();
-            let _ = self.0.wait();
-        }
-    }
-    let f = support::Fixture::new();
-    let profile = f.home.join(".radicle");
-    support::create_profile(&profile, "alice", Some("agent-test-secret"));
-    let before = fs::read(profile.join("keys/radicle")).unwrap();
-    let socket = f.temp.path().join("ssh-agent.sock");
-    let mut agent = Agent(
-        Command::new("ssh-agent")
-            .args(["-D", "-a", socket.to_str().unwrap()])
-            .env_clear()
-            .env("HOME", &f.home)
-            .env("RAD_HOME", &profile)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap(),
-    );
-    let deadline = Instant::now() + Duration::from_secs(3);
-    while !socket.exists() {
-        assert!(agent.0.try_wait().unwrap().is_none());
-        assert!(Instant::now() < deadline);
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    let mut env = f.env();
-    env.processes
-        .variables
-        .insert("SSH_AUTH_SOCK".into(), socket.into_os_string());
-    env.processes
-        .variables
-        .insert("WEFORGE_AGENT_LOAD".into(), "1".into());
-    let load = env
-        .processes
-        .execute_with_input(
-            &f.home,
-            std::env::current_exe().unwrap().to_str().unwrap(),
-            &["--exact", "support::profile_child", "--ignored"],
-            Duration::from_secs(5),
-            b"agent-test-secret",
-        )
-        .unwrap();
-    assert!(load.status.success(), "{}", load.stdout);
-    env.processes
-        .variables
-        .remove(std::ffi::OsStr::new("WEFORGE_AGENT_LOAD"));
-    fs::write(profile.join(".weforge-test-node-running"), "").unwrap();
-    let mut request = support::request();
-    request.no_startup = Some(true);
-    let ready = run(request, &mut env).unwrap();
-    assert_eq!(ready.status, "ready");
-    assert_eq!(
-        ready.artifact_downloads,
-        Some(weforge::report::ArtifactDownloads::NotRunning)
-    );
-    assert!(
-        ready.warnings.iter().any(|warning| {
-            warning.contains("rad artifact node start") && warning.contains("RAD_PASSPHRASE")
-        }),
-        "{:?}",
-        ready.warnings
-    );
-    assert!(!profile.join(support::ARTIFACT_RUNNING).exists());
-    assert_eq!(fs::read(profile.join("keys/radicle")).unwrap(), before);
-}
-
-#[test]
 #[cfg(target_os = "linux")]
 fn protected_start_cancellation_stops_owned_descendants() {
     use std::time::{Duration, Instant};
@@ -1604,7 +1114,7 @@ fn protected_start_cancellation_stops_owned_descendants() {
     let profile = f.home.join(".radicle");
     let info = support::create_profile(&profile, "alice", None);
     let node = f.temp.path().join("parked-node");
-    executable(
+    support::executable(
         &node,
         "sleep 30 &\nprintf '%s' \"$!\" > \"$RAD_HOME/descendant-pid\"\nwait",
     );
