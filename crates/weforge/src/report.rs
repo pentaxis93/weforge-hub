@@ -23,16 +23,12 @@ pub enum ArtifactDownloads {
 pub enum ErrorCode {
     InvalidInput,
     PublicUnavailable,
-    ExistingPath,
     NotGit,
-    UnownedRepository,
-    ChoiceConflict,
     MissingPrerequisite,
     UnsupportedEnvironment,
     CredentialRequired,
     StartupUnavailable,
     InitialCommitRequired,
-    PathConflict,
     StateConflict,
     Busy,
     ToolFailed,
@@ -41,7 +37,6 @@ pub enum ErrorCode {
     UnlockRequired,
     NodeUnavailable,
     UnverifiedEnvironment,
-    UnownedRadicleRepository,
     ToolVerificationFailed,
     UnsupportedRepository,
     PermissionDenied,
@@ -51,16 +46,12 @@ impl ErrorCode {
     pub(crate) const ALL: &'static [Self] = &[
         Self::InvalidInput,
         Self::PublicUnavailable,
-        Self::ExistingPath,
         Self::NotGit,
-        Self::UnownedRepository,
-        Self::ChoiceConflict,
         Self::MissingPrerequisite,
         Self::UnsupportedEnvironment,
         Self::CredentialRequired,
         Self::StartupUnavailable,
         Self::InitialCommitRequired,
-        Self::PathConflict,
         Self::StateConflict,
         Self::Busy,
         Self::ToolFailed,
@@ -69,7 +60,6 @@ impl ErrorCode {
         Self::UnlockRequired,
         Self::NodeUnavailable,
         Self::UnverifiedEnvironment,
-        Self::UnownedRadicleRepository,
         Self::ToolVerificationFailed,
         Self::UnsupportedRepository,
         Self::PermissionDenied,
@@ -79,16 +69,12 @@ impl ErrorCode {
         match self {
             Self::InvalidInput => "invalid-input",
             Self::PublicUnavailable => "public-unavailable",
-            Self::ExistingPath => "existing-path",
             Self::NotGit => "not-git",
-            Self::UnownedRepository => "unowned-repository",
-            Self::ChoiceConflict => "choice-conflict",
             Self::MissingPrerequisite => "missing-prerequisite",
             Self::UnsupportedEnvironment => "unsupported-environment",
             Self::CredentialRequired => "credential-required",
             Self::StartupUnavailable => "startup-unavailable",
             Self::InitialCommitRequired => "initial-commit-required",
-            Self::PathConflict => "path-conflict",
             Self::StateConflict => "state-conflict",
             Self::Busy => "busy",
             Self::ToolFailed => "tool-failed",
@@ -97,7 +83,6 @@ impl ErrorCode {
             Self::UnlockRequired => "unlock-required",
             Self::NodeUnavailable => "node-unavailable",
             Self::UnverifiedEnvironment => "unverified-environment",
-            Self::UnownedRadicleRepository => "unowned-radicle-repository",
             Self::ToolVerificationFailed => "tool-verification-failed",
             Self::UnsupportedRepository => "unsupported-repository",
             Self::PermissionDenied => "permission-denied",
@@ -132,8 +117,6 @@ pub struct Report {
     pub status: String,
     pub path: Option<PathBuf>,
     pub rid: Option<String>,
-    pub visibility: Option<String>,
-    pub initial_commit: Option<String>,
     pub warnings: Vec<String>,
     pub(crate) error: Option<ErrorDetail>,
     pub resume: Option<Resume>,
@@ -222,8 +205,6 @@ impl Error {
             .into(),
             path: self.path.as_deref().cloned(),
             rid: self.rid.as_deref().cloned(),
-            visibility: None,
-            initial_commit: None,
             warnings: self.warnings.clone(),
             error: Some(ErrorDetail {
                 code: self.code,
@@ -257,10 +238,6 @@ pub fn render(report: &Report, json: bool) -> String {
 
 /// Render the report and preserve the command's exit unless JSON encoding fails.
 #[must_use]
-#[expect(
-    clippy::too_many_lines,
-    reason = "the JSON, init and general report forms are rendered together"
-)]
 pub fn render_with_exit(report: &Report, json: bool, exit: Exit) -> (String, Exit) {
     if json {
         return if let Ok(text) = serde_json::to_string(report) {
@@ -306,13 +283,6 @@ pub fn render_with_exit(report: &Report, json: bool, exit: Exit) -> (String, Exi
     // Writing to a String cannot fail.
     if let Some(p) = &report.path {
         let _ = writeln!(out, "Path: {}", sanitize(&p.display().to_string()));
-    }
-    if let Some(v) = &report.visibility {
-        let _ = writeln!(
-            out,
-            "Visibility: {}",
-            if v == "private" { "Private" } else { "Public" }
-        );
     }
     if let Some(rid) = &report.rid {
         let _ = writeln!(out, "RID: {}", sanitize(rid));
@@ -374,8 +344,6 @@ fn unencodable(error: &Error) -> String {
         "status": "error",
         "path": null,
         "rid": null,
-        "visibility": null,
-        "initial_commit": null,
         "warnings": [],
         "error": {
             "code": error.code.as_str(),
@@ -441,7 +409,7 @@ mod contract_tests {
         for code in ErrorCode::ALL {
             assert!(conventions::code::is_kebab(code.as_str()), "{code}");
         }
-        assert_eq!(ErrorCode::ALL.len(), 24);
+        assert_eq!(ErrorCode::ALL.len(), 19);
     }
 
     #[test]

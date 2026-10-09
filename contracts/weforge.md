@@ -1,6 +1,6 @@
 # WeForge client contract
 
-`weforge` sets up a project for WeForge, removes one from the seed and keeps
+`weforge` adds a project to WeForge, removes one from the seed and keeps
 its own tools in order. Its [product specification](../crates/weforge/docs/product-spec.md)
 governs what it is for. This contract is what a script or an agent may rely
 on when it runs the program: the report, the error codes, how it ends and
@@ -10,17 +10,44 @@ its node runner. What it shares with the other programs is in the
 ## Commands
 
 ```text
-weforge new NAME [options]
-weforge init [options]
+weforge init [DIRECTORY] [options]
 weforge remove [RID] [options]
 weforge tools [options]
 weforge node-runner --profile PROFILE
 ```
 
-`new`, `init`, `remove` and `tools` are commands in the conventions' sense.
+`init` takes `--name`, `--description`, `--existing`, `--alias`,
+`--protect-key`, `--timeout`, `--json`, `--no-install`, `--no-startup` and
+`--external-node`, each with help text. `--name` and `--description` take
+effect only when `init` creates the repository's identity document, and
+`--alias` and `--protect-key` only when it creates the Radicle identity;
+given when that layer exists, each is ignored with the warning
+`re-init: ignored --<option>[=<value>]` in `warnings`.
+
+`init`, `remove` and `tools` are commands in the conventions' sense.
 `node-runner` is a [service](#the-node-runner), started by the user's
 service manager and not meant to be typed. `weforge --help`, `weforge
 --version` and `weforge <command> --help` write to stdout and exit 0.
+
+### Authority
+
+Registering a repository is a delegate's act. Attaching a working copy with
+`--existing` is not: a non-delegate's `init` asks the registry first, and
+when the repository is registered it attaches, seeds and reports `ready`;
+when it is not, `permission-denied` and nothing changes.
+
+### The key
+
+`init` needs the profile's key where something is signed: `rad init` and
+the registration's add. An existing protected key that nothing here can
+unlock is `credential-required` at the first of those steps the run
+reaches, not before: a registered repository's rerun, a non-delegate's
+attachment and seeding need no key, and a repair of an interrupted
+`rad init` needs it before anything is removed. A passphrase supplied
+through `RAD_PASSPHRASE` is checked when the profile is read, before the
+local environment or the Radicle layer changes; one that does not unlock
+the key is `credential-required` there. Creating a protected key needs a
+nonempty passphrase, from `RAD_PASSPHRASE` or a prompt.
 
 ## The report
 
@@ -29,19 +56,19 @@ when `--json` is given or when either stdin or stdout is not a terminal,
 and text otherwise. With JSON it never prompts. The JSON report is one line:
 
 ```json
-{"schema_version":1,"status":"ready","path":"/home/alice/my-project","rid":"rad:z6k5SHCkrAeE5ZMJiURaLvBkEN3c","visibility":"private","initial_commit":"9f2c…","warnings":[],"error":null,"resume":null,"next_steps":[]}
+{"schema_version":1,"status":"ready","path":"/home/alice/my-project","rid":"rad:z6k5SHCkrAeE5ZMJiURaLvBkEN3c","warnings":[],"artifact_downloads":"ready","error":null,"resume":null,"next_steps":["View it at https://weforge.build/nodes/seed.weforge.build/rad:z6k5SHCkrAeE5ZMJiURaLvBkEN3c."]}
 ```
 
 | Member | Value |
 | --- | --- |
 | `schema_version` | Integer `1`. It changes only when the report's shape changes. |
-| `status` | `ready`, `removed`, `not_registered` or `cancelled` when the command ended as its name says; `incomplete` when a recorded setup can be resumed; `error` otherwise. |
-| `path`, `rid`, `visibility`, `initial_commit` | What is known of the project, each null when unknown. |
+| `status` | `ready`, `removed`, `not_registered` or `cancelled` when the command ended as its name says; `incomplete` when `init` stopped after it found the project root for a reason rerunning may cure: it was interrupted, or `--timeout` ran out before the registry reported the repository registered, whatever `init` last observed (the seed may hold an add whose acknowledgement never arrived). Every other stop is `error`. |
+| `path`, `rid` | What is known of the project, each null when unknown. |
 | `warnings`, `next_steps` | Lists of text for a person. |
 | `error` | Null, or `{code, message}`. |
-| `resume` | Null, or `{cwd, argv}`: the directory and argument list that resume the setup. |
+| `resume` | Null, or `{cwd, argv}`: for `init`, the directory it ran in and its own invocation, every option and `DIRECTORY` included, so that running `argv` in `cwd` continues the same run; a run that repairs an interrupted `rad init` reports the invocation that recreates the same repository (the document's `--name` and `--description`, no `--existing`). Nothing in it is secret. |
 | `tools` | Only from `weforge tools`: each declared tool and what happened to it. |
-| `artifact_downloads` | Only from setup: `ready` or `not_running`. |
+| `artifact_downloads` | On a `ready` report from `init`: `ready` when the artifact daemon answers, or `not_running` when downloads still need it. Omitted from other reports. |
 
 A caller reads failure from `status` and `error`, whichever command wrote
 the report. The text form carries the same facts for a person and is not a
@@ -52,14 +79,14 @@ stable format.
 | Ending | When |
 | --- | --- |
 | Exit 0 | The report's `status` is `ready`, `removed` or `not_registered`. |
-| Exit 1 | The command failed or left a setup incomplete, or the user declined a removal (`cancelled`). |
+| Exit 1 | The command failed or left `init` incomplete, or the user declined a removal (`cancelled`). |
 | Exit 2 | `error.code` is `invalid-input` or `credential-required`: the arguments, or an input only the caller can supply. |
-| Ended by SIGINT or SIGTERM | The command was interrupted. Its report, written first, has `error.code` `interrupted`, and `status` `incomplete` when a setup was recorded. |
+| Ended by SIGINT or SIGTERM | The command was interrupted. Its report, written first, has `error.code` `interrupted`, and `status` `incomplete` when `init` had found the project root. |
 
 An interrupted command stops and reaps the native processes it started,
 releases its locks, writes its report and is then ended by the signal, all
 within the conventions' five-second budget. Nothing is rolled back: running
-the same command again resumes the recorded setup.
+the reported command again resumes it.
 
 A report that cannot be written makes a command that would have exited 0
 write `weforge: cannot write the result: <reason>` to stderr and exit 1.
@@ -71,19 +98,17 @@ The list is closed. Adding a code is a change to this contract.
 
 | Code | Exit | Meaning |
 | --- | ---: | --- |
-| `invalid-input` | 2 | The arguments, or a configuration value the caller supplied, cannot be used. |
-| `credential-required` | 2 | A passphrase or signing credential is needed and was not supplied. |
+| `invalid-input` | 2 | The arguments, or a configuration value the caller supplied, cannot be used: a `DIRECTORY` whose existing ancestor is not a directory, a malformed `--existing` RID or one that differs from the `rad` remote, or an invalid `--name`, `--description` or `--alias` when `init` creates that layer (for a layer that exists the option is a warning, not an error). |
+| `credential-required` | 2 | A credential is needed and was not supplied, or a supplied passphrase does not unlock the key. A protected key with no credential is required only where a signature is needed, `rad init` or the registration's add, not before; a supplied passphrase is checked when the profile is read. |
 | `public-unavailable` | 1 | The WeForge seed refused or could not complete the public request. |
-| `existing-path` | 1 | The target path exists and does not belong to this setup. |
-| `not-git` | 1 | The command needs a Git worktree, or a repository ID, and found neither. |
-| `unowned-repository` | 1 | The worktree is not an ordinary checkout that setup can adopt. |
-| `choice-conflict` | 1 | An option conflicts with a choice a recorded setup already made. |
-| `missing-prerequisite` | 1 | A tool, identity, running node or configuration the command needs is absent. |
+| `not-git` | 1 | `remove` needs a Git worktree or a repository ID and found neither. |
+| `unsupported-repository` | 1 | `init` was run somewhere it does not work: inside a worktree but not at its root, inside a Git directory, in a bare repository, with a detached `HEAD`, in a private Radicle repository, or with a `rad` remote whose URL is not a Radicle URL. WeForge accepts public repositories only. |
+| `permission-denied` | 1 | The repository is not registered, and the running identity is not one of its delegates. |
+| `missing-prerequisite` | 1 | A tool, identity, running node, configuration or repository in Radicle storage that the command needs is absent. |
 | `unsupported-environment` | 1 | The platform or environment cannot support the operation. |
 | `startup-unavailable` | 1 | The user's service manager cannot start the node at login. |
-| `initial-commit-required` | 1 | The project needs an initial commit that setup may not create itself. |
-| `path-conflict` | 1 | A path setup would write is occupied. |
-| `state-conflict` | 1 | Recorded or local state is not what the operation left; nothing was overwritten. |
+| `initial-commit-required` | 1 | The current branch has no commit, which Radicle needs. |
+| `state-conflict` | 1 | Local state is not what the operation needs; nothing was overwritten. From `init`, storage or the working copy is in a state `init` will not change on its own; the message names the command that inspects or resolves it. Examples include a repository this identity already created under this name and signed, with no `rad` remote (the message names `--existing <rid>` and `--name`), or Radicle storage that cannot be read. |
 | `busy` | 1 | Another WeForge process holds the lock this one needs. |
 | `tool-failed` | 1 | A native tool or a request failed or ran out of time. |
 | `interrupted` | signal | The command was asked to stop; the signal ends it. |
@@ -91,7 +116,6 @@ The list is closed. Adding a code is a change to this contract.
 | `unlock-required` | 1 | The protected node needs its passphrase. |
 | `node-unavailable` | 1 | The Radicle node, or the connection to the seed through it, is unavailable. |
 | `unverified-environment` | 1 | The environment could not be verified as safe to change. |
-| `unowned-radicle-repository` | 1 | The worktree already has Radicle configuration that setup did not write. |
 | `tool-verification-failed` | 1 | A downloaded tool, or an answer from the seed, did not verify. |
 
 `interrupted`, `invalid-input` and `busy` mean what they mean in every
@@ -119,7 +143,7 @@ is a service:
   it says why in a diagnostic, `weforge: artifact daemon: <reason>`.
 
 `unlock-required` is an exit 0, as a case of this program alone and not a
-rule for services. Setup registers automatic startup for a profile with a
+rule for services. `init` registers automatic startup for a profile with a
 protected key, and warns the user that each login needs them to start the
 node with its passphrase. At login the service manager runs the runner
 without a passphrase. The runner cannot start the node and is not meant to:

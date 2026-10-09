@@ -269,31 +269,37 @@ pub fn toolchain_lock(
     }
 }
 pub(crate) fn publish(from: &Path, to: &Path) -> Result<(), Error> {
-    let from = std::ffi::CString::new(from.as_os_str().as_bytes())
+    let from_c = std::ffi::CString::new(from.as_os_str().as_bytes())
         .map_err(|_| conflict("Invalid temporary path."))?;
-    let to = std::ffi::CString::new(to.as_os_str().as_bytes())
+    let to_c = std::ffi::CString::new(to.as_os_str().as_bytes())
         .map_err(|_| conflict("Invalid target path."))?;
     // renameat2(RENAME_NOREPLACE) on Linux, renameatx_np(RENAME_EXCL) on macOS.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     let result = rustix::fs::renameat_with(
         rustix::fs::CWD,
-        &from,
+        &from_c,
         rustix::fs::CWD,
-        &to,
+        &to_c,
         rustix::fs::RenameFlags::NOREPLACE,
     )
     .map_err(std::io::Error::from);
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     let result: std::io::Result<()> = Err(std::io::ErrorKind::Unsupported.into());
     if let Err(e) = result {
+        if e.kind() == std::io::ErrorKind::AlreadyExists {
+            return Err(Error::new(
+                crate::report::ErrorCode::StateConflict,
+                format!(
+                    "Publishing to {} failed because the path is occupied: {e}. Move or remove what occupies it and run the command again.",
+                    to.display()
+                ),
+            ));
+        }
         return Err(Error::new(
-            if e.kind() == std::io::ErrorKind::AlreadyExists {
-                crate::report::ErrorCode::PathConflict
-            } else {
-                crate::report::ErrorCode::UnsupportedEnvironment
-            },
+            crate::report::ErrorCode::UnsupportedEnvironment,
             format!(
-                "No-replace directory publication failed: {e}. Preserve the occupied path and restore the recorded location before resuming."
+                "Publishing the verified tool to {} failed because the filesystem does not support a no-replace rename or refused it: {e}. Run the command again on a supported filesystem or report this error.",
+                to.display()
             ),
         ));
     }
@@ -304,6 +310,33 @@ pub(crate) fn publish(from: &Path, to: &Path) -> Result<(), Error> {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::{LockedFile, open_lock, try_lock};
+
+    #[test]
+    fn publication_to_an_occupied_path_reports_state_conflict_and_preserves_both_paths() {
+        let temp = tempfile::tempdir().unwrap();
+        let staging = temp.path().join("staging");
+        let target = temp.path().join("target");
+        std::fs::create_dir(&staging).unwrap();
+        std::fs::create_dir(&target).unwrap();
+        std::fs::write(staging.join("tool"), "verified tool").unwrap();
+        std::fs::write(target.join("existing"), "keep me").unwrap();
+
+        let error = super::publish(&staging, &target).unwrap_err();
+
+        assert_eq!(error.code, crate::report::ErrorCode::StateConflict);
+        assert!(error.message.contains(target.to_str().unwrap()));
+        assert!(error.message.contains("path is occupied"));
+        assert!(error.message.contains("Move or remove"));
+        assert!(error.message.contains("run the command again"));
+        assert_eq!(
+            std::fs::read_to_string(staging.join("tool")).unwrap(),
+            "verified tool"
+        );
+        assert_eq!(
+            std::fs::read_to_string(target.join("existing")).unwrap(),
+            "keep me"
+        );
+    }
 
     #[test]
     fn dropping_a_held_lock_releases_it_while_a_duplicate_descriptor_stays_open() {

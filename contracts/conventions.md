@@ -20,7 +20,7 @@ one program may hold commands of more than one mode.
 
 | Mode | Meaning | Programs |
 | --- | --- | --- |
-| Command | Runs to completion and yields a result. | `weforge new`, `init`, `remove` and `tools`; `registry add`, `remove`, `status`, `import`, `reconcile` and `restore`; `observatory stats` |
+| Command | Runs to completion and yields a result. | `weforge init`, `remove` and `tools`; `registry add`, `remove`, `status`, `import`, `reconcile` and `restore`; `observatory stats` |
 | Service | Runs until it is stopped. | `registry serve`; `registry work`; `weforge node-runner` until it becomes the node |
 | Responder | Started by the service manager for one connection, and answers on that connection. | `radicle-status-bridge` |
 

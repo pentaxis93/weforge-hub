@@ -1091,8 +1091,6 @@ fn ready(
         status: "ready".into(),
         path: Some(root.to_path_buf()),
         rid: Some(rid.into()),
-        visibility: None,
-        initial_commit: None,
         warnings,
         error: None,
         resume: None,

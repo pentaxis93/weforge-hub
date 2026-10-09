@@ -203,8 +203,6 @@ fn json_has_fixed_keys_and_a_ready_result() {
         "status",
         "path",
         "rid",
-        "visibility",
-        "initial_commit",
         "warnings",
         "error",
         "resume",
@@ -889,7 +887,6 @@ fn tools_reports_each_tool_and_changes_nothing_on_rerun() {
         keys,
         vec![
             "error",
-            "initial_commit",
             "next_steps",
             "path",
             "resume",
@@ -897,7 +894,6 @@ fn tools_reports_each_tool_and_changes_nothing_on_rerun() {
             "schema_version",
             "status",
             "tools",
-            "visibility",
             "warnings"
         ]
     );

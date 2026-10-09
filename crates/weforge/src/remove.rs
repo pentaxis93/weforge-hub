@@ -220,8 +220,6 @@ fn ready(
             status: status.into(),
             path,
             rid: Some(rid.into()),
-            visibility: None,
-            initial_commit: None,
             warnings: vec![],
             error: None,
             resume: None,

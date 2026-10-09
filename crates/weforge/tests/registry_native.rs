@@ -587,9 +587,7 @@ impl Site {
     }
 
     fn ready_public(&self, name: &str) -> Value {
-        let ready = self.new_public(name, &[]).expect(0, "ready");
-        assert_eq!(ready["visibility"], "public");
-        ready
+        self.new_public(name, &[]).expect(0, "ready")
     }
 
     fn status(&self, rid: &str, query: &str) -> Value {
@@ -1003,7 +1001,6 @@ fn public_new_reaches_verified_status_over_the_creators_outbound_connection() {
     );
     let target = site.journal_target(rid);
     assert_eq!(target["creator_nid"], site.creator.nid.as_str());
-    assert_eq!(target["initial_commit"], ready["initial_commit"]);
     let verified = site.status(rid, &Site::target_query(&target));
     assert_eq!(
         verified["target"],
@@ -1061,7 +1058,6 @@ fn public_init_adopts_history_and_dirty_work() {
         .weforge(&site.creator, &project, &arguments)
         .expect(0, "ready");
 
-    assert_eq!(ready["visibility"], "public");
     site.assert_explorer_link(&ready);
     let history = site.git(&project, &["rev-list", "HEAD"]);
     assert!(

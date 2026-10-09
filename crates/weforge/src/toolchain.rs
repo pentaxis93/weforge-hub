@@ -65,8 +65,6 @@ pub fn run(request: &ToolsRequest, env: &mut Environment) -> Result<(Report, Exi
                 status: "ready".into(),
                 path: None,
                 rid: None,
-                visibility: None,
-                initial_commit: None,
                 warnings: toolchain.warnings,
                 error: None,
                 resume: None,
