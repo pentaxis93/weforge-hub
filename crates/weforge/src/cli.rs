@@ -34,6 +34,7 @@ pub struct InitRequest {
     pub no_install: bool,
     pub no_startup: bool,
     pub external_node: bool,
+    /// Whether --json was given; automation also selects JSON output.
     pub json: bool,
     pub timeout: Option<String>,
 }

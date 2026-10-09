@@ -587,6 +587,7 @@ fn reconcile_locked(setup: &mut Setup, env: &mut Environment) -> Result<Report, 
         next_steps,
         tools: vec![],
         artifact_downloads: observations.artifact_downloads,
+        outcome: None,
     })
 }
 
@@ -828,6 +829,7 @@ fn public_ready(setup: &Setup, fresh: bool, observations: &Observations) -> Resu
         next_steps,
         tools: vec![],
         artifact_downloads: observations.artifact_downloads,
+        outcome: None,
     })
 }
 

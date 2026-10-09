@@ -75,6 +75,7 @@ pub fn run(request: &ToolsRequest, env: &mut Environment) -> Result<(Report, Exi
                 ],
                 tools: toolchain.tools,
                 artifact_downloads: None,
+                outcome: None,
             },
             Exit::Done,
         )),

@@ -4,6 +4,13 @@ use serde::Serialize;
 use std::fmt::Write as _;
 use std::path::PathBuf;
 
+/// How `weforge init` ended, in `git init`'s terms.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    Initialized,
+    Reinitialized,
+}
+
 /// Whether `rad artifact` downloads can run now: the artifact daemon answers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -138,6 +145,9 @@ pub struct Report {
     /// Setup's observation of the artifact daemon; omitted elsewhere.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub artifact_downloads: Option<ArtifactDownloads>,
+    /// `init`'s outcome; the text report names it, the JSON report does not.
+    #[serde(skip)]
+    pub outcome: Option<Outcome>,
 }
 #[derive(Debug, thiserror::Error)]
 #[error("{message}")]
@@ -252,6 +262,7 @@ impl Error {
             next_steps: vec![],
             tools: vec![],
             artifact_downloads: None,
+            outcome: None,
         }
     }
 }
@@ -275,6 +286,10 @@ pub fn render(report: &Report, json: bool) -> String {
 
 /// Render the report and preserve the command's exit unless JSON encoding fails.
 #[must_use]
+#[expect(
+    clippy::too_many_lines,
+    reason = "the JSON, init and general report forms are rendered together"
+)]
 pub fn render_with_exit(report: &Report, json: bool, exit: Exit) -> (String, Exit) {
     if json {
         return if let Ok(text) = serde_json::to_string(report) {
@@ -289,6 +304,32 @@ pub fn render_with_exit(report: &Report, json: bool, exit: Exit) -> (String, Exi
                     .into();
             (unencodable(&error), error.exit())
         };
+    }
+    if let (Some(outcome), Some(path), Some(rid)) = (report.outcome, &report.path, &report.rid) {
+        let mut out = String::new();
+        for warning in &report.warnings {
+            let _ = writeln!(out, "warning: {}", sanitize(warning));
+        }
+        let _ = writeln!(
+            out,
+            "{} in {} ({})",
+            match outcome {
+                Outcome::Initialized => "Initialized WeForge project",
+                Outcome::Reinitialized => "Reinitialized existing WeForge project",
+            },
+            sanitize(&path.display().to_string()),
+            sanitize(rid)
+        );
+        if let Some(downloads) = report.artifact_downloads {
+            out.push_str(match downloads {
+                ArtifactDownloads::Ready => "Artifact downloads: ready\n",
+                ArtifactDownloads::NotRunning => "Artifact downloads: not running\n",
+            });
+        }
+        for step in &report.next_steps {
+            let _ = writeln!(out, "Next: {}", sanitize(step));
+        }
+        return (out, exit);
     }
     let mut out = format!("Status: {}\n", report.status);
     // Writing to a String cannot fail.
@@ -335,7 +376,7 @@ pub fn render_with_exit(report: &Report, json: bool, exit: Exit) -> (String, Exi
         let _ = writeln!(out, "Next: {}", sanitize(step));
     }
     for warning in &report.warnings {
-        let _ = writeln!(out, "Warning: {}", sanitize(warning));
+        let _ = writeln!(out, "warning: {}", sanitize(warning));
     }
     if let Some(e) = &report.error {
         let _ = writeln!(out, "{}: {}", e.code, e.message);

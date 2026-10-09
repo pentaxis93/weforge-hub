@@ -1,6 +1,7 @@
 #![allow(dead_code)]
 pub mod pty;
 pub mod registry;
+pub mod seed;
 use std::{
     ffi::OsString,
     fs,
@@ -217,7 +218,7 @@ pub fn request() -> SetupRequest {
         ..Default::default()
     }
 }
-/// `weforge init` as automation runs it: JSON, no prompts.
+/// `weforge init --json`: the flag is explicitly given, with no prompts.
 pub fn init_request() -> weforge::cli::InitRequest {
     weforge::cli::InitRequest {
         json: true,
@@ -771,5 +772,22 @@ pub fn local_request() -> weforge::local::LocalRequest {
         alias: Some("alice".into()),
         json: true,
         ..Default::default()
+    }
+}
+
+impl Fixture {
+    /// Point the built command's registry configuration at `config`.
+    pub fn use_registry(&self, config: &RegistryConfig) {
+        fs::write(
+            self.registry_config(),
+            serde_json::json!({
+                "version": 1,
+                "url": config.url(),
+                "seed_nid": config.seed_nid(),
+                "seed_address": config.seed_address(),
+            })
+            .to_string(),
+        )
+        .unwrap();
     }
 }

@@ -4,16 +4,20 @@
 
 use crate::{
     cli::InitRequest,
+    local::{self, Local, LocalRequest},
+    node,
     process::ProcessOutput,
-    radicle::{self, StorageState, StoredRepository},
-    report::{Error, ErrorCode, sanitize},
+    radicle::{self, SignerState, StorageState, StoredRepository},
+    registry::{self, config::RegistryConfig, flow, transport::Client, wire::Status},
+    report::{ArtifactDownloads, Error, ErrorCode, Outcome, Report, Resume, sanitize},
     setup::{self, Environment},
-    state,
+    state::{self, Locks},
 };
 use std::{
     ffi::OsStr,
     fs,
     path::{Component, Path, PathBuf},
+    time::Instant,
 };
 
 /// Where `init` runs, as the Git layer finds it before anything changes.
@@ -119,8 +123,10 @@ pub fn prepare_git(location: Location, env: &Environment) -> Result<PathBuf, Err
     let root = match location {
         Location::Root(root) => root,
         Location::Missing(path) => {
-            fs::create_dir_all(&path).map_err(|e| state::io_error(&e))?;
-            let root = fs::canonicalize(&path).map_err(|e| state::io_error(&e))?;
+            fs::create_dir_all(&path)
+                .map_err(|e| filesystem_error("Creating the directory", &path, &e))?;
+            let root = fs::canonicalize(&path)
+                .map_err(|e| filesystem_error("Resolving the directory", &path, &e))?;
             git_init(&root, env)?;
             return Err(initial_commit_required(&root, true));
         }
@@ -161,7 +167,12 @@ fn split_existing(target: &Path) -> Result<(PathBuf, PathBuf), Error> {
     let existing = loop {
         match fs::canonicalize(current) {
             Ok(path) => break path,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                ) =>
+            {
                 match current.components().next_back() {
                     Some(Component::Normal(name)) => missing.push(name),
                     Some(Component::CurDir) => {}
@@ -182,10 +193,17 @@ fn split_existing(target: &Path) -> Result<(PathBuf, PathBuf), Error> {
                     )
                 })?;
             }
-            Err(error) => return Err(state::io_error(&error)),
+            Err(error) => return Err(filesystem_error("Resolving the path", current, &error)),
         }
     };
     Ok((existing, missing.iter().rev().collect()))
+}
+
+fn filesystem_error(action: &str, path: &Path, error: &std::io::Error) -> Error {
+    state::conflict(&format!(
+        "{action} {} failed: {error}. Correct the path or its permissions and run the command again.",
+        path.display()
+    ))
 }
 
 fn probe(directory: &Path, env: &Environment) -> Result<Probe, Error> {
@@ -217,9 +235,9 @@ fn probe(directory: &Path, env: &Environment) -> Result<Probe, Error> {
         return Err(git_failed("git rev-parse --show-toplevel", &top));
     }
     let top_path = top.stdout.strip_suffix('\n').unwrap_or(&top.stdout);
-    Ok(Probe::Worktree(
-        fs::canonicalize(top_path).map_err(|e| state::io_error(&e))?,
-    ))
+    Ok(Probe::Worktree(fs::canonicalize(top_path).map_err(
+        |e| filesystem_error("Resolving the Git root", Path::new(top_path), &e),
+    )?))
 }
 
 fn git_init(root: &Path, env: &Environment) -> Result<(), Error> {
@@ -506,7 +524,7 @@ fn observe_document(
         };
     }
     if let Radicle::Create { name, .. } = radicle {
-        if !mine {
+        if !stored.signed {
             return Err(Error::new(
                 ErrorCode::StateConflict,
                 format!(
@@ -690,4 +708,448 @@ pub(crate) fn canonical_rid(value: &str) -> Result<String, Error> {
                 "--existing takes a canonical repository ID, rad:z….",
             )
         })
+}
+
+/// Run `weforge init`: bring the Git, Radicle and `WeForge` layers of the
+/// project into existence, each where it is missing. Rerunning resumes.
+///
+/// # Errors
+///
+/// Returns `invalid-input` for a malformed `--existing` RID or `--timeout`,
+/// and for an invalid `--name`, `--description` or `--alias` when its layer
+/// is created; `initial-commit-required`, `unsupported-repository`,
+/// `missing-prerequisite`, `state-conflict` and `permission-denied` as the
+/// Git and Radicle layers find them; `credential-required` for a key nothing
+/// can unlock where a signature is needed; `busy` when another `weforge`
+/// holds the project; and, with the resume command, `tool-failed` when the
+/// registry had not reported the repository registered at the timeout and
+/// `interrupted` after the project root is known. Passes through
+/// environment, Radicle and registry errors.
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "the init entry point owns the request, as its public interface specifies"
+)]
+pub fn run(request: InitRequest, env: &mut Environment) -> Result<Report, Error> {
+    env.automated = request.json || !env.interactive;
+    env.seed_timeout = request
+        .timeout
+        .as_deref()
+        .map(registry::config::parse_timeout)
+        .transpose()?
+        .unwrap_or(registry::config::DEFAULT_TIMEOUT);
+    // `--existing` is used on every run; the creation-only options are
+    // checked where their layer is created.
+    if let Some(rid) = &request.existing {
+        canonical_rid(rid)?;
+    }
+    setup::detect_host(&env.cwd, env)?;
+    let home = fs::canonicalize(&env.home)
+        .map_err(|e| filesystem_error("Resolving the home directory", &env.home, &e))?;
+    let config = registry::config::effective(
+        env.registry.as_ref(),
+        env.registry_config_path.as_deref(),
+        env.retired_seed_config,
+    )?;
+    let location = locate(&request, env)?;
+    let _locks = Locks::acquire(&home, location.path())?;
+    // From here the project root is known: an interruption is resumable by
+    // the same invocation, the Git layer included.
+    let resume = resume(&request, env);
+    let root = prepare_git(location, env).map_err(|error| resumable(error, &resume))?;
+    initialize(&request, &root, &config, env, &resume)
+        .map_err(|error| resumable(error.with_path(root.clone()), &resume))
+}
+
+/// An interruption after the project root is known carries the resume
+/// command; the registration's own resumable stop has already attached it.
+fn resumable(error: Error, resume: &Resume) -> Error {
+    if error.code == ErrorCode::Interrupted && error.resume.is_none() {
+        error.with_resume(resume.clone())
+    } else {
+        error
+    }
+}
+
+fn initialize(
+    request: &InitRequest,
+    root: &Path,
+    config: &RegistryConfig,
+    env: &mut Environment,
+    incoming_resume: &Resume,
+) -> Result<Report, Error> {
+    let observation = observe_radicle(root, request, env)?;
+    // A run that repairs removes the identity document its inputs come
+    // from, so it reports the command that recreates the same repository:
+    // the document's name and description, and no `--existing`.
+    let repair = match &observation.radicle {
+        Radicle::Recreate {
+            name, description, ..
+        } => Some(resume(
+            &InitRequest {
+                name: Some(name.clone()),
+                description: Some(description.clone()),
+                existing: None,
+                ..request.clone()
+            },
+            env,
+        )),
+        _ => None,
+    };
+    let resume = repair.as_ref().unwrap_or(incoming_resume);
+    let warnings = observation.warnings.clone();
+    complete(request, root, config, env, observation, resume).map_err(|mut error| {
+        error.warnings.splice(0..0, warnings);
+        resumable(error, resume)
+    })
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "one recovery-sensitive flow, kept in one piece so its boundaries stay visible"
+)]
+fn complete(
+    request: &InitRequest,
+    root: &Path,
+    config: &RegistryConfig,
+    env: &mut Environment,
+    observation: Observation,
+    resume: &Resume,
+) -> Result<Report, Error> {
+    // A non-delegate's authority is settled before anything changes: either
+    // the repository is registered and only the local layers remain, or the
+    // run ends here.
+    let registered_already = if observation.delegate {
+        None
+    } else {
+        Some(not_a_delegate(&observation, config, env, resume)?)
+    };
+    let local = local::ensure(
+        &LocalRequest {
+            alias: request.alias.clone(),
+            protect_key: request.protect_key,
+            no_install: request.no_install,
+            no_startup: request.no_startup,
+            external_node: request.external_node,
+            json: request.json,
+        },
+        env,
+    )?;
+    let result = (|| {
+        let rad = local.tools.get("rad").ok_or_else(|| {
+            state::conflict("The rad command is missing from the selected tools.")
+        })?;
+        let rid = match &observation.radicle {
+            Radicle::Create { name, description } => {
+                require_signer(&local)?;
+                radicle::rad_init(
+                    &env.processes,
+                    rad,
+                    root,
+                    name,
+                    description,
+                    env.passphrase.as_deref(),
+                )?;
+                rad_remote(root, env)?.ok_or_else(|| {
+                    Error::new(
+                        ErrorCode::ToolVerificationFailed,
+                        "rad init finished without setting the rad remote.",
+                    )
+                })?
+            }
+            Radicle::Recreate {
+                rid,
+                name,
+                description,
+                clean,
+                remove_remote,
+            } => {
+                // An interrupted `rad init` of this project: remove what it left,
+                // as `rad init` itself removes on failure, and run it again. The
+                // identity document is deterministic, so the RID is the same.
+                // Observation has already settled the inputs and the branch.
+                require_signer(&local)?;
+                if *clean {
+                    radicle::rad_clean(&env.processes, rad, root, rid)
+                        .map_err(|e| e.with_rid(rid))?;
+                    // `rad clean` keeps a repository this identity has signed. If
+                    // it kept this one, the observation was wrong, and nothing
+                    // more changes: the remote stays.
+                    if radicle::stored_repository(&local.profile, rid)? != StorageState::Absent {
+                        return Err(Error::new(
+                        ErrorCode::StateConflict,
+                        format!(
+                            "{rid} is still in Radicle storage after rad clean, so it is not the unfinished repository it looked like. Nothing else was changed. Inspect it with rad inspect {rid}."
+                        ),
+                    )
+                    .with_rid(rid));
+                    }
+                }
+                if *remove_remote {
+                    remove_rad_remote(root, env)?;
+                }
+                radicle::rad_init(
+                    &env.processes,
+                    rad,
+                    root,
+                    name,
+                    description,
+                    env.passphrase.as_deref(),
+                )?;
+                let created = rad_remote(root, env)?.ok_or_else(|| {
+                    Error::new(
+                        ErrorCode::ToolVerificationFailed,
+                        "rad init finished without setting the rad remote.",
+                    )
+                })?;
+                if created != *rid {
+                    return Err(Error::new(
+                        ErrorCode::ToolVerificationFailed,
+                        format!(
+                            "rad init created {created} where the interrupted run had created {rid}."
+                        ),
+                    ));
+                }
+                created
+            }
+            Radicle::Attach(rid) => {
+                // Setting the remote signs nothing; the key is not required here.
+                radicle::rad_init_existing(
+                    &env.processes,
+                    rad,
+                    root,
+                    rid,
+                    env.passphrase.as_deref(),
+                )?;
+                if rad_remote(root, env)?.as_deref() != Some(rid.as_str()) {
+                    return Err(Error::new(
+                        ErrorCode::ToolVerificationFailed,
+                        format!(
+                            "rad init --existing {rid} finished without setting the rad remote to it."
+                        ),
+                    ));
+                }
+                rid.clone()
+            }
+            Radicle::Present(rid) => rid.clone(),
+        };
+        radicle::ensure_seeded(&local.profile, &rid).map_err(|e| e.with_rid(&rid))?;
+        let mut warnings = observation.warnings;
+        warnings.extend(local.warnings.iter().cloned());
+        if let Some(status) = registered_already {
+            return Ok(ready(
+                root,
+                &rid,
+                Outcome::Reinitialized,
+                warnings,
+                &status.url,
+                Some(local.artifact_downloads),
+            ));
+        }
+        let registered = register(&rid, &local, config, env, resume)?;
+        Ok(ready(
+            root,
+            &rid,
+            if registered.already {
+                Outcome::Reinitialized
+            } else {
+                Outcome::Initialized
+            },
+            warnings,
+            &registered.url,
+            Some(local.artifact_downloads),
+        ))
+    })();
+    result.map_err(|mut error| {
+        error.warnings.extend(local.warnings);
+        error
+    })
+}
+
+/// The key is needed now: `rad init` signs the identity document and the
+/// refs. A protected key nothing here can unlock ends the run before it.
+fn require_signer(local: &Local) -> Result<(), Error> {
+    if local.signer != SignerState::Locked {
+        return Ok(());
+    }
+    let mut error = Error::new(
+        ErrorCode::CredentialRequired,
+        format!(
+            "The key of {} is protected and nothing here can unlock it.",
+            local.did
+        ),
+    );
+    error.recovery = "Supply RAD_PASSPHRASE, or add the key to ssh-agent with rad auth, then run weforge init again.".into();
+    Err(error)
+}
+
+/// Remove the `rad` remote an interrupted `rad init` left, as `rad init`
+/// removes it when a step of its own fails. Radicle-layer state, not a
+/// project file.
+fn remove_rad_remote(root: &Path, env: &Environment) -> Result<(), Error> {
+    let output = env.processes.git(root, &["remote", "remove", "rad"])?;
+    if !output.status.success() {
+        return Err(git_failed("git remote remove rad", &output));
+    }
+    Ok(())
+}
+
+/// A non-delegate cannot register the repository. Registered: the registry's
+/// status, and only the local layers remain. Not registered:
+/// `permission-denied`, with nothing changed.
+fn not_a_delegate(
+    observation: &Observation,
+    config: &RegistryConfig,
+    env: &Environment,
+    resume: &Resume,
+) -> Result<Status, Error> {
+    let rid = observation.radicle.rid().unwrap_or_default().to_owned();
+    let client = Client::new(config)?;
+    // A status read unanswered at the timeout is resumable like any other.
+    let status = flow::lookup(
+        &client,
+        &rid,
+        &env.processes,
+        Instant::now() + env.seed_timeout,
+    )
+    .map_err(|stop| match stop {
+        flow::Stop::Resumable(error) => error.with_rid(&rid).with_resume(resume.clone()),
+        flow::Stop::Failed(error) => error.with_rid(&rid),
+    })?;
+    if status.registered && status.pending.is_none() {
+        return Ok(status);
+    }
+    let mut error = Error::new(
+        ErrorCode::PermissionDenied,
+        format!(
+            "{rid} is not registered with WeForge, and only its delegates can register it: {}. This profile's identity is not one of them.",
+            observation.delegates.join(", ")
+        ),
+    );
+    error.recovery = "Ask a delegate to run weforge init in their copy of the repository.".into();
+    Err(error.with_rid(&rid))
+}
+
+fn register(
+    rid: &str,
+    local: &Local,
+    config: &RegistryConfig,
+    env: &Environment,
+    resume: &Resume,
+) -> Result<flow::Registered, Error> {
+    let creator = local
+        .did
+        .strip_prefix("did:key:")
+        .ok_or_else(|| state::conflict("The profile's identity is not a did:key."))?;
+    let mut connection = node::prepare_seed(
+        &local.profile,
+        rid,
+        creator,
+        config.seed_nid(),
+        config.seed_address(),
+        &env.processes,
+    )?;
+    let client = Client::new(config)?;
+    env.processes.check_cancelled()?;
+    let deadline = Instant::now()
+        .checked_add(env.seed_timeout)
+        .ok_or_else(|| {
+            Error::new(
+                ErrorCode::InvalidInput,
+                "The registration timeout is too large.",
+            )
+        })?;
+    // The signer is made at the first add, so a registered repository, or
+    // one whose add is already pending, needs no key.
+    let signer = || {
+        require_signer(local)?;
+        radicle::profile_signer(&local.profile, env)
+    };
+    flow::register(
+        &client,
+        signer,
+        rid,
+        &mut connection,
+        &env.processes,
+        deadline,
+    )
+    .map_err(|stop| match stop {
+        flow::Stop::Resumable(error) => error.with_rid(rid).with_resume(resume.clone()),
+        flow::Stop::Failed(error) => error.with_rid(rid),
+    })
+}
+
+fn ready(
+    root: &Path,
+    rid: &str,
+    outcome: Outcome,
+    warnings: Vec<String>,
+    url: &str,
+    artifact_downloads: Option<ArtifactDownloads>,
+) -> Report {
+    Report {
+        schema_version: 1,
+        status: "ready".into(),
+        path: Some(root.to_path_buf()),
+        rid: Some(rid.into()),
+        visibility: None,
+        initial_commit: None,
+        warnings,
+        error: None,
+        resume: None,
+        next_steps: vec![format!("View it at {url}.")],
+        tools: vec![],
+        artifact_downloads,
+        outcome: Some(outcome),
+    }
+}
+
+/// The command that resumes this run: the invocation itself, in the
+/// directory it was run in, every option as given. It is written in one
+/// form whatever form it was given in: the options first, a valued one as
+/// `--option=VALUE` so that a value beginning with `-` parses, then
+/// `DIRECTORY` last, after `--` when it begins with `-` (everything after
+/// `--` is positional, so nothing follows it). Nothing in it is secret: a
+/// passphrase arrives through `RAD_PASSPHRASE` or a prompt. `remove` builds
+/// its resume command the same way. A repairing run passes the request it
+/// reports instead of the one it was given (see `initialize`).
+#[must_use]
+pub fn resume(request: &InitRequest, env: &Environment) -> Resume {
+    let mut argv: Vec<String> = vec!["weforge".into(), "init".into()];
+    for (option, value) in [
+        ("--name", &request.name),
+        ("--description", &request.description),
+        ("--existing", &request.existing),
+        ("--alias", &request.alias),
+    ] {
+        if let Some(value) = value {
+            argv.push(format!("{option}={value}"));
+        }
+    }
+    if request.protect_key {
+        argv.push("--protect-key".into());
+    }
+    if let Some(timeout) = &request.timeout {
+        argv.push(format!("--timeout={timeout}"));
+    }
+    for (flag, given) in [
+        ("--json", request.json),
+        ("--no-install", request.no_install),
+        ("--no-startup", request.no_startup),
+        ("--external-node", request.external_node),
+    ] {
+        if given {
+            argv.push(flag.into());
+        }
+    }
+    if let Some(directory) = &request.directory {
+        let directory = directory.to_string_lossy().into_owned();
+        if directory.starts_with('-') {
+            argv.push("--".into());
+        }
+        argv.push(directory);
+    }
+    Resume {
+        cwd: env.cwd.clone(),
+        argv,
+    }
 }

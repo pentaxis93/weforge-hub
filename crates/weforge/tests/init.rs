@@ -6,12 +6,20 @@ use radicle::identity::Visibility;
 use std::{
     fs,
     path::{Path, PathBuf},
+    thread,
+    time::Duration,
 };
 use support::{
     Fixture, create_profile, empty_storage_directory, independent, independent_at, init_request,
     remove_identity_refs, remove_signed_refs, snapshot, stored_project,
 };
+use support::{
+    registry::Script,
+    seed::{self, NativeControl, Seed},
+};
 use weforge::init::{Observation, Radicle};
+use weforge::radicle::{StorageState, StoredRepository};
+use weforge::report::{Outcome, render};
 use weforge::{cli::InitRequest, init, report::Error, setup::Environment};
 
 fn env_in(f: &Fixture, cwd: &Path) -> Environment {
@@ -54,6 +62,20 @@ fn a_missing_directory_is_created_and_initialized_then_waits_for_a_commit() {
     assert_eq!(report.path.as_deref(), Some(root.as_path()));
     assert_eq!(report.status, "error");
     assert!(report.resume.is_none());
+}
+
+#[test]
+fn a_directory_below_a_file_is_invalid_input() {
+    let f = Fixture::new();
+    let file = f.parent.join("file");
+    fs::write(&file, "keep me").unwrap();
+    let error = git_layer(&f, &f.parent, &directory("file/missing/project")).unwrap_err();
+    assert_eq!(error.code, "invalid-input");
+    assert_eq!(
+        error.message,
+        format!("{} is not a directory.", file.display())
+    );
+    assert_eq!(fs::read_to_string(&file).unwrap(), "keep me");
 }
 
 #[test]
@@ -434,6 +456,66 @@ fn a_signed_repository_under_this_name_without_a_remote_is_state_conflict() {
         observe(&f, &root, &other).unwrap().radicle,
         Radicle::Create { .. }
     ));
+}
+
+#[test]
+fn a_signed_repository_with_co_delegates_under_this_name_names_existing_or_name() {
+    use radicle::{
+        cob::identity::Identity,
+        crypto::{SigningKey, ssh::Keystore},
+        profile::Home,
+        storage::{ReadRepository, WriteRepository, git::Repository},
+    };
+
+    let f = Fixture::new();
+    let (profile, alice) = alice(&f);
+    let bob = create_profile(&f.temp.path().join("bob"), "bob", None);
+    let root = independent(&f, true);
+    let rid = support::rad_init_with(
+        &root,
+        &profile,
+        &profile,
+        "my-project",
+        "",
+        Visibility::Public,
+        true,
+    )
+    .unwrap();
+    let home = Home::load(&profile).unwrap();
+    let signer = SigningKey::load(&Keystore::new(&home.keys()), None).unwrap();
+    let repo = Repository::open(
+        profile.join("storage").join(rid.trim_start_matches("rad:")),
+        rid.parse().unwrap(),
+    )
+    .unwrap();
+    let doc = repo
+        .identity_doc()
+        .unwrap()
+        .doc
+        .with_edits(|doc| {
+            doc.delegate(bob.did.parse().unwrap());
+        })
+        .unwrap();
+    let revision = Identity::load_mut(&repo, &signer)
+        .unwrap()
+        .update("Add delegate".parse().unwrap(), "", &doc)
+        .unwrap();
+    repo.set_identity_head_to(revision).unwrap();
+    let stored = weforge::radicle::stored_repository(&profile, &rid).unwrap();
+    assert!(matches!(stored, StorageState::Present(ref s)
+        if s.signed && s.delegates == [alice.did, bob.did]));
+    assert!(f.git(&root, &["remote", "remove", "rad"]).status.success());
+    let before = snapshot(&profile.join("storage"));
+    let error = observe(&f, &root, &init_request()).unwrap_err();
+    assert_eq!(error.code, "state-conflict");
+    assert!(error.message.contains(&rid), "{}", error.message);
+    assert!(
+        error.recovery.contains(&format!("--existing {rid}")),
+        "{}",
+        error.recovery
+    );
+    assert!(error.recovery.contains("--name"), "{}", error.recovery);
+    assert_eq!(snapshot(&profile.join("storage")), before);
 }
 
 #[test]
@@ -971,4 +1053,1126 @@ fn rad_remote_urls_are_read_as_radicle_or_refused() {
         "{}",
         error.message
     );
+}
+
+/// A committed project, Alice's profile with a running node, a scripted
+/// seed and a fake node control socket.
+struct Site {
+    f: Fixture,
+    root: PathBuf,
+    profile: PathBuf,
+    alice: weforge::radicle::ProfileInfo,
+    seed: Seed,
+    native: NativeControl,
+}
+
+impl Site {
+    fn new() -> Self {
+        let f = Fixture::new();
+        let profile = f.home.join(".radicle");
+        let alice = create_profile(&profile, "alice", None);
+        let root = canonical(&independent(&f, true));
+        let seed = Seed::start();
+        let native = NativeControl::start(&profile, alice.did.trim_start_matches("did:key:"));
+        Self {
+            f,
+            root,
+            profile,
+            alice,
+            seed,
+            native,
+        }
+    }
+
+    fn nid(&self) -> &str {
+        self.alice.did.trim_start_matches("did:key:")
+    }
+
+    fn env(&self, cwd: &Path) -> Environment {
+        let mut env = env_in(&self.f, cwd);
+        env.registry = Some(self.seed.config());
+        env
+    }
+
+    fn run(&self, request: InitRequest) -> Result<weforge::report::Report, Error> {
+        init::run(request, &mut self.env(&self.root))
+    }
+
+    fn remote_rid(&self, root: &Path) -> String {
+        let url = self.f.git(root, &["config", "--get", "remote.rad.url"]);
+        format!(
+            "rad:{}",
+            String::from_utf8(url.stdout)
+                .unwrap()
+                .trim()
+                .trim_start_matches("rad://")
+        )
+    }
+
+    /// The project's files and Git state outside `.git`, which `init` never changes.
+    fn worktree(&self) -> std::collections::BTreeMap<PathBuf, (u32, Vec<u8>)> {
+        let mut files = snapshot(&self.root);
+        files.retain(|path, _| !path.starts_with(".git"));
+        files
+    }
+}
+
+fn present(state: StorageState) -> StoredRepository {
+    match state {
+        StorageState::Present(stored) => stored,
+        other => panic!("expected a stored repository, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_new_radicle_repository_is_created_registered_and_initialized() {
+    let site = Site::new();
+    site.seed.script(seed::registering(site.nid()));
+    let before = site.worktree();
+    let report = site.run(init_request()).unwrap();
+    let rid = site.remote_rid(&site.root);
+    assert_eq!(report.status, "ready");
+    assert_eq!(report.outcome, Some(Outcome::Initialized));
+    assert_eq!(report.rid.as_deref(), Some(rid.as_str()));
+    assert_eq!(report.path.as_deref(), Some(site.root.as_path()));
+    assert_eq!(report.next_steps, [format!("View it at {}.", seed::URL)]);
+    let stored = present(weforge::radicle::stored_repository(&site.profile, &rid).unwrap());
+    assert!(stored.public);
+    assert_eq!(stored.delegates, std::slice::from_ref(&site.alice.did));
+    assert_eq!(site.seed.stub.count("PUT"), 1);
+    assert_eq!(site.native.rids().first(), Some(&rid));
+    assert_eq!(site.worktree(), before);
+    let text = render(&report, false);
+    assert!(
+        text.contains(&format!(
+            "Initialized WeForge project in {} ({rid})",
+            site.root.display()
+        )),
+        "{text}"
+    );
+    assert!(!text.contains("Status:"), "{text}");
+}
+
+#[test]
+fn a_registered_repository_is_reinitialized_without_an_add() {
+    let site = Site::new();
+    let rid = stored_project(
+        &site.root,
+        &site.profile,
+        &site.profile,
+        Visibility::Public,
+        true,
+    );
+    site.seed.script(seed::registered());
+    let report = site.run(init_request()).unwrap();
+    assert_eq!(report.outcome, Some(Outcome::Reinitialized));
+    assert_eq!(report.rid.as_deref(), Some(rid.as_str()));
+    assert_eq!(
+        (site.seed.stub.count("POST"), site.seed.stub.count("PUT")),
+        (0, 0)
+    );
+    assert!(render(&report, false).contains(&format!(
+        "Reinitialized existing WeForge project in {} ({rid})",
+        site.root.display()
+    )));
+}
+
+#[test]
+fn a_delegate_registers_an_existing_radicle_repository_without_changing_a_file() {
+    let site = Site::new();
+    let rid = stored_project(
+        &site.root,
+        &site.profile,
+        &site.profile,
+        Visibility::Public,
+        true,
+    );
+    let before = site.worktree();
+    let config = fs::read(site.root.join(".git/config")).unwrap();
+    site.seed.script(seed::registering(site.nid()));
+    let report = site.run(init_request()).unwrap();
+    assert_eq!(report.outcome, Some(Outcome::Initialized));
+    assert_eq!(report.rid.as_deref(), Some(rid.as_str()));
+    assert_eq!(site.worktree(), before);
+    assert_eq!(fs::read(site.root.join(".git/config")).unwrap(), config);
+}
+
+#[test]
+fn a_non_delegate_of_a_registered_repository_is_reinitialized_without_an_add() {
+    let site = Site::new();
+    let bob = site.f.temp.path().join("bob");
+    create_profile(&bob, "bob", None);
+    let rid = stored_project(&site.root, &site.profile, &bob, Visibility::Public, true);
+    let node_config = fs::read(site.profile.join("config.json")).unwrap();
+    site.seed.script(seed::registered());
+    let report = site.run(init_request()).unwrap();
+    assert_eq!(report.outcome, Some(Outcome::Reinitialized));
+    assert_eq!(report.rid.as_deref(), Some(rid.as_str()));
+    // The local layers are completed; the WeForge layer is not touched.
+    assert_eq!(
+        (site.seed.stub.count("POST"), site.seed.stub.count("PUT")),
+        (0, 0)
+    );
+    assert_eq!(
+        fs::read(site.profile.join("config.json")).unwrap(),
+        node_config
+    );
+}
+
+#[test]
+fn a_non_delegate_of_an_unregistered_repository_is_permission_denied() {
+    let site = Site::new();
+    let bob_profile = site.f.temp.path().join("bob");
+    let bob = create_profile(&bob_profile, "bob", None);
+    stored_project(
+        &site.root,
+        &site.profile,
+        &bob_profile,
+        Visibility::Public,
+        true,
+    );
+    let node_config = fs::read(site.profile.join("config.json")).unwrap();
+    site.seed.script(|request| match request.method.as_str() {
+        "GET" => seed::plain(false, None),
+        other => panic!("unexpected registry request {other}"),
+    });
+    let error = site.run(init_request()).unwrap_err();
+    assert_eq!(error.code, "permission-denied");
+    assert_eq!(error.exit(), conventions::Exit::Failed);
+    assert!(error.message.contains(&bob.did), "{}", error.message);
+    assert_eq!(error.report().status, "error");
+    assert_eq!(
+        fs::read(site.profile.join("config.json")).unwrap(),
+        node_config
+    );
+}
+
+#[test]
+fn existing_attaches_a_plain_clone_and_registers_it() {
+    let site = Site::new();
+    let rid = stored_project(
+        &site.root,
+        &site.profile,
+        &site.profile,
+        Visibility::Public,
+        true,
+    );
+    assert!(
+        site.f
+            .git(&site.f.parent, &["clone", "-q", "my-project", "clone"])
+            .status
+            .success()
+    );
+    let clone = canonical(&site.f.parent.join("clone"));
+    site.seed.script(seed::registering(site.nid()));
+    let request = InitRequest {
+        existing: Some(rid.clone()),
+        ..init_request()
+    };
+    let report = init::run(request, &mut site.env(&clone)).unwrap();
+    assert_eq!(report.rid.as_deref(), Some(rid.as_str()));
+    assert_eq!(site.remote_rid(&clone), rid);
+}
+
+#[test]
+fn a_plain_clone_without_existing_gets_a_new_rid() {
+    let site = Site::new();
+    let original = stored_project(
+        &site.root,
+        &site.profile,
+        &site.profile,
+        Visibility::Public,
+        true,
+    );
+    assert!(
+        site.f
+            .git(&site.f.parent, &["clone", "-q", "my-project", "clone"])
+            .status
+            .success()
+    );
+    let clone = canonical(&site.f.parent.join("clone"));
+    site.seed.script(seed::registering(site.nid()));
+    let report = init::run(init_request(), &mut site.env(&clone)).unwrap();
+    assert_ne!(report.rid.as_deref(), Some(original.as_str()));
+    assert_eq!(report.outcome, Some(Outcome::Initialized));
+}
+
+#[test]
+fn a_clone_initialized_under_the_originals_identity_is_state_conflict_naming_existing() {
+    let site = Site::new();
+    let rid = stored_project(
+        &site.root,
+        &site.profile,
+        &site.profile,
+        Visibility::Public,
+        true,
+    );
+    assert!(
+        site.f
+            .git(&site.f.parent, &["clone", "-q", "my-project", "clone"])
+            .status
+            .success()
+    );
+    let clone = canonical(&site.f.parent.join("clone"));
+    // The original was made on branch `topic`; the clone checks out the
+    // same, so the identity document, and the RID, would be identical.
+    // `init` sees that before running `rad init`, which would refuse with
+    // `attempt to reinitialize`.
+    let request = InitRequest {
+        name: Some("my-project".into()),
+        ..init_request()
+    };
+    let error = init::run(request, &mut site.env(&clone)).unwrap_err();
+    assert_eq!(error.code, "state-conflict");
+    assert!(error.message.contains(&rid), "{}", error.message);
+    assert!(
+        error.recovery.contains(&format!("--existing {rid}")),
+        "{}",
+        error.recovery
+    );
+    assert!(
+        !site
+            .f
+            .git(&clone, &["config", "--get", "remote.rad.url"])
+            .status
+            .success()
+    );
+}
+
+#[test]
+fn a_repository_created_without_seeding_is_seeded_before_registration() {
+    let site = Site::new();
+    let rid = stored_project(
+        &site.root,
+        &site.profile,
+        &site.profile,
+        Visibility::Public,
+        false,
+    );
+    let profile = site.profile.clone();
+    let seeded_at_put = std::sync::Arc::new(std::sync::Mutex::new(None));
+    let observed = seeded_at_put.clone();
+    let mut inner = seed::registering(site.nid());
+    let policy_rid = rid.clone();
+    site.seed.script(move |request| {
+        if request.method == "PUT" {
+            let home = radicle::profile::Home::load(&profile).unwrap();
+            let policy = home
+                .policies_mut()
+                .unwrap()
+                .seed_policy(&policy_rid.parse().unwrap())
+                .unwrap();
+            *observed.lock().unwrap() = Some(policy.is_some());
+        }
+        inner(request)
+    });
+    site.run(init_request()).unwrap();
+    assert_eq!(*seeded_at_put.lock().unwrap(), Some(true));
+}
+
+#[test]
+fn options_whose_layer_exists_are_ignored_with_a_warning_each() {
+    let site = Site::new();
+    stored_project(
+        &site.root,
+        &site.profile,
+        &site.profile,
+        Visibility::Public,
+        true,
+    );
+    site.seed.script(seed::registered());
+    let request = InitRequest {
+        name: Some("other".into()),
+        description: Some("Text".into()),
+        alias: Some("bob".into()),
+        protect_key: true,
+        ..init_request()
+    };
+    let report = site.run(request).unwrap();
+    assert_eq!(
+        report.warnings[..4],
+        [
+            "re-init: ignored --name=other",
+            "re-init: ignored --description=Text",
+            "re-init: ignored --alias=bob",
+            "re-init: ignored --protect-key",
+        ]
+    );
+    let text = render(&report, false);
+    let warning = text.find("warning: re-init: ignored --alias=bob").unwrap();
+    let outcome = text.find("Reinitialized existing WeForge project").unwrap();
+    assert!(warning < outcome, "{text}");
+}
+
+#[test]
+fn a_registration_still_pending_at_the_timeout_is_incomplete_and_a_rerun_completes() {
+    let site = Site::new();
+    stored_project(
+        &site.root,
+        &site.profile,
+        &site.profile,
+        Visibility::Public,
+        true,
+    );
+    let signer = site.nid().to_owned();
+    let mut added = false;
+    site.seed
+        .script(move |request| match request.method.as_str() {
+            "GET" if !added => seed::plain(false, None),
+            "GET" => seed::plain(false, Some(true)),
+            "POST" => seed::respond(201, support::registry::challenge_body(1)),
+            "PUT" => {
+                added = true;
+                let rid = request.path().rsplit('/').next().unwrap().to_owned();
+                seed::respond(200, support::registry::added_body(&rid, &signer, true))
+            }
+            other => panic!("unexpected registry request {other}"),
+        });
+    let request = InitRequest {
+        name: Some("ignored".into()),
+        alias: Some("bob".into()),
+        protect_key: true,
+        json: false,
+        timeout: Some("2s".into()),
+        ..init_request()
+    };
+    let error = site.run(request).unwrap_err();
+    assert_eq!(error.code, "tool-failed");
+    let report = error.report();
+    assert_eq!(report.status, "incomplete");
+    assert_eq!(
+        report.warnings[..3],
+        [
+            "re-init: ignored --name=ignored",
+            "re-init: ignored --alias=bob",
+            "re-init: ignored --protect-key",
+        ]
+    );
+    let resume = report.resume.unwrap();
+    assert_eq!(resume.cwd, site.root);
+    assert_eq!(
+        resume.argv,
+        [
+            "weforge",
+            "init",
+            "--name=ignored",
+            "--alias=bob",
+            "--protect-key",
+            "--timeout=2s"
+        ]
+    );
+    let rid = site.remote_rid(&site.root);
+    assert_eq!(report.rid.as_deref(), Some(rid.as_str()));
+
+    site.seed.script(seed::registered());
+    let ready = site.run(init_request()).unwrap();
+    assert_eq!(ready.rid.as_deref(), Some(rid.as_str()));
+    assert_eq!(ready.outcome, Some(Outcome::Reinitialized));
+    assert_eq!(site.seed.stub.count("PUT"), 1);
+}
+
+#[test]
+fn a_registry_unreachable_until_the_timeout_is_incomplete() {
+    let site = Site::new();
+    site.seed.script(|_| Script::Close);
+    let request = InitRequest {
+        timeout: Some("2s".into()),
+        ..init_request()
+    };
+    let error = site.run(request).unwrap_err();
+    assert_eq!(error.code, "tool-failed");
+    let report = error.report();
+    assert_eq!(
+        report.status, "incomplete",
+        "the seed may hold an add the client never saw acknowledged"
+    );
+    assert!(report.resume.is_some());
+}
+
+#[test]
+fn an_interrupted_run_is_incomplete_and_rerunning_resumes_it() {
+    let site = Site::new();
+    let mut env = site.env(&site.root);
+    let stop = env.processes.stop.clone();
+    site.seed.script(move |_| {
+        stop.request();
+        Script::Hang(Duration::from_secs(5))
+    });
+    let error = init::run(init_request(), &mut env).unwrap_err();
+    assert_eq!(error.code, "interrupted");
+    let report = error.report();
+    assert_eq!(report.status, "incomplete");
+    let resume = report.resume.unwrap();
+    assert_eq!(resume.cwd, site.root);
+    assert_eq!(resume.argv, ["weforge", "init", "--json"]);
+    let rid = site.remote_rid(&site.root);
+
+    site.seed.script(seed::registering(site.nid()));
+    let ready = site.run(init_request()).unwrap();
+    assert_eq!(ready.rid.as_deref(), Some(rid.as_str()));
+}
+
+#[test]
+fn a_second_init_in_the_same_project_is_busy() {
+    let site = Site::new();
+    let (entered, wait) = std::sync::mpsc::channel();
+    let release = std::sync::Arc::new(std::sync::Barrier::new(2));
+    let hold = release.clone();
+    let mut entered = Some(entered);
+    site.seed.script(move |_| {
+        if let Some(entered) = entered.take() {
+            entered.send(()).unwrap();
+            hold.wait();
+        }
+        seed::plain(true, None)
+    });
+    thread::scope(|scope| {
+        let first = scope.spawn(|| site.run(init_request()));
+        wait.recv().unwrap();
+        assert_eq!(site.run(init_request()).unwrap_err().code, "busy");
+        release.wait();
+        assert!(first.join().unwrap().is_ok());
+    });
+}
+
+#[test]
+fn a_locked_key_is_refused_before_rad_init() {
+    let f = Fixture::new();
+    let profile = f.home.join(".radicle");
+    create_profile(&profile, "alice", Some("disposable-passphrase"));
+    fs::write(profile.join(".weforge-test-node-running"), "").unwrap();
+    let root = canonical(&independent(&f, true));
+    let request = InitRequest {
+        no_startup: true,
+        ..init_request()
+    };
+    let error = init::run(request, &mut env_in(&f, &root)).unwrap_err();
+    assert_eq!(error.code, "credential-required");
+    assert!(
+        !f.git(&root, &["config", "--get", "remote.rad.url"])
+            .status
+            .success()
+    );
+    assert!(
+        fs::read_dir(profile.join("storage")).map_or(true, |mut entries| entries.next().is_none())
+    );
+}
+
+#[test]
+fn a_registered_delegate_with_a_locked_key_is_ready_without_a_signature() {
+    let f = Fixture::new();
+    let profile = f.home.join(".radicle");
+    let alice = create_profile(&profile, "alice", None);
+    fs::write(profile.join(".weforge-test-node-running"), "").unwrap();
+    let root = canonical(&independent(&f, true));
+    let rid = stored_project(&root, &profile, &profile, Visibility::Public, true);
+    // Sign the fixture repository before locking the same identity's key.
+    let protected = std::process::Command::new("ssh-keygen")
+        .args(["-q", "-p", "-P", "", "-N", "disposable-passphrase", "-f"])
+        .arg(profile.join("keys/radicle"))
+        .output()
+        .unwrap();
+    assert!(protected.status.success(), "{protected:?}");
+    assert_eq!(
+        weforge::radicle::inspect_profile(&profile, None)
+            .unwrap()
+            .ready()
+            .unwrap()
+            .signer,
+        weforge::radicle::SignerState::Locked
+    );
+    let seed = Seed::start();
+    seed.script(seed::registered());
+    let _native = NativeControl::start(&profile, alice.did.trim_start_matches("did:key:"));
+    let mut env = env_in(&f, &root);
+    env.registry = Some(seed.config());
+    let request = InitRequest {
+        no_startup: true,
+        ..init_request()
+    };
+    let report = init::run(request, &mut env).unwrap();
+    assert_eq!(report.status, "ready");
+    assert_eq!(report.outcome, Some(Outcome::Reinitialized));
+    assert_eq!(report.rid.as_deref(), Some(rid.as_str()));
+    assert_eq!((seed.stub.count("POST"), seed.stub.count("PUT")), (0, 0));
+}
+
+#[test]
+fn a_non_delegate_with_existing_and_a_registered_rid_is_attached_and_a_plain_rerun_finds_it() {
+    let site = Site::new();
+    let bob = site.f.temp.path().join("bob");
+    create_profile(&bob, "bob", None);
+    let rid = stored_project(&site.root, &site.profile, &bob, Visibility::Public, true);
+    assert!(
+        site.f
+            .git(&site.f.parent, &["clone", "-q", "my-project", "clone"])
+            .status
+            .success()
+    );
+    let clone = canonical(&site.f.parent.join("clone"));
+    site.seed.script(seed::registered());
+    let request = InitRequest {
+        existing: Some(rid.clone()),
+        ..init_request()
+    };
+    let report = init::run(request, &mut site.env(&clone)).unwrap();
+    assert_eq!(report.status, "ready");
+    assert_eq!(report.outcome, Some(Outcome::Reinitialized));
+    assert_eq!(site.remote_rid(&clone), rid, "attaching needs no authority");
+    assert_eq!(site.seed.stub.count("PUT"), 0);
+    // The attachment is what a plain rerun finds: no second repository.
+    let again = init::run(init_request(), &mut site.env(&clone)).unwrap();
+    assert_eq!(again.rid.as_deref(), Some(rid.as_str()));
+    assert_eq!(again.outcome, Some(Outcome::Reinitialized));
+}
+
+#[test]
+fn a_non_delegate_with_existing_and_an_unregistered_rid_is_permission_denied_with_no_remote() {
+    let site = Site::new();
+    let bob = site.f.temp.path().join("bob");
+    create_profile(&bob, "bob", None);
+    let rid = stored_project(&site.root, &site.profile, &bob, Visibility::Public, true);
+    assert!(
+        site.f
+            .git(&site.f.parent, &["clone", "-q", "my-project", "clone"])
+            .status
+            .success()
+    );
+    let clone = canonical(&site.f.parent.join("clone"));
+    site.seed.script(|request| match request.method.as_str() {
+        "GET" => seed::plain(false, None),
+        other => panic!("unexpected registry request {other}"),
+    });
+    let request = InitRequest {
+        existing: Some(rid),
+        ..init_request()
+    };
+    let error = init::run(request, &mut site.env(&clone)).unwrap_err();
+    assert_eq!(error.code, "permission-denied");
+    assert!(
+        !site
+            .f
+            .git(&clone, &["config", "--get", "remote.rad.url"])
+            .status
+            .success()
+    );
+}
+
+#[test]
+fn invalid_creation_options_for_existing_layers_are_warnings() {
+    let site = Site::new();
+    stored_project(
+        &site.root,
+        &site.profile,
+        &site.profile,
+        Visibility::Public,
+        true,
+    );
+    site.seed.script(seed::registered());
+    let long = "d".repeat(256);
+    let request = InitRequest {
+        name: Some("white space".into()),
+        description: Some(long.clone()),
+        alias: Some("white space".into()),
+        protect_key: true,
+        ..init_request()
+    };
+    let report = site.run(request).unwrap();
+    assert_eq!(report.status, "ready");
+    assert_eq!(
+        report.warnings[..4],
+        [
+            "re-init: ignored --name=white space".to_owned(),
+            format!("re-init: ignored --description={long}"),
+            "re-init: ignored --alias=white space".to_owned(),
+            "re-init: ignored --protect-key".to_owned(),
+        ]
+    );
+}
+
+#[test]
+fn an_interrupted_rad_init_is_repaired_with_the_same_rid() {
+    for (readable, remote) in [(true, false), (false, false), (true, true), (false, true)] {
+        let site = Site::new();
+        let rid = stored_project(
+            &site.root,
+            &site.profile,
+            &site.profile,
+            Visibility::Public,
+            true,
+        );
+        if readable {
+            remove_signed_refs(&site.profile, &rid, site.nid());
+        } else {
+            empty_storage_directory(&site.profile, &rid);
+        }
+        if !remote {
+            assert!(
+                site.f
+                    .git(&site.root, &["remote", "remove", "rad"])
+                    .status
+                    .success()
+            );
+        }
+        site.seed.script(seed::registering(site.nid()));
+        let report = site.run(init_request()).unwrap();
+        assert_eq!(
+            report.status, "ready",
+            "readable={readable} remote={remote}"
+        );
+        assert_eq!(report.outcome, Some(Outcome::Initialized));
+        assert_eq!(
+            report.rid.as_deref(),
+            Some(rid.as_str()),
+            "the repaired repository keeps its RID"
+        );
+        assert_eq!(site.remote_rid(&site.root), rid);
+        let stored = weforge::radicle::stored_repository(&site.profile, &rid).unwrap();
+        assert!(
+            matches!(stored, weforge::radicle::StorageState::Present(ref s) if s.signed),
+            "{stored:?}"
+        );
+        assert_eq!(site.seed.stub.count("PUT"), 1);
+    }
+}
+
+#[test]
+fn the_resume_command_is_the_invocation_and_finishes_it() {
+    // Interrupted inside `rad init --existing`, before the remote is set.
+    let site = Site::new();
+    let rid = stored_project(
+        &site.root,
+        &site.profile,
+        &site.profile,
+        Visibility::Public,
+        true,
+    );
+    assert!(
+        site.f
+            .git(&site.f.parent, &["clone", "-q", "my-project", "clone"])
+            .status
+            .success()
+    );
+    let clone = canonical(&site.f.parent.join("clone"));
+    fs::write(site.profile.join(".weforge-test-node-running"), "").unwrap();
+    let request = InitRequest {
+        directory: Some("clone".into()),
+        existing: Some(rid.clone()),
+        no_startup: true,
+        json: false,
+        ..init_request()
+    };
+    site.f.hang_rad("init");
+    let mut env = site.env(&site.f.parent);
+    let stop = env.processes.stop.clone();
+    let started = site.f.rad_started("init");
+    let error = thread::scope(|scope| {
+        scope.spawn(|| {
+            while !started.exists() {
+                thread::sleep(Duration::from_millis(20));
+            }
+            stop.request();
+        });
+        init::run(request.clone(), &mut env).unwrap_err()
+    });
+    assert_eq!(error.code, "interrupted");
+    let report = error.report();
+    assert_eq!(report.status, "incomplete");
+    let resume = report.resume.unwrap();
+    assert_eq!(resume.cwd, site.f.parent);
+    let existing = format!("--existing={rid}");
+    assert_eq!(
+        resume.argv,
+        [
+            "weforge",
+            "init",
+            existing.as_str(),
+            "--no-startup",
+            "clone"
+        ]
+    );
+    assert!(
+        !site
+            .f
+            .git(&clone, &["config", "--get", "remote.rad.url"])
+            .status
+            .success()
+    );
+
+    // The reported command, run in the reported directory, attaches the
+    // same repository rather than creating a new one.
+    site.f.release_rad("init");
+    site.seed.script(seed::registering(site.nid()));
+    let ready = init::run(request, &mut site.env(&site.f.parent)).unwrap();
+    assert_eq!(ready.rid.as_deref(), Some(rid.as_str()));
+    assert_eq!(site.remote_rid(&clone), rid);
+}
+
+#[test]
+fn an_interruption_during_identity_creation_resumes_with_the_same_options() {
+    let f = Fixture::new();
+    let root = canonical(&independent(&f, true));
+    let request = InitRequest {
+        alias: Some("bob".into()),
+        timeout: Some("1s".into()),
+        no_startup: true,
+        ..init_request()
+    };
+    f.hang_rad("auth");
+    let mut env = env_in(&f, &root);
+    let stop = env.processes.stop.clone();
+    let started = f.rad_started("auth");
+    let error = thread::scope(|scope| {
+        scope.spawn(|| {
+            while !started.exists() {
+                thread::sleep(Duration::from_millis(20));
+            }
+            stop.request();
+        });
+        init::run(request.clone(), &mut env).unwrap_err()
+    });
+    assert_eq!(error.code, "interrupted");
+    let report = error.report();
+    assert_eq!(report.status, "incomplete");
+    assert_eq!(
+        report.resume.unwrap().argv,
+        [
+            "weforge",
+            "init",
+            "--alias=bob",
+            "--timeout=1s",
+            "--json",
+            "--no-startup"
+        ]
+    );
+    f.release_rad("auth");
+    let again = init::run(request, &mut env_in(&f, &root)).unwrap_err();
+    assert_eq!(again.code, "tool-failed");
+    let profile = weforge::radicle::inspect_profile(&f.home.join(".radicle"), None)
+        .unwrap()
+        .ready()
+        .unwrap();
+    assert_eq!(profile.alias, "bob", "the resume command carried --alias");
+}
+
+#[test]
+fn an_interrupted_repair_resumes_at_each_boundary() {
+    // Interrupt inside `rad clean` (after the branch and inputs are settled,
+    // before storage changes) and inside the repair's `rad init` (after the
+    // clean and the remote's removal). Each time the reported command, run
+    // in the reported directory, finishes with the RID the interrupted
+    // creation had.
+    for hang in ["clean", "init"] {
+        let site = Site::new();
+        let rid = stored_project(
+            &site.root,
+            &site.profile,
+            &site.profile,
+            Visibility::Public,
+            true,
+        );
+        remove_signed_refs(&site.profile, &rid, site.nid());
+        fs::write(site.profile.join(".weforge-test-node-running"), "").unwrap();
+        let request = InitRequest {
+            no_startup: true,
+            ..init_request()
+        };
+        site.f.hang_rad(hang);
+        let mut env = site.env(&site.root);
+        let stop = env.processes.stop.clone();
+        let started = site.f.rad_started(hang);
+        let error = thread::scope(|scope| {
+            scope.spawn(|| {
+                while !started.exists() {
+                    thread::sleep(Duration::from_millis(20));
+                }
+                stop.request();
+            });
+            init::run(request.clone(), &mut env).unwrap_err()
+        });
+        assert_eq!(error.code, "interrupted", "{hang}");
+        let report = error.report();
+        assert_eq!(report.status, "incomplete");
+        let resume = report.resume.unwrap();
+        // A repairing run reports the document's inputs, here equal to the
+        // directory's name and an empty description.
+        assert_eq!(
+            resume.argv,
+            [
+                "weforge",
+                "init",
+                "--name=my-project",
+                "--description=",
+                "--json",
+                "--no-startup"
+            ]
+        );
+        let storage = site
+            .profile
+            .join("storage")
+            .join(rid.trim_start_matches("rad:"));
+        let remote = site
+            .f
+            .git(&site.root, &["config", "--get", "remote.rad.url"])
+            .status
+            .success();
+        match hang {
+            // Nothing removed yet: the remote and the half-made storage stay.
+            "clean" => assert!(storage.exists() && remote, "{hang}"),
+            // Cleaned and the remote removed: a plain creation remains.
+            _ => assert!(!storage.exists() && !remote, "{hang}"),
+        }
+        site.f.release_rad(hang);
+        site.seed.script(seed::registering(site.nid()));
+        let reported = InitRequest {
+            name: Some("my-project".into()),
+            description: Some(String::new()),
+            ..request
+        };
+        let ready = init::run(reported, &mut site.env(&resume.cwd)).unwrap();
+        assert_eq!(ready.status, "ready", "{hang}");
+        assert_eq!(
+            ready.rid.as_deref(),
+            Some(rid.as_str()),
+            "{hang}: the RID is kept"
+        );
+        let stored = weforge::radicle::stored_repository(&site.profile, &rid).unwrap();
+        assert!(
+            matches!(stored, weforge::radicle::StorageState::Present(ref s) if s.signed),
+            "{stored:?}"
+        );
+    }
+}
+
+#[test]
+fn an_interrupted_repair_with_the_documents_own_inputs_resumes_by_the_reported_command() {
+    // The document's name and description differ from the directory's name
+    // and from anything given; the repair removes the document; the
+    // reported command must still recreate the same RID from each
+    // destructive boundary: after `rad clean` (remote still set) and after
+    // the remote's removal (inside the repair's `rad init`). Invoked plainly
+    // and with `--existing` naming the remote's RID.
+    for (hang, with_existing) in [
+        ("clean-after", false),
+        ("init", false),
+        ("clean-after", true),
+        ("init", true),
+    ] {
+        let site = Site::new();
+        let garden = canonical(&independent_at(&site.f, "garden", true));
+        let rid = support::rad_init_with(
+            &garden,
+            &site.profile,
+            &site.profile,
+            "orchard",
+            "Fruit",
+            Visibility::Public,
+            true,
+        )
+        .unwrap();
+        remove_signed_refs(&site.profile, &rid, site.nid());
+        fs::write(site.profile.join(".weforge-test-node-running"), "").unwrap();
+        let request = InitRequest {
+            existing: with_existing.then(|| rid.clone()),
+            no_startup: true,
+            ..init_request()
+        };
+        site.f.hang_rad(hang);
+        let mut env = site.env(&garden);
+        let stop = env.processes.stop.clone();
+        let started = site.f.rad_started(hang);
+        let error = thread::scope(|scope| {
+            scope.spawn(|| {
+                while !started.exists() {
+                    thread::sleep(Duration::from_millis(20));
+                }
+                stop.request();
+            });
+            init::run(request, &mut env).unwrap_err()
+        });
+        assert_eq!(error.code, "interrupted", "{hang} existing={with_existing}");
+        let report = error.report();
+        assert_eq!(report.status, "incomplete");
+        let resume = report.resume.unwrap();
+        assert_eq!(
+            resume.argv,
+            [
+                "weforge",
+                "init",
+                "--name=orchard",
+                "--description=Fruit",
+                "--json",
+                "--no-startup"
+            ],
+            "{hang} existing={with_existing}: the document's inputs, and no --existing"
+        );
+        assert_eq!(resume.cwd, garden);
+        let storage = site
+            .profile
+            .join("storage")
+            .join(rid.trim_start_matches("rad:"));
+        assert!(!storage.exists(), "{hang}: rad clean has run");
+        let remote = site
+            .f
+            .git(&garden, &["config", "--get", "remote.rad.url"])
+            .status
+            .success();
+        assert_eq!(remote, hang == "clean-after", "{hang}");
+
+        // A plain rerun would predict `garden`'s RID; the reported command
+        // predicts and recreates `orchard`'s.
+        site.f.release_rad(hang);
+        let reported = InitRequest {
+            name: Some("orchard".into()),
+            description: Some("Fruit".into()),
+            no_startup: true,
+            ..init_request()
+        };
+        site.seed.script(seed::registering(site.nid()));
+        let ready = init::run(reported, &mut site.env(&resume.cwd)).unwrap();
+        assert_eq!(
+            ready.rid.as_deref(),
+            Some(rid.as_str()),
+            "{hang} existing={with_existing}"
+        );
+        let stored = weforge::radicle::stored_repository(&site.profile, &rid).unwrap();
+        assert!(
+            matches!(stored, weforge::radicle::StorageState::Present(ref s) if s.signed && s.name == "orchard" && s.description == "Fruit"),
+            "{stored:?}"
+        );
+    }
+}
+
+#[test]
+fn a_signed_repository_without_a_readable_document_is_left_alone() {
+    let site = Site::new();
+    let rid = stored_project(
+        &site.root,
+        &site.profile,
+        &site.profile,
+        Visibility::Public,
+        true,
+    );
+    remove_identity_refs(&site.profile, &rid, site.nid());
+    let storage = site
+        .profile
+        .join("storage")
+        .join(rid.trim_start_matches("rad:"));
+    let before = (
+        snapshot(&storage),
+        fs::read(site.root.join(".git/config")).unwrap(),
+    );
+    let error = site.run(init_request()).unwrap_err();
+    assert_eq!(error.code, "state-conflict");
+    assert!(
+        error.message.contains(&format!("rad inspect {rid}")),
+        "{}",
+        error.message
+    );
+    assert_eq!(
+        (
+            snapshot(&storage),
+            fs::read(site.root.join(".git/config")).unwrap()
+        ),
+        before
+    );
+}
+
+#[test]
+fn a_recreation_through_the_remote_keeps_the_documents_name() {
+    let site = Site::new();
+    let garden = canonical(&independent_at(&site.f, "garden", true));
+    let rid = support::rad_init_with(
+        &garden,
+        &site.profile,
+        &site.profile,
+        "orchard",
+        "Fruit",
+        Visibility::Public,
+        true,
+    )
+    .unwrap();
+    remove_signed_refs(&site.profile, &rid, site.nid());
+    site.seed.script(seed::registering(site.nid()));
+    let report = init::run(init_request(), &mut site.env(&garden)).unwrap();
+    assert_eq!(
+        report.rid.as_deref(),
+        Some(rid.as_str()),
+        "not the RID the directory's name would predict"
+    );
+    let stored = weforge::radicle::stored_repository(&site.profile, &rid).unwrap();
+    assert!(
+        matches!(stored, weforge::radicle::StorageState::Present(ref s) if s.signed && s.name == "orchard"),
+        "{stored:?}"
+    );
+}
+
+#[test]
+fn a_non_delegates_unanswered_status_read_is_incomplete() {
+    let site = Site::new();
+    let bob = site.f.temp.path().join("bob");
+    create_profile(&bob, "bob", None);
+    stored_project(&site.root, &site.profile, &bob, Visibility::Public, true);
+    site.seed.script(|_| Script::Close);
+    let request = InitRequest {
+        timeout: Some("2s".into()),
+        ..init_request()
+    };
+    let error = site.run(request).unwrap_err();
+    assert_eq!(error.code, "tool-failed");
+    let report = error.report();
+    assert_eq!(report.status, "incomplete");
+    assert_eq!(
+        report.resume.unwrap().argv,
+        ["weforge", "init", "--timeout=2s", "--json"]
+    );
+}
+
+#[test]
+fn a_stop_before_the_project_root_is_known_is_an_error_without_a_resume_command() {
+    let site = Site::new();
+    let mut env = site.env(&site.root);
+    env.processes.stop.request();
+    let error = init::run(init_request(), &mut env).unwrap_err();
+    assert_eq!(error.code, "interrupted");
+    let report = error.report();
+    assert_eq!(report.status, "error");
+    assert!(report.resume.is_none());
+}
+
+#[test]
+fn an_interruption_inside_the_git_layer_is_incomplete_with_the_resume_command() {
+    // The project root is known once `locate` has run, so an interruption
+    // inside `git init` is resumable by the same invocation. The wrapper
+    // hangs the first `git init` and lets the real one through afterwards.
+    let f = Fixture::new();
+    let started = f.home.join("git-init-started");
+    let mut env = support::git_wrapper(
+        &f,
+        &format!(
+            "if [ \"$1\" = init ] && [ ! -f {started} ]; then : > {started}; sleep 30; fi",
+            started = started.display()
+        ),
+    );
+    let stop = env.processes.stop.clone();
+    let error = thread::scope(|scope| {
+        scope.spawn(|| {
+            while !started.exists() {
+                thread::sleep(Duration::from_millis(20));
+            }
+            stop.request();
+        });
+        init::run(directory("fresh"), &mut env).unwrap_err()
+    });
+    assert_eq!(error.code, "interrupted");
+    let report = error.report();
+    assert_eq!(report.status, "incomplete");
+    let resume = report.resume.unwrap();
+    assert_eq!(resume.cwd, f.parent);
+    assert_eq!(resume.argv, ["weforge", "init", "--json", "fresh"]);
+    // The reported command, run in the reported directory, finishes the Git
+    // layer and waits for the first commit, as a first run would.
+    let again = init::run(directory("fresh"), &mut env_in(&f, &resume.cwd)).unwrap_err();
+    assert_eq!(again.code, "initial-commit-required");
+    assert!(f.parent.join("fresh/.git").is_dir());
 }

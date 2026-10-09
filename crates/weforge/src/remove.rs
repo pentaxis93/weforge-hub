@@ -228,6 +228,7 @@ fn ready(
             next_steps,
             tools: vec![],
             artifact_downloads: None,
+            outcome: None,
         },
         exit,
     }
