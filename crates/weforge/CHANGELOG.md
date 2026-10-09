@@ -13,5 +13,8 @@ Not yet released.
   `git init` and `rad init` where they are missing and registers the
   repository. Running it again resumes. A non-delegate is told when
   the repository has an add, removal or restore pending.
+- `init` takes storage holding another identity's refs for a repository
+  fetched from the network, never for an interrupted `rad init` to
+  repair, even when this identity's signed refs are missing.
 - `weforge remove` takes a repository off the WeForge seed.
 - `weforge tools` installs or repairs the Radicle tools WeForge uses.

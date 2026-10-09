@@ -658,6 +658,50 @@ pub fn remove_signed_refs(profile: &std::path::Path, rid: &str, nid: &str) {
     }
 }
 
+/// Add another identity's namespace, preserving any existing storage objects.
+/// Empty storage needs a commit first so its unreadable form can carry a ref.
+pub fn add_namespace(profile: &std::path::Path, rid: &str, nid: &str) {
+    let storage = profile.join("storage").join(rid.trim_start_matches("rad:"));
+    let output = Command::new("git")
+        .current_dir(&storage)
+        .args(["rev-list", "--all", "--max-count=1"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let commit = String::from_utf8(output.stdout).unwrap();
+    let commit = if commit.trim().is_empty() {
+        let raw = radicle::git::raw::Repository::open_bare(&storage).unwrap();
+        let tree = raw.treebuilder(None).unwrap().write().unwrap();
+        let tree = raw.find_tree(tree).unwrap();
+        let signature =
+            radicle::git::raw::Signature::now("fixture", "fixture@example.com").unwrap();
+        raw.commit(
+            None,
+            &signature,
+            &signature,
+            "Namespace fixture",
+            &tree,
+            &[],
+        )
+        .unwrap()
+        .to_string()
+    } else {
+        commit.trim().to_owned()
+    };
+    assert!(
+        Command::new("git")
+            .current_dir(&storage)
+            .args([
+                "update-ref",
+                &format!("refs/namespaces/{nid}/refs/heads/main"),
+                &commit
+            ])
+            .status()
+            .unwrap()
+            .success()
+    );
+}
+
 /// Damage an established repository: its identity refs go, this identity's
 /// signed refs stay. Not a state `rad init` leaves; what `init` must leave
 /// alone.

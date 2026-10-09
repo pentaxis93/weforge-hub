@@ -643,6 +643,83 @@ fn native_rad_init_existing_attaches_a_plain_clone() {
     assert_eq!(remote_rid(&clone), rid);
 }
 
+/// Build the network state directly: a real fetch producing it needs a remote
+/// holding invalid signed refs for this identity.
+#[test]
+#[ignore = "uses verified 1.10.3 bundle and disposable offline native node"]
+fn native_own_repository_beside_another_identity_is_not_repaired() {
+    let (bin, _bundle) = pinned_rad();
+    let rad = bin.join("rad");
+    let temp = TempDir::new().unwrap();
+    let home = temp.path().join("home");
+    let profile = home.join(".radicle");
+    let creator = authenticate_with(&rad, &profile, "native-own", None);
+    let root = temp.path().join("orchard");
+    committed(&root);
+    let processes = native_processes_in(&bin, &home, &profile);
+    radicle::rad_init(&processes, &rad, &root, "orchard", "", None).unwrap();
+    let rid = remote_rid(&root);
+    let storage = profile.join("storage").join(rid.trim_start_matches("rad:"));
+    let refs = std::process::Command::new("git")
+        .current_dir(&storage)
+        .args(["for-each-ref", "--format=%(refname)", "refs/namespaces/"])
+        .output()
+        .unwrap();
+    assert!(refs.status.success());
+    let refs = String::from_utf8(refs.stdout).unwrap();
+    assert!(!refs.is_empty());
+    let prefix = format!(
+        "refs/namespaces/{}/",
+        creator.did.trim_start_matches("did:key:")
+    );
+    assert!(
+        refs.lines().all(|reference| reference.starts_with(&prefix)),
+        "{refs}"
+    );
+    support::remove_signed_refs(&profile, &rid, creator.did.trim_start_matches("did:key:"));
+    let other = authenticate_with(
+        &rad,
+        &temp.path().join("other/.radicle"),
+        "native-other",
+        None,
+    );
+    support::add_namespace(&profile, &rid, other.did.trim_start_matches("did:key:"));
+    assert!(matches!(
+        radicle::stored_repository(&profile, &rid).unwrap(),
+        radicle::StorageState::Present(ref stored) if !stored.signed && stored.others
+    ));
+    let before = support::snapshot(&storage);
+    let mut env = weforge::setup::Environment::new(root.clone(), home);
+    env.processes = processes;
+    let request = support::init_request();
+    let observation = weforge::init::observe_radicle(&root, &request, &env).unwrap();
+    assert_eq!(
+        observation.radicle,
+        weforge::init::Radicle::Present(rid.clone())
+    );
+    assert!(observation.delegate);
+    assert!(
+        std::process::Command::new("git")
+            .current_dir(&root)
+            .args(["remote", "remove", "rad"])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let error = weforge::init::observe_radicle(&root, &request, &env).unwrap_err();
+    assert_eq!(error.code, "state-conflict");
+    assert!(error.recovery.contains(&format!("--existing {rid}")));
+    assert!(error.recovery.contains("--name"));
+    let attach = weforge::cli::InitRequest {
+        existing: Some(rid.clone()),
+        ..request
+    };
+    let observation = weforge::init::observe_radicle(&root, &attach, &env).unwrap();
+    assert_eq!(observation.radicle, weforge::init::Radicle::Attach(rid));
+    assert!(observation.delegate);
+    assert_eq!(support::snapshot(&storage), before);
+}
+
 /// The two states an interrupted `rad init` leaves, produced by reducing a
 /// completed native `rad init` to what each write boundary leaves: the identity
 /// document without this identity's signed refs, and a directory without a

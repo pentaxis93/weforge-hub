@@ -76,7 +76,7 @@ release, like the live seed run. The registry suite isolates its artifact
 daemons from public relay and lookup services and stops them when each case
 ends.
 
-The six adapter cases accept `WEFORGE_RAD_BIN` when it names rad 1.10.3
+The seven adapter cases accept `WEFORGE_RAD_BIN` when it names rad 1.10.3
 (`7e1cb406…`), with `radicle-node` and `git-remote-rad` beside it; without
 that variable they use the verified archive. Run each explicitly so the
 archive-dependent bundle cases are selected only on provisioned hosts:
@@ -87,6 +87,7 @@ cargo test --locked -p weforge --test native native_rad_init_creates_a_public_se
 cargo test --locked -p weforge --test native native_no_seed_repository_is_seeded_by_the_adapter -- --ignored --exact --test-threads=1
 cargo test --locked -p weforge --test native native_rad_init_existing_attaches_a_plain_clone -- --ignored --exact --test-threads=1
 cargo test --locked -p weforge --test native native_interrupted_rad_init_states_are_repaired_with_the_same_rid -- --ignored --exact --test-threads=1
+cargo test --locked -p weforge --test native native_own_repository_beside_another_identity_is_not_repaired -- --ignored --exact --test-threads=1
 cargo test --locked -p weforge --test native native_rad_clean_keeps_a_repository_this_identity_has_signed -- --ignored --exact --test-threads=1
 cargo test --locked -p weforge --test native native_rad_init_existing_and_rad_clean_need_no_key -- --ignored --exact --test-threads=1
 ```

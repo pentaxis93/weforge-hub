@@ -522,6 +522,144 @@ fn a_signed_repository_with_co_delegates_under_this_name_names_existing_or_name(
 }
 
 #[test]
+fn an_own_repository_beside_another_identity_is_never_repaired() {
+    for (remote, attach) in [(false, false), (true, false), (false, true)] {
+        let f = Fixture::new();
+        let (profile, alice) = alice(&f);
+        let bob = create_profile(&f.temp.path().join("bob"), "bob", None);
+        let root = independent(&f, true);
+        let rid = stored_project(&root, &profile, &profile, Visibility::Public, true);
+        remove_signed_refs(&profile, &rid, alice.did.trim_start_matches("did:key:"));
+        support::add_namespace(&profile, &rid, bob.did.trim_start_matches("did:key:"));
+        if !remote {
+            assert!(f.git(&root, &["remote", "remove", "rad"]).status.success());
+        }
+        let before = snapshot(&profile.join("storage"));
+        let request = InitRequest {
+            existing: attach.then(|| rid.clone()),
+            ..init_request()
+        };
+        let result = observe(&f, &root, &request);
+        if remote || attach {
+            let observation = result.unwrap();
+            assert_eq!(
+                observation.radicle,
+                if attach {
+                    Radicle::Attach(rid.clone())
+                } else {
+                    Radicle::Present(rid.clone())
+                }
+            );
+            assert!(observation.delegate);
+        } else {
+            let error = result.unwrap_err();
+            assert_eq!(error.code, "state-conflict");
+            assert!(
+                error.recovery.contains(&format!("--existing {rid}")),
+                "{error:?}"
+            );
+            assert!(error.recovery.contains("--name"), "{error:?}");
+        }
+        assert_eq!(snapshot(&profile.join("storage")), before);
+    }
+}
+
+#[test]
+fn unreadable_storage_beside_another_identity_is_never_repaired() {
+    for remote in [false, true] {
+        let f = Fixture::new();
+        let (profile, _) = alice(&f);
+        let bob = create_profile(&f.temp.path().join("bob"), "bob", None);
+        let root = independent(&f, true);
+        let rid = stored_project(&root, &profile, &profile, Visibility::Public, true);
+        empty_storage_directory(&profile, &rid);
+        support::add_namespace(&profile, &rid, bob.did.trim_start_matches("did:key:"));
+        if !remote {
+            assert!(f.git(&root, &["remote", "remove", "rad"]).status.success());
+        }
+        let before = snapshot(&profile.join("storage"));
+        let error = observe(&f, &root, &init_request()).unwrap_err();
+        assert_eq!(error.code, "state-conflict");
+        assert!(
+            error.message.contains(&format!("rad inspect {rid}")),
+            "{error:?}"
+        );
+        assert_eq!(snapshot(&profile.join("storage")), before);
+    }
+}
+
+#[test]
+fn init_keeps_an_own_repository_beside_another_identity_without_cleaning() {
+    for (readable, remote, attach, registered) in [
+        (true, false, false, true),
+        (true, true, false, true),
+        (true, false, true, true),
+        (true, true, false, false),
+        (true, false, true, false),
+        (false, false, false, true),
+        (false, true, false, true),
+    ] {
+        let site = Site::new();
+        let rid = stored_project(
+            &site.root,
+            &site.profile,
+            &site.profile,
+            Visibility::Public,
+            true,
+        );
+        let bob = create_profile(&site.f.temp.path().join("bob"), "bob", None);
+        if readable {
+            remove_signed_refs(&site.profile, &rid, site.nid());
+        } else {
+            empty_storage_directory(&site.profile, &rid);
+        }
+        support::add_namespace(&site.profile, &rid, bob.did.trim_start_matches("did:key:"));
+        if !remote {
+            assert!(
+                site.f
+                    .git(&site.root, &["remote", "remove", "rad"])
+                    .status
+                    .success()
+            );
+        }
+        let before = snapshot(&site.profile.join("storage"));
+        // Record clean calls at the native boundary without changing the fake's behavior.
+        let script = support::rad_fixture_script().replace(
+            "if [ \"$1\" = clean ]; then",
+            "if [ \"$1\" = clean ]; then\n  printf '%s\\n' \"$@\" >> \"$RAD_HOME/.test-clean-calls\"",
+        );
+        assert_ne!(script, support::rad_fixture_script());
+        support::script(&site.f.temp.path().join("weforge-tools/rad"), &script);
+        if registered {
+            site.seed.script(seed::registered());
+        } else {
+            site.seed.script(seed::registering(site.nid()));
+        }
+        site.f.use_registry(&site.seed.config());
+        let mut command = site.f.command();
+        command
+            .current_dir(&site.root)
+            .args(["init", "--json", "--no-startup"]);
+        if attach {
+            command.args(["--existing", &rid]);
+        }
+        let output = command.output().unwrap();
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        if readable && (remote || attach) {
+            assert!(output.status.success(), "{output:?}");
+            assert_eq!(report["status"], "ready");
+            assert_eq!(report["rid"], rid);
+        } else {
+            assert!(!output.status.success());
+            assert_eq!(report["error"]["code"], "state-conflict");
+        }
+        assert_eq!(site.seed.stub.count("PUT"), usize::from(!registered));
+        assert!(!site.profile.join(".test-clean-calls").exists());
+        assert_eq!(snapshot(&site.profile.join("storage")), before);
+    }
+}
+
+#[test]
 fn an_interrupted_rad_init_is_recognized_for_repair() {
     for (readable, remote) in [(true, false), (false, false), (true, true), (false, true)] {
         let f = Fixture::new();

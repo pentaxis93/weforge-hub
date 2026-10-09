@@ -61,6 +61,7 @@ fn a_stored_repository_reads_its_visibility_delegates_and_signature() {
             public: true,
             delegates: vec![alice.did],
             signed: true,
+            others: false,
         })
     );
 }
@@ -75,7 +76,45 @@ fn a_repository_without_this_identitys_signed_refs_reads_as_unsigned() {
     remove_signed_refs(&profile, &rid, alice.did.trim_start_matches("did:key:"));
     let stored = present(adapter::stored_repository(&profile, &rid).unwrap());
     assert!(!stored.signed);
+    assert!(!stored.others);
     assert_eq!(stored.delegates, vec![alice.did]);
+}
+
+#[test]
+fn another_identitys_refs_are_read_independently_of_the_identity_document() {
+    for readable in [true, false] {
+        let f = Fixture::new();
+        let profile = f.home.join(".radicle");
+        let alice = create_profile(&profile, "alice", None);
+        let bob = create_profile(&f.temp.path().join("bob"), "bob", None);
+        let root = independent(&f, true);
+        let rid = stored_project(&root, &profile, &profile, Visibility::Public, true);
+        if readable {
+            remove_signed_refs(&profile, &rid, alice.did.trim_start_matches("did:key:"));
+        } else {
+            empty_storage_directory(&profile, &rid);
+        }
+        support::add_namespace(&profile, &rid, bob.did.trim_start_matches("did:key:"));
+        let state = adapter::stored_repository(&profile, &rid).unwrap();
+        if readable {
+            assert!(
+                matches!(state, StorageState::Present(ref stored) if !stored.signed && stored.others),
+                "{state:?}"
+            );
+        } else {
+            assert!(
+                matches!(
+                    state,
+                    StorageState::Unreadable {
+                        signed: false,
+                        others: true,
+                        ..
+                    }
+                ),
+                "{state:?}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -111,7 +150,11 @@ fn a_storage_directory_without_an_identity_document_reads_as_unreadable() {
     empty_storage_directory(&profile, &rid);
     assert!(matches!(
         adapter::stored_repository(&profile, &rid).unwrap(),
-        StorageState::Unreadable { signed: false, .. }
+        StorageState::Unreadable {
+            signed: false,
+            others: false,
+            ..
+        }
     ));
 }
 
@@ -125,7 +168,11 @@ fn a_signed_repository_without_a_readable_document_reads_as_unreadable_and_signe
     remove_identity_refs(&profile, &rid, alice.did.trim_start_matches("did:key:"));
     assert!(matches!(
         adapter::stored_repository(&profile, &rid).unwrap(),
-        StorageState::Unreadable { signed: true, .. }
+        StorageState::Unreadable {
+            signed: true,
+            others: false,
+            ..
+        }
     ));
 }
 
@@ -380,6 +427,7 @@ fn rad_init_creates_a_public_seeded_repository_named_as_given() {
             public: true,
             delegates: vec![alice.did],
             signed: true,
+            others: false,
         })
     );
     assert!(!adapter::ensure_seeded(&profile, &rid).unwrap());

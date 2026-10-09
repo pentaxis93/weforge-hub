@@ -285,6 +285,7 @@ pub enum Radicle {
     /// An interrupted `rad init` by this identity left `rid` in storage
     /// without this identity's signed refs, or without a readable identity
     /// document, or left only the `rad` remote after a repair's `rad clean`.
+    /// Storage with another identity's refs is never repaired.
     /// `init` runs `rad clean <rid>` when `clean`, removes the `rad` remote
     /// when `remove_remote`, and runs `rad init` with `name` and
     /// `description`, the document's own where there is a document; the
@@ -333,8 +334,9 @@ pub struct Observation {
 }
 
 /// Observe the Radicle layer of the worktree at `root`: its `rad` remote,
-/// `--existing`, the identity document and this identity's signed refs in
-/// the profile's storage, and the delegates. Nothing changes.
+/// `--existing`, the identity document, this identity's signed refs and
+/// other identities' refs in the profile's storage, and the delegates.
+/// Nothing changes.
 ///
 /// # Errors
 ///
@@ -346,7 +348,8 @@ pub struct Observation {
 /// repository this identity already created under this name, for an
 /// `--existing` repository this identity created and never signed, and for
 /// storage that cannot be read and is not this identity's interrupted
-/// creation. Passes through Git and storage errors.
+/// creation. Storage with another identity's refs is never repaired. Passes
+/// through Git and storage errors.
 pub fn observe_radicle(
     root: &Path,
     request: &InitRequest,
@@ -433,12 +436,19 @@ pub fn observe_radicle(
             return Err(error.with_rid(rid));
         }
         StorageState::Unopenable(detail) => return Err(inspect(detail)),
-        StorageState::Unreadable { detail, signed } => {
+        StorageState::Unreadable {
+            detail,
+            signed,
+            others,
+        } => {
             // A Git directory without a readable identity document, never
             // signed by this identity, at the RID this project's `rad init`
-            // would create: this identity's interrupted creation. Signed, or
-            // at any other RID, it is something else and stays as it is.
-            if !signed && let Some((_, name, description)) = predicted_here {
+            // would create, with no other identity's refs: this identity's
+            // interrupted creation. Other storage stays as it is.
+            if !signed
+                && !others
+                && let Some((_, name, description)) = predicted_here
+            {
                 return Ok(recreate(rid, name, description, true, true));
             }
             return Err(inspect(detail));
@@ -465,9 +475,10 @@ fn observe_document(
         )));
     }
     let mine = did.is_some_and(|did| stored.delegates == [did]);
-    if mine && !stored.signed {
+    if mine && !stored.signed && !stored.others {
         // `rad init` signs the refs last: this identity created the
-        // repository and the run that did was interrupted.
+        // repository and the run that did was interrupted. Another identity's
+        // refs instead identify storage fetched from the network.
         return if matches!(radicle, Radicle::Attach(_)) {
             let mut error = Error::new(
                 ErrorCode::StateConflict,
@@ -524,7 +535,7 @@ fn observe_document(
         };
     }
     if let Radicle::Create { name, .. } = radicle {
-        if !stored.signed {
+        if !stored.signed && !mine {
             return Err(Error::new(
                 ErrorCode::StateConflict,
                 format!(
@@ -597,15 +608,15 @@ fn observe_creation(
     };
     match radicle::stored_repository(profile, &rid)? {
         StorageState::Absent => Ok(create),
-        StorageState::Unopenable(detail)
-        | StorageState::Unreadable {
-            detail,
-            signed: true,
-        } => Err(inspect(detail)),
-        // Predicted from this project's inputs and never signed by this
-        // identity: this identity's interrupted creation of this project.
-        StorageState::Unreadable { signed: false, .. } => {
-            Ok(recreate(rid, name, description, true, false))
+        // Only this identity's partial creation is safe to remove. Native
+        // `rad init` never writes another identity's namespace.
+        StorageState::Unreadable {
+            signed: false,
+            others: false,
+            ..
+        } => Ok(recreate(rid, name, description, true, false)),
+        StorageState::Unopenable(detail) | StorageState::Unreadable { detail, .. } => {
+            Err(inspect(detail))
         }
         StorageState::Present(stored) => {
             observe_document(root, request, env, rid, create.radicle, stored, Some(did))

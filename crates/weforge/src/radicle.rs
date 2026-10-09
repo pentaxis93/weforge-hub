@@ -522,9 +522,12 @@ pub struct StoredRepository {
     /// The delegates' DIDs, `did:key:…`, in the document's order.
     pub delegates: Vec<String>,
     /// Whether the profile's key has signed refs in the repository. `rad init`
-    /// signs them last, so a repository this identity created and never
-    /// signed is one `rad init` did not finish.
+    /// signs them last and writes no other namespace: an unsigned creation
+    /// is interrupted only when no other identity's refs are present.
     pub signed: bool,
+    /// Whether any ref belongs to a namespace other than the profile's key.
+    /// Such storage came from the network, never from interrupted `rad init`.
+    pub others: bool,
 }
 
 /// What the profile's storage holds at a RID.
@@ -538,11 +541,13 @@ pub enum StorageState {
     Unopenable(String),
     /// A Git repository for the RID whose Radicle repository or identity
     /// document cannot be read; the detail is the library's message.
-    /// `signed` is read through Git on its own: an interrupted creation has
-    /// no signed refs of this identity, damaged established storage has.
+    /// `signed` and `others` are read through Git independently of the
+    /// document. `rad init` writes no other namespace: storage with another
+    /// identity's refs is never an interrupted creation.
     Unreadable {
         detail: String,
         signed: bool,
+        others: bool,
     },
     Present(StoredRepository),
 }
@@ -566,8 +571,8 @@ pub fn profile_did(profile: &Path) -> Result<Option<String>, Error> {
     Ok(Some(Did::from(public).to_string()))
 }
 
-/// Read `rid`'s identity document, and whether this profile's key has signed
-/// refs there, from the profile's storage.
+/// Read `rid`'s identity document, this profile's signed refs and the presence
+/// of other identities' namespaces from the profile's storage.
 ///
 /// # Errors
 ///
@@ -606,6 +611,23 @@ pub fn stored_repository(profile: &Path, rid: &str) -> Result<StorageState, Erro
         Err(error) if error.code() == ::radicle::git::raw::ErrorCode::NotFound => false,
         Err(error) => return Err(storage_error(&rid, error)),
     };
+    let local = key.to_string();
+    let mut others = false;
+    for reference in raw
+        .references_glob("refs/namespaces/*")
+        .map_err(|error| storage_error(&rid, error))?
+    {
+        let reference = reference.map_err(|error| storage_error(&rid, error))?;
+        if let Some(namespace) = reference
+            .name_bytes()
+            .strip_prefix(b"refs/namespaces/")
+            .and_then(|name| name.split(|byte| *byte == b'/').next())
+            && namespace != local.as_bytes()
+        {
+            others = true;
+            break;
+        }
+    }
     drop(raw);
     let repository = match Repository::open(&path, rid) {
         Ok(repository) => repository,
@@ -613,6 +635,7 @@ pub fn stored_repository(profile: &Path, rid: &str) -> Result<StorageState, Erro
             return Ok(StorageState::Unreadable {
                 detail: error.to_string(),
                 signed,
+                others,
             });
         }
     };
@@ -622,6 +645,7 @@ pub fn stored_repository(profile: &Path, rid: &str) -> Result<StorageState, Erro
             return Ok(StorageState::Unreadable {
                 detail: error.to_string(),
                 signed,
+                others,
             });
         }
     };
@@ -631,6 +655,7 @@ pub fn stored_repository(profile: &Path, rid: &str) -> Result<StorageState, Erro
             return Ok(StorageState::Unreadable {
                 detail: error.to_string(),
                 signed,
+                others,
             });
         }
     };
@@ -646,6 +671,7 @@ pub fn stored_repository(profile: &Path, rid: &str) -> Result<StorageState, Erro
             .map(ToString::to_string)
             .collect(),
         signed,
+        others,
     }))
 }
 

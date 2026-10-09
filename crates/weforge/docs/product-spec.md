@@ -93,7 +93,7 @@ The three layers are observed in order and created only where missing:
 | Layer | Where its state lives | How `init` observes it |
 | --- | --- | --- |
 | Git | Git metadata for the working copy | `git rev-parse` in the project root |
-| Radicle | Repository storage in the profile, the `rad` remote, and the node's seeding policy | Remote URL or predicted RID, identity document, this identity's signed refs, and seeding policy |
+| Radicle | Repository storage in the profile, the `rad` remote, and the node's seeding policy | Remote URL or predicted RID, identity document, this identity's signed refs, other identities' refs, and seeding policy |
 | WeForge | Registry ledger | Registry status endpoint |
 
 Before creating the Radicle layer, `init` ensures the local environment it
@@ -126,15 +126,17 @@ repository with its own RID. To join the original, fetch it into the profile's
 storage and use `--existing`. Given with a remote naming the same RID,
 `--existing` has nothing to do and `init` continues.
 
-A new RID is the hash of the initial identity document: its name, description,
-default branch, public access and creating identity as sole delegate. Before
-running `rad init`, `init` predicts that RID and looks for it in storage.
-If it finds this identity's signed refs there, this identity has already
-initialized the repository, from this or another working copy. `init` stops
-with `state-conflict`, naming the RID and two choices: join it with
-`--existing <rid>`, or create a separate repository with `--name`.
-If storage exists without this identity's signed refs, the interrupted creation
-is repaired as below.
+A new RID is the hash of the initial identity document: its name,
+description, default branch, public access and creating identity as sole
+delegate. Before running `rad init`, `init` predicts that RID and looks for
+it in storage. If it finds this identity's signed refs there, this identity
+has already initialized the repository, from this or another working copy.
+A document naming this identity as sole delegate beside another identity's
+refs means the same: the repository was fetched from the network. In either
+case `init` stops with `state-conflict`, naming the RID and two choices: join
+it with `--existing <rid>`, or create a separate repository with `--name`.
+If storage holds neither this identity's signed refs nor another identity's
+refs, the interrupted creation is repaired as below.
 
 ## Interrupted `rad init`
 
@@ -144,20 +146,36 @@ refs, and finally this identity's signed refs. A failed step removes the
 storage and remote; killing the process can leave them behind. Native reruns
 refuse half-written storage, while `rad init --existing` only sets the remote
 and does not finish pushing or signing. `init` recognizes these states from
-storage, reading signed refs independently of the identity document:
+storage, reading this identity's signed refs and other identities' refs
+independently of the identity document:
 
 | Reachable state | Recognition and action |
 | --- | --- |
-| Git storage directory without a readable identity document or this identity's signed refs | At the predicted RID, or named by a remote matching that prediction: repair. |
-| Readable identity document with this identity as sole delegate, without its signed refs | Found through the predicted RID or remote: repair using the document's name, description and default branch. The branch may already have been pushed. |
+| Git storage directory without a readable identity document, without this identity's signed refs and without another identity's refs | At the predicted RID, or named by a remote matching that prediction: repair. |
+| Readable identity document with this identity as sole delegate, without its signed refs and without another identity's refs | Found through the predicted RID or remote: repair using the document's name, description and default branch. The branch may already have been pushed. |
 | Complete repository without a seeding policy | Seed it as any unseeded repository. |
 
-An unopenable storage directory or signed storage with an unreadable document
-is `state-conflict`, with `rad inspect <rid>` as recovery guidance. A document
-naming another delegate follows the authority rules; it is not cleaned.
-An explicit `--existing` naming this identity's unsigned creation is also
-`state-conflict`: follow the reported recovery in the original project instead
-of attaching to unfinished storage.
+An unopenable storage directory, or an unreadable document beside this
+identity's signed refs or another identity's refs, is `state-conflict`, with
+`rad inspect <rid>` as recovery guidance. A document naming this identity as
+sole delegate beside another identity's refs is this identity's repository
+fetched from the network: `init` treats it as a repository this identity has
+signed. A document naming another delegate follows the authority rules; it
+is not cleaned. An explicit `--existing` naming this identity's unsigned
+creation is also `state-conflict`: follow the reported recovery in the
+original project instead of attaching to unfinished storage.
+
+Native `rad init` writes refs in its creator's namespace and the canonical
+refs, never in another identity's namespace. A node moves a fetched
+repository into storage only once the fetch has succeeded, and every other
+identity's namespace a fetch writes carries that identity's signed refs. A
+fetch of this identity's own repository normally brings this identity's
+signed refs. It can succeed without them when the copy it fetches lacks them
+or they fail validation, because a sole delegate's own fetch needs no
+delegate's signed refs. Storage holding another identity's refs therefore
+came from the network, and is never an interrupted creation. Canonical refs
+distinguish nothing: `rad init` writes them before signing, and a node
+writes them after a fetch.
 
 For an interrupted creation, `init` repairs in this order:
 
@@ -344,8 +362,9 @@ versions, and installation mechanisms remain to be selected and verified.
    prerequisite reuse, installation overrides, identity creation and managed
    or external node behavior.
 8. Interrupt native creation at each reachable storage boundary and repair
-   with the same RID. Preserve signed damaged storage and another identity's
-   repository; stop before cleaning when the default branch differs.
+   with the same RID. Preserve signed damaged storage, another identity's
+   repository, and this identity's repository beside another identity's
+   refs; stop before cleaning when the default branch differs.
 9. Exercise timeout, transient failures, lost add acknowledgements and signals.
    Resume the reported invocation, including options and directory; verify the
    repairing invocation retains name and description after document removal.
