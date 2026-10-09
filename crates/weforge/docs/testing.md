@@ -103,7 +103,9 @@ and its `registry work` reconciler, and disposable Radicle nodes. It covers
 preserving history and work in progress, resuming a lost add response or timeout,
 reinitialization, non-delegate attachment and refusal, interrupted `rad init`
 repair, preservation of damaged signed storage, and removal by a delegate and
-a non-delegate.
+a non-delegate. The repair case covers unsigned storage with and without a
+readable identity document, each with and without the `rad` remote, and the
+state after repair's `rad clean`; every tuple must recover the same RID.
 The registry links status to the Explorer at `https://weforge.build`, as
 production does, and the public cases check that the ready report shows that
 link; nothing requests it.

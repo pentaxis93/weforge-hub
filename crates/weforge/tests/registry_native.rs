@@ -1444,12 +1444,19 @@ fn a_non_delegate_attaches_a_registered_repository_with_existing() {
     assert_eq!(site.adds().len(), 1);
 }
 
-/// Reduce a completed native `rad init` to its unsigned write boundary,
-/// with and without the remote, then to the state after repair's `rad clean`.
+/// Reduce a completed native `rad init` to unsigned storage with and without
+/// a readable identity document, each with and without the remote, and to the
+/// state after repair's `rad clean`. All repairs keep the predicted RID.
 #[test]
 #[ignore = "run through cargo xtask registry-native; needs Radicle 1.10.3 and radicle-artifact 0.20.0"]
 fn an_interrupted_rad_init_is_repaired_by_init() {
-    for (remote, cleaned) in [(true, false), (false, false), (true, true)] {
+    for (readable, remote, cleaned) in [
+        (true, true, false),
+        (true, false, false),
+        (true, true, true),
+        (false, true, false),
+        (false, false, false),
+    ] {
         let site = Site::new();
         let project = site.work().join("garden");
         site.committed(&project);
@@ -1467,7 +1474,25 @@ fn an_interrupted_rad_init_is_repaired_by_init() {
             ],
         );
         let rid = site.project_rid(&project);
-        support::remove_signed_refs(&site.creator.rad_home, &rid, &site.creator.nid);
+        assert_eq!(
+            weforge::radicle::would_be_rid(
+                "orchard",
+                "",
+                "main",
+                &format!("did:key:{}", site.creator.nid)
+            )
+            .unwrap(),
+            rid
+        );
+        if readable {
+            support::remove_signed_refs(&site.creator.rad_home, &rid, &site.creator.nid);
+        } else {
+            support::empty_storage_directory(&site.creator.rad_home, &rid);
+            assert!(matches!(
+                weforge::radicle::stored_repository(&site.creator.rad_home, &rid).unwrap(),
+                weforge::radicle::StorageState::Unreadable { signed: false, .. }
+            ));
+        }
         if cleaned {
             fs::remove_dir_all(
                 site.creator
@@ -1480,7 +1505,7 @@ fn an_interrupted_rad_init_is_repaired_by_init() {
         if !remote {
             site.git(&project, &["remote", "remove", "rad"]);
         }
-        let arguments = if remote && !cleaned {
+        let arguments = if readable && remote && !cleaned {
             vec!["init", "--no-startup", "--json"]
         } else {
             vec![
@@ -1494,7 +1519,10 @@ fn an_interrupted_rad_init_is_repaired_by_init() {
         let ready = site
             .weforge(&site.creator, &project, &arguments)
             .expect(0, "ready");
-        assert_eq!(ready["rid"], rid, "remote={remote} cleaned={cleaned}");
+        assert_eq!(
+            ready["rid"], rid,
+            "readable={readable} remote={remote} cleaned={cleaned}"
+        );
         let adds = site.adds();
         assert_eq!(adds.len(), 1, "{adds:?}");
         assert_eq!(adds[0]["rid"], rid, "{adds:?}");
