@@ -1,7 +1,7 @@
 //! Ensure the toolchain: bring this user's tools in line with the embedded
 //! manifest. It reuses what already satisfies the manifest, installs what is
-//! missing and keeps no project state, so `weforge tools`, `new` and `init`
-//! all run the same operation.
+//! missing and keeps no project state, so `weforge tools` and `weforge init`
+//! run the same operation.
 use crate::{
     cli::ToolsRequest,
     process::Processes,

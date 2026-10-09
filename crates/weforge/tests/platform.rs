@@ -10,7 +10,6 @@ use std::{
 };
 use tempfile::TempDir;
 use weforge::radicle as native;
-use weforge::setup::run;
 use weforge::{
     node::{self, ServiceAdapter, StartupService, StartupState},
     platform::{self, Architecture, Facts, Platform},
@@ -1031,79 +1030,6 @@ esac"#,
             .active(Platform::LinuxApt, "weforge-node-test")
             .unwrap()
     );
-}
-
-#[test]
-fn resumed_operation_inspects_profile_before_tool_effects() {
-    let fixture = support::Fixture::new();
-    let profile = fixture.home.join(".radicle");
-    support::create_native_profile(&profile, "alice", None);
-    let mut request = support::request();
-    request.no_install = Some(true);
-    request.no_startup = Some(true);
-    let ready = run(request.clone(), &mut fixture.env()).unwrap();
-    assert_eq!(ready.status, "ready");
-
-    fs::remove_file(profile.join("config.json")).unwrap();
-    fs::set_permissions(
-        fixture.temp.path().join("weforge-tools/rad"),
-        fs::Permissions::from_mode(0o600),
-    )
-    .unwrap();
-    let resumed = run(request, &mut fixture.env()).unwrap_err();
-    assert_eq!(resumed.code, "profile-partial", "{}", resumed.message);
-}
-
-#[test]
-fn uncertain_startup_is_reconciled_from_registration_and_manager_readback() {
-    let fixture = support::Fixture::new();
-    let profile = fixture.home.join(".radicle");
-    let identity = support::create_native_profile(&profile, "alice", None);
-    let nid = identity.did.strip_prefix("did:key:").unwrap();
-    support::node_tool(
-        &fixture.temp.path().join("weforge-tools/rad"),
-        &format!(
-            r#"if [ "$1" = --version ]; then echo 'rad 1.10.3'; exit 0; fi
-if [ "$1" = node ] && [ "$2" = status ]; then test -f "$RAD_HOME/.weforge-test-node-running" || exit 1; echo '{nid}'; exit 0; fi
-if [ "$1" = node ] && [ "$2" = start ]; then : > "$RAD_HOME/.weforge-test-node-running"; exit 0; fi
-exit 1"#
-        ),
-    );
-    let ready = run(support::request(), &mut fixture.env()).unwrap();
-    assert_eq!(ready.status, "ready");
-    let journal = fixture.journal();
-    let mut state: serde_json::Value =
-        serde_json::from_slice(&fs::read(&journal).unwrap()).unwrap();
-    state["transitions"]["startup"] = serde_json::json!("uncertain");
-    fs::write(&journal, serde_json::to_vec_pretty(&state).unwrap()).unwrap();
-
-    let ready = run(support::request(), &mut fixture.env()).unwrap();
-    assert_eq!(ready.status, "ready");
-    assert_eq!(fixture.state()["transitions"]["startup"], "complete");
-}
-
-#[test]
-fn startup_failure_accepts_explicit_journaled_override() {
-    let f = support::Fixture::new();
-    support::executable(&f.temp.path().join("weforge-tools/systemctl"), "exit 1");
-    assert_eq!(
-        run(support::request(), &mut f.env()).unwrap_err().code,
-        "startup-unavailable"
-    );
-    let mut request = support::request();
-    request.no_startup = Some(true);
-    assert_eq!(run(request, &mut f.env()).unwrap().status, "ready");
-    assert_eq!(f.state()["policy"]["no_startup"], true);
-    assert_eq!(
-        f.state()["policy_updates"][0]["before"]["no_startup"],
-        false
-    );
-    assert_eq!(f.state()["policy_updates"][0]["after"]["no_startup"], true);
-    assert_eq!(
-        run(support::request(), &mut f.env()).unwrap().status,
-        "ready"
-    );
-    assert_eq!(f.state()["policy_updates"].as_array().unwrap().len(), 1);
 }
 
 #[test]

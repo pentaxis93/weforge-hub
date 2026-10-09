@@ -1,5 +1,4 @@
 pub mod cli;
-pub mod git;
 pub mod init;
 pub mod local;
 pub mod node;
@@ -9,7 +8,6 @@ pub mod radicle;
 pub mod registry;
 pub mod remove;
 pub mod report;
-pub mod scaffold;
 pub mod setup;
 pub mod state;
 pub mod toolchain;

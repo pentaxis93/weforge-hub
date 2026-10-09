@@ -22,6 +22,9 @@ use weforge::radicle::{StorageState, StoredRepository};
 use weforge::report::{Outcome, render};
 use weforge::{cli::InitRequest, init, report::Error, setup::Environment};
 
+// Bounds a hang; it is not a measurement.
+const HANG_TIMEOUT: Duration = Duration::from_secs(60);
+
 fn env_in(f: &Fixture, cwd: &Path) -> Environment {
     let mut env = f.env();
     cwd.clone_into(&mut env.cwd);
@@ -2135,6 +2138,7 @@ fn a_stop_before_the_project_root_is_known_is_an_error_without_a_resume_command(
     env.processes.stop.request();
     let error = init::run(init_request(), &mut env).unwrap_err();
     assert_eq!(error.code, "interrupted");
+    assert_eq!(error.message, "The command was interrupted.");
     let report = error.report();
     assert_eq!(report.status, "error");
     assert!(report.resume.is_none());
@@ -2175,4 +2179,161 @@ fn an_interruption_inside_the_git_layer_is_incomplete_with_the_resume_command() 
     let again = init::run(directory("fresh"), &mut env_in(&f, &resume.cwd)).unwrap_err();
     assert_eq!(again.code, "initial-commit-required");
     assert!(f.parent.join("fresh/.git").is_dir());
+}
+
+fn init_with_parked_git(f: &Fixture) -> (std::process::Child, i32) {
+    use std::time::Instant;
+    let env = support::git_wrapper(
+        f,
+        r#"if [ "$1" = symbolic-ref ]; then printf '%s' "$$" > "$HOME/git-started.tmp" && mv "$HOME/git-started.tmp" "$HOME/git-started"; printf '\033[31mswordfish-secret\033[0m'; printf swordfish-secret >&2; exec sleep 30; fi"#,
+    );
+    let wrapper = f.temp.path().join("bin/git");
+    let real_git = env
+        .processes
+        .variables
+        .get(std::ffi::OsStr::new("REAL_GIT"))
+        .unwrap();
+    let script = fs::read_to_string(&wrapper).unwrap().replace(
+        "\"$REAL_GIT\"",
+        &weforge::report::shell_quote(real_git.to_str().unwrap()),
+    );
+    fs::write(wrapper, script).unwrap();
+    let mut child = f
+        .command()
+        .envs(&env.processes.variables)
+        .args(["init", "my-project", "--json"])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + HANG_TIMEOUT;
+    while !f.home.join("git-started").exists() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    if !f.home.join("git-started").exists() {
+        let _ = child.kill();
+        let _ = child.wait();
+        panic!("initialization must reach an owned Git process within 60 seconds");
+    }
+    let pid: i32 = fs::read_to_string(f.home.join("git-started"))
+        .unwrap()
+        .parse()
+        .unwrap();
+    (child, pid)
+}
+
+#[test]
+fn signals_stop_children_emit_one_result_and_release_locks() {
+    use std::time::{Duration, Instant};
+    for signal in test_fixture::conformance::SIGNALS {
+        let site = Site::new();
+        let (mut child, pid) = init_with_parked_git(&site.f);
+        let deadline = Instant::now() + HANG_TIMEOUT;
+        rustix::process::kill_process(rustix::process::Pid::from_child(&child), signal).unwrap();
+        while child.try_wait().unwrap().is_none() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        if child.try_wait().unwrap().is_none() {
+            let _ = child.kill();
+            panic!("signal must stop the process promptly");
+        }
+        let out = child.wait_with_output().unwrap();
+        let v = support::interrupted_json(&out, signal);
+        assert_eq!(v["status"], "incomplete");
+        assert!(!String::from_utf8_lossy(&out.stdout).contains("swordfish-secret"));
+        assert!(out.stderr.is_empty());
+        assert!(
+            rustix::process::test_kill_process(rustix::process::Pid::from_raw(pid).unwrap())
+                .is_err(),
+            "owned child must be reaped"
+        );
+        site.seed.script(seed::registering(site.nid()));
+        assert_eq!(site.run(init_request()).unwrap().status, "ready");
+    }
+}
+
+#[test]
+fn kill_releases_kernel_locks_and_allows_init_to_resume() {
+    let site = Site::new();
+    let (mut child, pid) = init_with_parked_git(&site.f);
+    child.kill().unwrap();
+    child.wait().unwrap();
+    // SIGKILL cannot run cleanup. Stop the intentionally parked test tool ourselves.
+    let _ = rustix::process::kill_process_group(
+        rustix::process::Pid::from_raw(pid).unwrap(),
+        rustix::process::Signal::KILL,
+    );
+    site.seed.script(seed::registering(site.nid()));
+    assert_eq!(site.run(init_request()).unwrap().status, "ready");
+}
+
+#[test]
+fn completed_invocation_releases_locks_even_while_an_unrelated_child_runs() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Instant;
+
+    struct UnrelatedChild(std::process::Child);
+
+    impl Drop for UnrelatedChild {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    struct RunFinished<'a>(&'a AtomicBool);
+
+    impl Drop for RunFinished<'_> {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Release);
+        }
+    }
+
+    // The explicit unlock against a forked child's duplicate descriptor is
+    // pinned in state.rs's unit tests; a spawned child closes the lock on exec.
+    let site = Site::new();
+    site.f.hang_rad("init");
+    let mut env = site.env(&site.root);
+    let stop = env.processes.stop.clone();
+    let started = site.f.rad_started("init");
+    let mut child = UnrelatedChild(
+        std::process::Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .unwrap(),
+    );
+    let finished = AtomicBool::new(false);
+    let error = thread::scope(|scope| {
+        let watcher = scope.spawn(|| {
+            let deadline = Instant::now() + HANG_TIMEOUT;
+            while !started.exists() {
+                if finished.load(Ordering::Acquire) {
+                    return false;
+                }
+                if Instant::now() >= deadline {
+                    stop.request();
+                    return false;
+                }
+                thread::sleep(Duration::from_millis(20));
+            }
+            stop.request();
+            true
+        });
+        let result = {
+            // Notify the watcher on both return and panic before the scope joins it.
+            let _finished = RunFinished(&finished);
+            init::run(init_request(), &mut env)
+        };
+        assert!(
+            watcher.join().unwrap(),
+            "initialization must reach the rad init marker within 60 seconds before finishing"
+        );
+        result.unwrap_err()
+    });
+    assert_eq!(error.code, "interrupted");
+    assert!(child.0.try_wait().unwrap().is_none());
+    site.f.release_rad("init");
+    site.seed.script(seed::registering(site.nid()));
+    let resumed = site.run(init_request());
+    assert_eq!(resumed.unwrap().status, "ready");
 }

@@ -2,20 +2,6 @@ use crate::report::Error;
 use clap::{Args, Parser, Subcommand};
 use std::path::PathBuf;
 
-#[derive(Clone, Debug, Default)]
-pub struct SetupRequest {
-    pub name: Option<String>,
-    pub private: Option<bool>,
-    pub alias: Option<String>,
-    pub no_commit: Option<bool>,
-    pub no_install: Option<bool>,
-    pub no_startup: Option<bool>,
-    pub external_node: Option<bool>,
-    pub no_update_existing: Option<bool>,
-    pub protect_key: Option<bool>,
-    pub json: bool,
-    pub timeout: Option<String>,
-}
 /// What `weforge init` was asked to do.
 #[derive(Clone, Debug, Default)]
 #[expect(
@@ -193,22 +179,6 @@ impl Cli {
             Command::NodeRunner { profile } => Invocation::NodeRunner(profile),
         }
     }
-}
-pub(crate) fn validate_name(name: &str) -> Result<(), Error> {
-    // Native ProjectName rules at Heartwood 7e1cb406, plus single-component safety.
-    if name.is_empty()
-        || name.len() > 255
-        || matches!(name, "." | "..")
-        || !name
-            .chars()
-            .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '.'))
-    {
-        return Err(Error::new(
-            crate::report::ErrorCode::InvalidInput,
-            "Project name must be one component, at most 255 bytes, containing only alphanumeric characters, '.', '-' or '_'.",
-        ));
-    }
-    Ok(())
 }
 pub(crate) fn validate_alias(alias: &str) -> Result<(), Error> {
     if alias.is_empty()

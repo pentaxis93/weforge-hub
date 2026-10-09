@@ -28,10 +28,6 @@ pub(crate) struct PreparedSeedConnection {
 /// deadline begins.  This deliberately performs no socket operation: policy
 /// store contention and a safe configuration write are local preparation, not
 /// service confirmation work.
-#[expect(
-    clippy::too_many_lines,
-    reason = "one recovery-sensitive flow, kept in one piece rather than split to meet a line count"
-)]
 pub(crate) fn prepare_seed(
     profile: &Path,
     rid: &str,
@@ -54,19 +50,18 @@ pub(crate) fn prepare_seed(
     processes.check_cancelled()?;
     let home = Home::load(profile).map_err(|_| node_unavailable())?;
     let rid =
-        RepoId::from_str(rid).map_err(|_| state::conflict("Recorded public RID is invalid."))?;
+        RepoId::from_str(rid).map_err(|_| state::conflict("The repository's RID is invalid."))?;
     let creator = NodeId::from_str(creator_nid)
-        .map_err(|_| state::conflict("Recorded creator NID is invalid."))?;
-    let nid =
-        NodeId::from_str(nid).map_err(|_| state::conflict("Recorded seed NID is invalid."))?;
+        .map_err(|_| state::conflict("The repository creator's NID is invalid."))?;
+    let nid = NodeId::from_str(nid).map_err(|_| state::conflict("The seed's NID is invalid."))?;
     let configured = serde_json::from_value::<ConnectAddress>(serde_json::Value::String(format!(
         "{nid}@{address}"
     )))
-    .map_err(|_| state::conflict("Recorded seed address is invalid."))?;
+    .map_err(|_| state::conflict("The seed's address is invalid."))?;
     let store = policy::store::Store::reader(home.node().join(::radicle::node::POLICIES_DB_FILE))
         .map_err(|_| {
         state::conflict(
-            "Native policy store cannot be read; preserve its policy choices and resume.",
+            "The native policy store cannot be read; correct the problem and run the command again.",
         )
     })?;
     if matches!(
@@ -83,7 +78,7 @@ pub(crate) fn prepare_seed(
         Some(Policy::Block)
     ) {
         return Err(state::conflict(
-            "A recorded native seed or receiver policy explicitly blocks this public setup; preserve that policy and correct it before resuming.",
+            "The native seed or receiver policy blocks this repository. Inspect the policy with rad seed or rad follow, correct it and run the command again.",
         ));
     }
 
@@ -93,27 +88,27 @@ pub(crate) fn prepare_seed(
     let before = fs::read(&config_path).map_err(|e| state::io_error(&e))?;
     let parsed = Config::load(&config_path).map_err(|_| {
         state::conflict(
-            "Native node configuration is invalid; preserve it and repair it before resuming.",
+            "The native node configuration is invalid; repair it and run the command again.",
         )
     })?;
     let existing = parsed.node.connect.iter().find(|peer| peer.id == nid);
     if let Some(peer) = existing {
         if peer != &configured {
             return Err(state::conflict(
-                "Native node configuration already has a different address for the selected seed; preserve it and resolve the conflict before resuming.",
+                "The native node configuration has a different address for the selected seed; correct the address and run the command again.",
             ));
         }
     } else {
         let metadata = fs::metadata(&config_path).map_err(|e| state::io_error(&e))?;
         let mut raw: serde_json::Value = serde_json::from_slice(&before).map_err(|_| {
             state::conflict(
-                "Native node configuration is invalid; preserve it and repair it before resuming.",
+                "The native node configuration is invalid; repair it and run the command again.",
             )
         })?;
         let connect = raw.get_mut("node").and_then(serde_json::Value::as_object_mut)
             .and_then(|node| node.get_mut("connect"))
             .and_then(serde_json::Value::as_array_mut)
-            .ok_or_else(|| state::conflict("Native node configuration has no valid connect list; preserve it and repair it before resuming."))?;
+            .ok_or_else(|| state::conflict("The native node configuration has no valid connect list; repair it and run the command again."))?;
         connect.push(
             serde_json::to_value(&configured).map_err(|_| {
                 state::conflict("Could not encode the selected native seed address.")
@@ -694,7 +689,7 @@ pub fn decide_node(
         NodeState::Healthy => Ok(NodeAction::Reuse),
         NodeState::Foreign => Err(Error::new(
             crate::report::ErrorCode::StateConflict,
-            "The node socket belongs to another native identity; stop and inspect it before resuming.",
+            "The node socket belongs to another native identity; inspect it and stop that node before running the command again.",
         )),
         NodeState::Stopped if external => Err(Error::new(
             crate::report::ErrorCode::MissingPrerequisite,
@@ -1562,7 +1557,7 @@ pub(crate) fn spawn_artifact_daemon(
 }
 
 /// Start the artifact daemon for this session and wait up to `wait` for it
-/// to answer. `false` means downloads are unavailable; setup reports that
+/// to answer. `false` means downloads are unavailable; `init` reports that
 /// rather than failing.
 pub(crate) fn start_artifact_daemon(
     processes: &Processes,

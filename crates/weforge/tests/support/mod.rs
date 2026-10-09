@@ -10,7 +10,7 @@ use std::{
     process::{Command, Output},
 };
 use tempfile::TempDir;
-use weforge::{cli::SetupRequest, registry::config::RegistryConfig, setup::Environment};
+use weforge::{registry::config::RegistryConfig, setup::Environment};
 
 /// A closed loopback registry: no test reaches the production seed by omission.
 pub const FIXTURE_REGISTRY_URL: &str = "http://127.0.0.1:9/registry/v1";
@@ -95,24 +95,6 @@ impl Fixture {
     }
     pub fn cli(&self, args: &[&str]) -> Output {
         self.command().args(args).output().unwrap()
-    }
-    pub fn journal(&self) -> PathBuf {
-        let root = if cfg!(target_os = "macos") {
-            self.home
-                .join("Library/Application Support/WeForge/operations")
-        } else {
-            self.home.join(".local/state/weforge/operations")
-        };
-        let dirs: Vec<_> = fs::read_dir(root)
-            .unwrap()
-            .map(|e| e.unwrap().path())
-            .filter(|p| p.is_dir())
-            .collect();
-        assert_eq!(dirs.len(), 1);
-        dirs[0].join("operation.json")
-    }
-    pub fn state(&self) -> serde_json::Value {
-        serde_json::from_slice(&fs::read(self.journal()).unwrap()).unwrap()
     }
     pub fn git(&self, cwd: &std::path::Path, args: &[&str]) -> Output {
         Command::new("git")
@@ -208,15 +190,6 @@ pub fn radicle_tools(dir: &std::path::Path) {
     script(&dir.join("rad"), &rad_fixture_script());
     script(&dir.join("radicle-node"), "echo 'radicle-node 1.10.3'");
     script(&dir.join("git-remote-rad"), "echo 'git-remote-rad 1.10.3'");
-}
-pub fn request() -> SetupRequest {
-    SetupRequest {
-        name: Some("my-project".into()),
-        private: Some(true),
-        alias: Some("alice".into()),
-        json: true,
-        ..Default::default()
-    }
 }
 /// `weforge init --json`: the flag is explicitly given, with no prompts.
 pub fn init_request() -> weforge::cli::InitRequest {
@@ -408,7 +381,7 @@ fn fixture_rad_init(
     let mut name = None;
     let mut description = String::new();
     let mut existing = None;
-    let (mut public, mut no_confirm, mut seed, mut upstream) = (false, false, true, false);
+    let (mut public, mut no_confirm, mut seed) = (false, false, true);
     let mut rest = args.iter().skip(1);
     while let Some(arg) = rest.next() {
         match *arg {
@@ -420,7 +393,6 @@ fn fixture_rad_init(
             "--existing" => existing = rest.next().map(|v| (*v).to_owned()),
             "--no-confirm" => no_confirm = true,
             "--no-seed" => seed = false,
-            "--set-upstream" | "-u" => upstream = true,
             other => return Err(format!("unexpected argument '{other}' found")),
         }
     }
@@ -463,23 +435,13 @@ fn fixture_rad_init(
         return Err(format!("repository {rid} was not found in storage"));
     }
     let nid = fs::read_to_string(profile.join(".test-nid")).map_err(|e| e.to_string())?;
-    let mut settings = vec![
+    let settings = vec![
         ("remote.rad.url".to_owned(), format!("rad://{id}")),
         (
             "remote.rad.pushurl".to_owned(),
             format!("rad://{id}/{}", nid.trim()),
         ),
     ];
-    if upstream {
-        let head = git(&["symbolic-ref", "--short", "HEAD"])?;
-        let branch = String::from_utf8_lossy(&head.stdout).trim().to_owned();
-        settings.push(("push.default".into(), "upstream".into()));
-        settings.push((format!("branch.{branch}.remote"), "rad".into()));
-        settings.push((
-            format!("branch.{branch}.merge"),
-            format!("refs/heads/{branch}"),
-        ));
-    }
     for (key, value) in settings {
         if !git(&["config", &key, &value])?.status.success() {
             return Err(format!("git config {key} failed"));
@@ -541,13 +503,6 @@ pub fn independent_at(f: &Fixture, name: &str, committed: bool) -> PathBuf {
     fs::write(path.join("user.txt"), "dirty work\n").unwrap();
     fs::create_dir(path.join("sub")).unwrap();
     path
-}
-pub fn adoption_request() -> SetupRequest {
-    SetupRequest {
-        name: None,
-        no_update_existing: Some(true),
-        ..request()
-    }
 }
 
 /// Byte/mode/link snapshot: rejection must preserve repository, index, config and setup state.

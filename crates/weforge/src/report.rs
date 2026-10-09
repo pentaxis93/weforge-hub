@@ -1,4 +1,3 @@
-use crate::state::{Origin, Setup};
 use conventions::Exit;
 use serde::Serialize;
 use std::fmt::Write as _;
@@ -142,7 +141,7 @@ pub struct Report {
     /// Each declared tool, for `weforge tools`; omitted elsewhere.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) tools: Vec<crate::toolchain::ToolEntry>,
-    /// Setup's observation of the artifact daemon; omitted elsewhere.
+    /// The command's observation of the artifact daemon; omitted elsewhere.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub artifact_downloads: Option<ArtifactDownloads>,
     /// `init`'s outcome; the text report names it, the JSON report does not.
@@ -163,7 +162,6 @@ pub struct Error {
     pub(crate) rid: Option<Box<String>>,
     pub(crate) resume: Option<Box<Resume>>,
     pub recovery: String,
-    pub(crate) operation: Option<Box<Setup>>,
     pub warnings: Vec<String>,
 }
 impl Error {
@@ -180,7 +178,6 @@ impl Error {
             rid: None,
             resume: None,
             recovery: "Correct the reported problem, then rerun the command.".into(),
-            operation: None,
         }
     }
     /// The command was asked to stop. The signal that asked ends it, so the
@@ -189,13 +186,8 @@ impl Error {
     pub fn interrupted() -> Self {
         Self::new(
             crate::report::ErrorCode::Interrupted,
-            "Setup was interrupted; resume the recorded setup.",
+            "The command was interrupted.",
         )
-    }
-    pub(crate) fn owned(mut self, setup: &Setup) -> Self {
-        self.path = Some(Box::new(setup.path.clone()));
-        self.operation = Some(Box::new(setup.clone()));
-        self
     }
     pub(crate) fn with_path(mut self, path: PathBuf) -> Self {
         self.path = Some(Box::new(path));
@@ -220,45 +212,24 @@ impl Error {
     }
     #[must_use]
     pub fn report(&self) -> Report {
-        let setup = self.operation.as_deref();
         Report {
             schema_version: 1,
-            status: if setup.is_some() || self.resume.is_some() {
+            status: if self.resume.is_some() {
                 "incomplete"
             } else {
                 "error"
             }
             .into(),
             path: self.path.as_deref().cloned(),
-            rid: setup
-                .and_then(|o| o.rid.clone())
-                .or_else(|| self.rid.as_deref().cloned()),
-            visibility: setup.map(|o| {
-                if o.choices.private {
-                    "private"
-                } else {
-                    "public"
-                }
-                .into()
-            }),
-            initial_commit: setup.and_then(|o| o.initial_commit.clone()),
-            warnings: setup.map_or_else(|| self.warnings.clone(), |o| o.warnings.clone()),
+            rid: self.rid.as_deref().cloned(),
+            visibility: None,
+            initial_commit: None,
+            warnings: self.warnings.clone(),
             error: Some(ErrorDetail {
                 code: self.code,
                 message: sanitize(&format!("{} {}", self.message, self.recovery)),
             }),
-            resume: self.resume.as_deref().cloned().or_else(|| {
-                setup.map(|o| match o.origin {
-                    Origin::Created => Resume {
-                        cwd: o.parent.clone(),
-                        argv: vec!["weforge".into(), "new".into(), o.name.clone()],
-                    },
-                    Origin::Adopted => Resume {
-                        cwd: o.path.clone(),
-                        argv: vec!["weforge".into(), "init".into()],
-                    },
-                })
-            }),
+            resume: self.resume.as_deref().cloned(),
             next_steps: vec![],
             tools: vec![],
             artifact_downloads: None,

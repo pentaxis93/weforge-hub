@@ -141,7 +141,7 @@ pub fn detect(facts: &Facts) -> Result<Host, Error> {
             })?;
             let version = version_triple(wsl_version).ok_or_else(|| {
                 unverified(
-                    "The WSL application version output was not understood. Run 'wsl.exe --version' and confirm WSL 0.67.6 or newer before resuming.",
+                    "The WSL application version output was not understood. Run 'wsl.exe --version' and confirm WSL 0.67.6 or newer before running the command again.",
                 )
             })?;
             if version < (0, 67, 6) {
@@ -166,7 +166,7 @@ pub fn detect(facts: &Facts) -> Result<Host, Error> {
             }
             if facts.filesystem.trim().is_empty() {
                 return Err(unverified(
-                    "The WSL project filesystem type could not be observed. Run 'stat -f -c %T <project-parent>' and move the project to the Linux home filesystem before resuming if it reports DrvFS/9p.",
+                    "The WSL project filesystem type could not be observed. Run 'stat -f -c %T <project-parent>' and move the project to the Linux home filesystem before running the command again if it reports DrvFS/9p.",
                 ));
             }
             if matches!(facts.filesystem.as_str(), "9p" | "drvfs") {

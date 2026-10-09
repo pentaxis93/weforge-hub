@@ -44,7 +44,7 @@ pub trait Announce {
     /// # Errors
     ///
     /// Errors depend on the announcer and are classified as retryable or fatal. The
-    /// setup announcer returns `node-unavailable` for an unavailable node or expired
+    /// `init` announcer returns `node-unavailable` for an unavailable node or expired
     /// deadline, and passes through cancellation (`interrupted`).
     fn announce(&mut self, processes: &Processes, deadline: Instant) -> Result<(), AnnounceError>;
 }

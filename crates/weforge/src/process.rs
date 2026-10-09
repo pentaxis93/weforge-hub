@@ -103,14 +103,7 @@ impl Processes {
         args: &[&str],
         timeout: Duration,
     ) -> Result<ProcessOutput, Error> {
-        self.execute_command(
-            &WorkingDirectory::Path(cwd),
-            program,
-            args,
-            timeout,
-            Input::Null,
-            &self.variables,
-        )
+        self.execute_command(cwd, program, args, timeout, Input::Null, &self.variables)
     }
     pub(crate) fn execute_with_stdin_file(
         &self,
@@ -121,7 +114,7 @@ impl Processes {
         input: &Path,
     ) -> Result<ProcessOutput, Error> {
         self.execute_command(
-            &WorkingDirectory::Path(cwd),
+            cwd,
             program,
             args,
             timeout,
@@ -146,7 +139,7 @@ impl Processes {
         input: &[u8],
     ) -> Result<ProcessOutput, Error> {
         self.execute_command(
-            &WorkingDirectory::Path(cwd),
+            cwd,
             program,
             args,
             timeout,
@@ -165,36 +158,7 @@ impl Processes {
     ) -> Result<ProcessOutput, Error> {
         let mut variables = self.variables.clone();
         variables.insert(key.to_owned(), value.to_owned());
-        self.execute_command(
-            &WorkingDirectory::Path(cwd),
-            program,
-            args,
-            timeout,
-            Input::Null,
-            &variables,
-        )
-    }
-    /// Launch Git from the held directory, without resolving its pathname again.
-    pub(crate) fn git_in_directory(
-        &self,
-        directory: &std::fs::File,
-        args: &[&str],
-        index: Option<&Path>,
-    ) -> Result<ProcessOutput, Error> {
-        let mut variables = self.variables.clone();
-        if let Some(index) = index {
-            variables.insert("GIT_INDEX_FILE".into(), index.as_os_str().to_owned());
-        }
-        self.execute_command(
-            &WorkingDirectory::Descriptor(directory),
-            self.git_program()?
-                .to_str()
-                .ok_or_else(|| crate::state::conflict("Git path is not UTF-8."))?,
-            args,
-            self.probe_timeout,
-            Input::Null,
-            &variables,
-        )
+        self.execute_command(cwd, program, args, timeout, Input::Null, &variables)
     }
     #[expect(
         clippy::too_many_lines,
@@ -202,7 +166,7 @@ impl Processes {
     )]
     fn execute_command(
         &self,
-        cwd: &WorkingDirectory<'_>,
+        cwd: &Path,
         program: &str,
         args: &[&str],
         timeout: Duration,
@@ -225,31 +189,7 @@ impl Processes {
             .get(program)
             .map_or_else(|| std::ffi::OsStr::new(program), |p| p.as_os_str());
         let mut command = Command::new(selected);
-        match cwd {
-            WorkingDirectory::Path(path) => {
-                command.current_dir(path);
-            }
-            WorkingDirectory::Descriptor(directory) => {
-                // The child changes into the directory this process holds open,
-                // so Git's working directory is never looked up by path again.
-                // The duplicate shares the open directory, stays open until the
-                // command is dropped, and closes on exec.
-                let directory = directory
-                    .try_clone()
-                    .map_err(|e| crate::state::io_error(&e))?;
-                // SAFETY: the closure runs between fork and exec and calls only
-                // fchdir, which is async-signal-safe and does not allocate.
-                #[expect(
-                    unsafe_code,
-                    reason = "pre_exec is the only way to fchdir into a held directory before Git starts"
-                )]
-                unsafe {
-                    command.pre_exec(move || {
-                        rustix::process::fchdir(&directory).map_err(io::Error::from)
-                    });
-                }
-            }
-        }
+        command.current_dir(cwd);
         let mut child = command
             .args(args)
             .env_clear()
@@ -318,7 +258,7 @@ impl Processes {
                 return Err(Error::new(
                     crate::report::ErrorCode::ToolFailed,
                     format!(
-                        "{program} exceeded its bounded execution time. Inspect the recorded state before resuming."
+                        "{program} exceeded its bounded execution time. Inspect what the command changed, correct any problem and run the command again."
                     ),
                 ));
             }
@@ -378,11 +318,6 @@ pub(crate) fn cancellation(stop: &Stop) -> Result<(), Error> {
     } else {
         Ok(())
     }
-}
-
-enum WorkingDirectory<'a> {
-    Path(&'a Path),
-    Descriptor(&'a std::fs::File),
 }
 
 #[derive(Clone, Copy)]
@@ -464,7 +399,7 @@ fn terminate_with(
         Error::new(
             crate::report::ErrorCode::ToolFailed,
             format!(
-                "Native process cleanup failed: {detail}. Children may still be running; inspect them before resuming."
+                "Native process cleanup failed: {detail}. Children may still be running; inspect them and stop them before running the command again."
             ),
         )
     };
@@ -524,31 +459,6 @@ fn terminate_with(
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
-    #[test]
-    fn descriptor_working_directory_survives_a_rename_of_its_path() {
-        let temp = tempfile::tempdir().unwrap();
-        let held = temp.path().join("held");
-        std::fs::create_dir(&held).unwrap();
-        let directory = std::fs::File::open(&held).unwrap();
-        let moved = temp.path().join("moved");
-        std::fs::rename(&held, &moved).unwrap();
-        std::fs::create_dir(&held).unwrap();
-        let processes = Processes::new(temp.path());
-        let output = processes
-            .execute_command(
-                &WorkingDirectory::Descriptor(&directory),
-                "sh",
-                &["-c", "pwd -P"],
-                Duration::from_secs(10),
-                Input::Null,
-                &processes.variables,
-            )
-            .unwrap();
-        assert_eq!(
-            output.stdout.trim_end(),
-            std::fs::canonicalize(&moved).unwrap().to_str().unwrap()
-        );
-    }
     fn child() -> Child {
         Command::new("sh")
             .args(["-c", "exit 0"])

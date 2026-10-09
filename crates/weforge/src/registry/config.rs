@@ -15,7 +15,7 @@ pub const PRODUCTION_SEED_NID: &str = "z6MkusZXALaFL46hkVKbJEXNV3VHz3yd2qNBdD6t6
 pub const PRODUCTION_SEED_ADDRESS: &str = "seed.weforge.build:8776";
 pub(crate) const MAX_CONFIG_BYTES: usize = 16 * 1024;
 
-/// The effective endpoint recorded with a public operation.
+/// The effective endpoint bound to a public operation.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RegistryBinding {
@@ -84,7 +84,7 @@ impl RegistryConfig {
         })
     }
 
-    /// A recorded binding is valid only if validating its values reproduces it.
+    /// A binding is valid only if validating its values reproduces it.
     #[must_use]
     pub fn from_binding(binding: &RegistryBinding) -> Option<Self> {
         let config = Self::new(&binding.url, &binding.seed_nid, &binding.seed_address).ok()?;
