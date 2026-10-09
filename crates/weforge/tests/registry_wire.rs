@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use registry_api::{Action, Challenge, ErrorCode, NodeId, ReceivedCode, RepoId, canonical_rid};
 use weforge::registry::{
     sign::{self, RequestSigner},
-    wire::{self, Reply, Verification},
+    wire::{self, Reply},
 };
 
 const HEX: &str = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08";
@@ -39,9 +39,9 @@ fn unregistered() -> serde_json::Value {
 fn pending() -> serde_json::Value {
     serde_json::json!({"registered":false,"added_at":"2026-09-26T00:00:00Z","pending":{"requested_at":"2026-09-26T00:00:00Z","unverified":true},"seeding":{"policy":"allow","scope":"all"},"delegates":[],"target":null,"url":URL})
 }
-/// A registered repository whose target verified: what readiness needs.
+/// A registered repository.
 fn ready() -> serde_json::Value {
-    serde_json::json!({"registered":true,"added_at":"2026-09-26T00:00:00Z","pending":null,"seeding":{"policy":"allow","scope":"all"},"delegates":[{"nid":NID,"branches":{"refs/heads/main":OID}}],"target":{"verification":"verified","error_code":null},"url":URL})
+    serde_json::json!({"registered":true,"added_at":"2026-09-26T00:00:00Z","pending":null,"seeding":{"policy":"allow","scope":"all"},"delegates":[{"nid":NID,"branches":{"refs/heads/main":OID}}],"target":null,"url":URL})
 }
 fn add(registered: bool, added: bool) -> serde_json::Value {
     serde_json::json!({"rid":RID,"signer":NID,"registered":registered,"added":added})
@@ -77,11 +77,11 @@ fn every_success_shape_of_the_current_contract_is_accepted() {
         };
         assert_eq!(reply.removed, removed);
     }
-    let Reply::Ok(status) = wire::classify_status(200, &json(&unregistered()), false) else {
+    let Reply::Ok(status) = wire::classify_status(200, &json(&unregistered())) else {
         panic!("unregistered status refused")
     };
     assert!(!status.registered);
-    let Reply::Ok(status) = wire::classify_status(200, &json(&pending()), false) else {
+    let Reply::Ok(status) = wire::classify_status(200, &json(&pending())) else {
         panic!("a pending add's status refused")
     };
     assert!(!status.registered);
@@ -92,41 +92,26 @@ fn every_success_shape_of_the_current_contract_is_accepted() {
         body["added_at"] = serde_json::Value::Null;
         body["pending"]["unverified"] = unverified.into();
         assert!(matches!(
-            wire::classify_status(200, &json(&body), false),
+            wire::classify_status(200, &json(&body)),
             Reply::Ok(_)
         ));
     }
-    let Reply::Ok(status) = wire::classify_status(200, &json(&ready()), true) else {
+    let Reply::Ok(status) = wire::classify_status(200, &json(&ready())) else {
         panic!("ready status refused")
     };
     assert!(status.registered && status.pending.is_none());
-    assert_eq!(
-        status.target.as_ref().map(|target| target.verification),
-        Some(Verification::Verified)
-    );
+    assert_eq!(status.target, None);
     assert_eq!(status.url, URL);
-    for code in ErrorCode::ALL {
-        let mut body = ready();
-        body["target"] = serde_json::json!({"verification":"failed","error_code":code.as_str()});
-        let Reply::Ok(status) = wire::classify_status(200, &json(&body), true) else {
-            panic!("failed target {code} refused")
-        };
-        assert_eq!(
-            status.target.unwrap().error_code,
-            Some(ReceivedCode::Known(*code))
-        );
-    }
 }
 
 #[test]
-fn unknown_members_and_target_codes_are_tolerated() {
+fn unknown_members_are_tolerated() {
     let mut body = ready();
     body["receipt"] = serde_json::json!({"verified": true});
     body["seeding"]["x"] = 1.into();
     body["delegates"][0]["x"] = 1.into();
-    body["target"]["x"] = 1.into();
     assert!(matches!(
-        wire::classify_status(200, &json(&body), true),
+        wire::classify_status(200, &json(&body)),
         Reply::Ok(_)
     ));
     let mut extra = add(false, true);
@@ -135,17 +120,6 @@ fn unknown_members_and_target_codes_are_tolerated() {
         wire::classify_add(200, &json(&extra), &rid(), &nid()),
         Reply::Ok(_)
     ));
-    let mut body = ready();
-    body["target"] = serde_json::json!({"verification":"failed","error_code":"content-moved"});
-    let Reply::Ok(status) = wire::classify_status(200, &json(&body), true) else {
-        panic!("an unknown target code was refused")
-    };
-    let target = status.target.unwrap();
-    assert_eq!(target.verification, Verification::Failed);
-    assert_eq!(
-        target.error_code,
-        Some(ReceivedCode::Unknown("content-moved".into()))
-    );
 }
 
 #[test]
@@ -160,7 +134,7 @@ fn each_success_shape_rejects_missing_duplicated_and_mistyped_members() {
         0 => broken(&wire::classify_challenge(status, bytes)),
         1 => broken(&wire::classify_add(status, bytes, &rid(), &nid())),
         2 => broken(&wire::classify_remove(status, bytes, &rid(), &nid())),
-        _ => broken(&wire::classify_status(status, bytes, false)),
+        _ => broken(&wire::classify_status(status, bytes)),
     };
     for (index, (status, body)) in shapes.iter().enumerate() {
         let object = body.as_object().unwrap();
@@ -220,7 +194,7 @@ fn each_success_shape_rejects_missing_duplicated_and_mistyped_members() {
         broken(&wire::classify_challenge(201, &json(&body)));
     }
     broken(&wire::classify_challenge(200, &json(&shapes[0].1)));
-    broken(&wire::classify_status(204, &json(&unregistered()), false));
+    broken(&wire::classify_status(204, &json(&unregistered())));
 }
 
 #[test]
@@ -246,19 +220,28 @@ fn a_reply_that_contradicts_the_request_or_itself_is_broken() {
     broken(&wire::classify_status(
         200,
         &json(&registered_without_added_at),
-        false,
     ));
-    broken(&wire::classify_status(200, &json(&unregistered()), true));
-    broken(&wire::classify_status(200, &json(&ready()), false));
     for target in [
+        serde_json::json!({"verification":"verified","error_code":null}),
+        serde_json::json!({"verification":"failed","error_code":"content-unavailable"}),
         serde_json::json!({"verification":"verified","error_code":"timeout"}),
         serde_json::json!({"verification":"verified","error_code":"content-moved"}),
         serde_json::json!({"verification":"failed","error_code":null}),
         serde_json::json!({"verification":"partial","error_code":null}),
     ] {
         let mut body = ready();
-        body["target"] = target;
-        broken(&wire::classify_status(200, &json(&body), true));
+        body["target"] = target.clone();
+        let reply = wire::classify_status(200, &json(&body));
+        if target["verification"] == "partial" {
+            broken(&reply);
+        } else {
+            assert_eq!(
+                reply,
+                Reply::Broken {
+                    detail: "Registry status carried a target result that was not requested".into(),
+                }
+            );
+        }
     }
 }
 
@@ -277,7 +260,7 @@ fn a_settled_unregistered_status_cannot_retain_added_at() {
     let mut body = unregistered();
     body["added_at"] = "2026-09-26T00:00:00Z".into();
     assert_eq!(
-        wire::classify_status(200, &json(&body), false),
+        wire::classify_status(200, &json(&body)),
         Reply::Broken {
             detail: "Registry status response has inconsistent fields".into(),
         }
@@ -407,7 +390,6 @@ fn status_never_asks_for_a_new_challenge() {
     broken(&wire::classify_status(
         401,
         &error("invalid-challenge", true),
-        false,
     ));
 }
 

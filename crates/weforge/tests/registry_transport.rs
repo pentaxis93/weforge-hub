@@ -2,7 +2,7 @@
 
 mod support;
 
-use registry_api::{RepoId, TargetQuery, canonical_rid};
+use registry_api::{RepoId, canonical_rid};
 use std::{
     net::TcpListener,
     thread,
@@ -62,8 +62,6 @@ fn requests_have_the_contract_shape() {
     });
     let client = Client::new(&stub.config()).unwrap();
     let (_temp, processes) = processes();
-    let commit = "0".repeat(40);
-    let target = TargetQuery::new(NID, "refs/heads/a+b", &commit);
     let replies = [
         client.challenge(&processes, deadline()).unwrap(),
         client
@@ -72,10 +70,7 @@ fn requests_have_the_contract_shape() {
         client
             .remove(&rid(), AUTHORIZATION, &processes, deadline())
             .unwrap(),
-        client.status(&rid(), None, &processes, deadline()).unwrap(),
-        client
-            .status(&rid(), Some(&target), &processes, deadline())
-            .unwrap(),
+        client.status(&rid(), &processes, deadline()).unwrap(),
     ];
     assert_eq!(client.config(), &stub.config());
     let expected_bodies = [
@@ -83,23 +78,19 @@ fn requests_have_the_contract_shape() {
         added_body(RID, NID, true),
         removed_body(RID, NID, true),
         status_body(false, None, None, "u"),
-        status_body(false, None, None, "u"),
     ];
     for (reply, (status, body)) in replies
         .iter()
-        .zip([201, 200, 200, 200, 200].into_iter().zip(expected_bodies))
+        .zip([201, 200, 200, 200].into_iter().zip(expected_bodies))
     {
         assert_eq!(reply.status, status);
         assert_eq!(reply.body, body.as_bytes());
     }
     let requests = stub.requests();
-    assert_eq!(requests.len(), 5);
+    assert_eq!(requests.len(), 4);
     let path = format!("/registry/v1/repositories/{RID}");
     for (index, request) in requests.iter().enumerate() {
-        assert_eq!(
-            request.method,
-            ["POST", "PUT", "DELETE", "GET", "GET"][index]
-        );
+        assert_eq!(request.method, ["POST", "PUT", "DELETE", "GET"][index]);
         assert_eq!(
             request.path(),
             if index == 0 {
@@ -130,13 +121,6 @@ fn requests_have_the_contract_shape() {
         );
     }
     assert_eq!(requests[3].query(), None);
-    assert_eq!(
-        requests[4].query(),
-        Some(
-            format!("creator_nid={NID}&branch=refs%2Fheads%2Fa%2Bb&initial_commit={commit}")
-                .as_str()
-        )
-    );
 }
 
 #[test]
@@ -169,7 +153,7 @@ fn bodies_are_read_up_to_one_byte_past_their_cap() {
     );
     assert_eq!(
         client
-            .status(&rid(), None, &processes, deadline())
+            .status(&rid(), &processes, deadline())
             .unwrap()
             .body
             .len(),
@@ -203,7 +187,7 @@ fn the_deadline_bounds_a_hanging_request() {
     let (_temp, processes) = processes();
     let start = Instant::now();
     assert!(matches!(
-        client.status(&rid(), None, &processes, start + Duration::from_millis(300)),
+        client.status(&rid(), &processes, start + Duration::from_millis(300)),
         Err(Failure::Deadline)
     ));
     assert!(start.elapsed() < Duration::from_secs(1));
@@ -214,8 +198,6 @@ fn cancellation_abandons_a_hanging_request_promptly() {
     let stub = StubRegistry::start(|_| Script::Hang(Duration::from_secs(30)));
     let client = Client::new(&stub.config()).unwrap();
     let (_temp, processes) = processes();
-    let commit = "0".repeat(40);
-    let target = TargetQuery::new(NID, "refs/heads/main", &commit);
     let stop = processes.stop.clone();
     let signal_at = std::sync::Arc::new(std::sync::Mutex::new(None));
     let signal_at_worker = signal_at.clone();
@@ -224,18 +206,12 @@ fn cancellation_abandons_a_hanging_request_promptly() {
         *signal_at_worker.lock().unwrap() = Some(Instant::now());
         stop.request();
     });
-    let result = client.status(
-        &rid(),
-        Some(&target),
-        &processes,
-        Instant::now() + Duration::from_secs(80),
-    );
+    let result = client.status(&rid(), &processes, Instant::now() + Duration::from_secs(80));
     let returned = Instant::now();
     trigger.join().unwrap();
     let signalled = signal_at.lock().unwrap().unwrap();
     assert!(matches!(result, Err(Failure::Cancelled(error)) if error.code == "interrupted"));
     assert!(returned.duration_since(signalled) < Duration::from_millis(700));
-    assert!(stub.requests()[0].query().is_some());
 }
 
 #[test]

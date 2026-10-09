@@ -9,7 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use registry_api::{RepoId, TargetQuery};
+use registry_api::RepoId;
 use reqwest::header::{ACCEPT, HeaderMap, HeaderValue};
 
 use crate::{
@@ -23,7 +23,6 @@ use crate::{
 
 pub(crate) const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 pub(crate) const REQUEST_CAP: Duration = Duration::from_secs(10);
-pub(crate) const TARGET_STATUS_CAP: Duration = Duration::from_secs(75);
 pub(crate) const USER_AGENT: &str = concat!("weforge/", env!("CARGO_PKG_VERSION"));
 const WAIT_STEP: Duration = Duration::from_millis(50);
 
@@ -156,7 +155,7 @@ impl Client {
         )
     }
 
-    /// Read registry status, optionally including target content evidence.
+    /// Read the repository's registry status.
     ///
     /// # Errors
     ///
@@ -168,25 +167,13 @@ impl Client {
     pub fn status(
         &self,
         rid: &RepoId,
-        target: Option<&TargetQuery>,
         processes: &Processes,
         deadline: Instant,
     ) -> Result<Response, Failure> {
-        let mut url = self.config.endpoint(&registry_api::repository_path(rid));
-        if let Some(target) = target {
-            let query = serde_urlencoded::to_string(target).map_err(|_| {
-                Failure::Unreachable("the status query could not be encoded".into())
-            })?;
-            url.push('?');
-            url.push_str(&query);
-        }
         self.send(
-            if target.is_some() {
-                &Kind::TargetStatus
-            } else {
-                &Kind::Status
-            },
-            self.http.get(url),
+            &Kind::Status,
+            self.http
+                .get(self.config.endpoint(&registry_api::repository_path(rid))),
             processes,
             deadline,
         )
@@ -204,17 +191,12 @@ impl Client {
             .checked_duration_since(Instant::now())
             .filter(|duration| !duration.is_zero())
             .ok_or(Failure::Deadline)?;
-        let cap = if matches!(kind, Kind::TargetStatus) {
-            TARGET_STATUS_CAP
-        } else {
-            REQUEST_CAP
-        };
         let request = builder
-            .timeout(remaining.min(cap))
+            .timeout(remaining.min(REQUEST_CAP))
             .build()
             .map_err(|error| unreachable(&error))?;
         let http = self.http.clone();
-        let limit = if matches!(kind, Kind::Status | Kind::TargetStatus) {
+        let limit = if matches!(kind, Kind::Status) {
             MAX_STATUS_BYTES
         } else {
             MAX_BODY_BYTES
@@ -262,7 +244,6 @@ impl Client {
 enum Kind {
     Normal,
     Status,
-    TargetStatus,
 }
 
 fn unreachable(error: &reqwest::Error) -> Failure {

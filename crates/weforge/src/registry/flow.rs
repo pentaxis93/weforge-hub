@@ -2,17 +2,17 @@
 
 use std::time::{Duration, Instant};
 
-use registry_api::{self as api, Action, ReceivedCode, RepoId, TargetQuery};
+use registry_api::{self as api, Action, RepoId};
 
 use crate::{
     process::Processes,
     registry::{
         sign::{self, RequestSigner},
         transport::{Client, Failure, Response},
-        wire::{self, Reply, Status, TargetResult, Verification},
+        wire::{self, Reply, Status},
     },
     report::{Error, ErrorCode},
-    state::{self, SeedTarget},
+    state,
 };
 
 pub const POLL_START: Duration = Duration::from_secs(1);
@@ -21,13 +21,8 @@ pub(crate) const ERROR_START: Duration = Duration::from_secs(1);
 pub(crate) const ERROR_MAX: Duration = Duration::from_secs(8);
 pub(crate) const JITTER: f64 = 0.2;
 pub(crate) const ANNOUNCE_INTERVAL: Duration = Duration::from_secs(10);
-pub(crate) const TARGET_RETRY_MIN: Duration = Duration::from_secs(5);
 pub(crate) const RECHALLENGE_LIMIT: u32 = 2;
 
-#[derive(Debug)]
-pub struct Confirmed {
-    pub url: String,
-}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SeedRemoval {
     Removed,
@@ -52,7 +47,7 @@ pub trait Announce {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AddStep {
     Wait,
-    TargetStatus,
+    Registered,
     Rejected,
     Add,
 }
@@ -61,49 +56,11 @@ pub fn add_step(status: &Status, accepted_add: bool) -> AddStep {
     if status.pending.is_some() {
         AddStep::Wait
     } else if status.registered {
-        AddStep::TargetStatus
+        AddStep::Registered
     } else if accepted_add {
         AddStep::Rejected
     } else {
         AddStep::Add
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum FinalCause {
-    HistoryRewritten,
-    NotThisRepository,
-    SeedCopyUnusable,
-}
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TargetStep {
-    Complete,
-    Retry,
-    Final(FinalCause),
-}
-#[must_use]
-pub fn target_step(result: &TargetResult) -> TargetStep {
-    if result.verification == Verification::Verified {
-        return TargetStep::Complete;
-    }
-    // A failed target without a code is broken on the wire, and an unknown
-    // code says nothing this client understands: neither is verification,
-    // and waiting claims nothing about either.
-    let Some(ReceivedCode::Known(code)) = result.error_code.as_ref() else {
-        return TargetStep::Retry;
-    };
-    match code {
-        api::ErrorCode::TargetNotInBranch => TargetStep::Final(FinalCause::HistoryRewritten),
-        api::ErrorCode::NotPublic | api::ErrorCode::IdentityMismatch => {
-            TargetStep::Final(FinalCause::NotThisRepository)
-        }
-        api::ErrorCode::ContentInvalid
-        | api::ErrorCode::UnsupportedExternalObjects
-        | api::ErrorCode::UnsafeStorage => TargetStep::Final(FinalCause::SeedCopyUnusable),
-        // `content-unavailable`, `timeout`, `identity-inspection-failed`,
-        // `git-command-failed`, `operation-failed`, and any code that is not
-        // a predicate result.
-        _ => TargetStep::Retry,
     }
 }
 
@@ -161,7 +118,6 @@ pub enum Observed {
     Busy,
     NotFetched,
     Processing,
-    MissingContent,
     Deleting,
 }
 impl Observed {
@@ -172,7 +128,6 @@ impl Observed {
             Self::Busy => "the seed was busy",
             Self::NotFetched => "the seed has not fetched the repository yet",
             Self::Processing => "the seed is still processing earlier requests",
-            Self::MissingContent => "the seed holds the repository but not yet the initial commit",
             Self::Deleting => "the seed has not finished deleting its copy",
         }
     }
@@ -217,22 +172,6 @@ fn refused(code: &str, message: &str) -> Error {
         ErrorCode::PublicUnavailable,
         format!(
             "The WeForge seed refused the request ({code}: {message}); the seed needs its operator."
-        ),
-    )
-}
-fn timeout_setup(last: Observed, detail: Option<&str>) -> Error {
-    let suffix = if last == Observed::Unreached {
-        detail
-            .map(|value| format!(" ({value})"))
-            .unwrap_or_default()
-    } else {
-        String::new()
-    };
-    Error::new(
-        ErrorCode::ToolFailed,
-        format!(
-            "Seed confirmation timed out: {}{suffix}; local public setup remains usable.",
-            last.describe()
         ),
     )
 }
@@ -457,219 +396,6 @@ fn signed_mutation<S: RequestSigner + ?Sized>(
     }
 }
 
-/// Confirm that the seed holds the public repository and its initial content.
-///
-/// # Errors
-///
-/// Returns `public-unavailable` when the seed rejects the repository or reports a
-/// final target failure, and `tool-verification-failed` for missing target evidence.
-/// Passes through registry protocol errors (`public-unavailable`,
-/// `tool-verification-failed`), deadline errors (`tool-failed`), cancellation
-/// (`interrupted`), signing errors and fatal announcement errors.
-#[expect(
-    clippy::too_many_lines,
-    reason = "one recovery-sensitive flow, kept in one piece rather than split to meet a line count"
-)]
-pub fn confirm_add<S: RequestSigner + ?Sized>(
-    client: &Client,
-    signer: &S,
-    target: &SeedTarget,
-    announcer: &mut dyn Announce,
-    processes: &Processes,
-    deadline: Instant,
-) -> Result<Confirmed, Error> {
-    let mut accepted_add = false;
-    let mut announced_at = None;
-    let mut last = Observed::Unreached;
-    let mut transport_detail = None;
-    let mut poll = POLL_START;
-    let mut previous = None;
-    let mut errors = 0;
-    let mut failed_plain_status = false;
-    let mut rechallenges = 0;
-    let rid = repository(&target.rid)?;
-    'turn: loop {
-        check(processes, deadline, || {
-            timeout_setup(last, transport_detail.as_deref())
-        })?;
-        let Some(reply) = request(client.status(&rid, None, processes, deadline), |s, b| {
-            wire::classify_status(s, b, false)
-        })?
-        else {
-            return Err(timeout_setup(last, transport_detail.as_deref()));
-        };
-        let status = match reply {
-            Reply::Ok(status) => {
-                if failed_plain_status {
-                    errors = 0;
-                    failed_plain_status = false;
-                }
-                status
-            }
-            Reply::Transport { detail } => {
-                failed_plain_status = true;
-                last = Observed::Unreached;
-                transport_detail = Some(detail);
-                backoff(processes, deadline, &mut errors)?;
-                continue;
-            }
-            Reply::Wait { .. } => {
-                failed_plain_status = true;
-                last = Observed::Busy;
-                backoff(processes, deadline, &mut errors)?;
-                continue;
-            }
-            other => return Err(terminal(other, None)),
-        };
-        let mut status = status;
-        loop {
-            let changed = previous.replace(observation(&status)) != Some(observation(&status));
-            if changed {
-                errors = 0;
-            }
-            match add_step(&status, accepted_add) {
-                AddStep::Wait => {
-                    last = pending_add(&status);
-                    announce_if_due(announcer, processes, deadline, &mut announced_at)?;
-                    poll = next_poll(poll, changed);
-                    delay(processes, deadline, poll)?;
-                    break;
-                }
-                AddStep::Rejected => {
-                    return Err(Error::new(
-                        ErrorCode::PublicUnavailable,
-                        format!(
-                            "The WeForge seed fetched {} and did not keep it. Only a delegate of the repository can add it, and the repository must be public.",
-                            target.rid
-                        ),
-                    ));
-                }
-                AddStep::TargetStatus => {
-                    last = Observed::MissingContent;
-                    let requested = TargetQuery::new(
-                        &target.creator_nid,
-                        &target.branch,
-                        &target.initial_commit,
-                    );
-                    let Some(reply) = request(
-                        client.status(&rid, Some(&requested), processes, deadline),
-                        |s, b| wire::classify_status(s, b, true),
-                    )?
-                    else {
-                        return Err(timeout_setup(last, transport_detail.as_deref()));
-                    };
-                    let target_status = match reply {
-                        Reply::Ok(status) => {
-                            errors = 0;
-                            status
-                        }
-                        Reply::Transport { detail } => {
-                            failed_plain_status = false;
-                            last = Observed::Unreached;
-                            transport_detail = Some(detail);
-                            backoff(processes, deadline, &mut errors)?;
-                            continue 'turn;
-                        }
-                        Reply::Wait { .. } => {
-                            failed_plain_status = false;
-                            last = Observed::Busy;
-                            backoff(processes, deadline, &mut errors)?;
-                            continue 'turn;
-                        }
-                        other => return Err(terminal(other, None)),
-                    };
-                    if !target_status.registered || target_status.pending.is_some() {
-                        status = target_status;
-                        continue;
-                    }
-                    let Some(result) = target_status.target.as_ref() else {
-                        return Err(broken(
-                            "a registered, settled status carried no target result",
-                        ));
-                    };
-                    match target_step(result) {
-                        TargetStep::Complete => {
-                            return Ok(Confirmed {
-                                url: target_status.url,
-                            });
-                        }
-                        TargetStep::Retry => {
-                            last = Observed::MissingContent;
-                            announce_if_due(announcer, processes, deadline, &mut announced_at)?;
-                            poll = next_poll(poll, changed);
-                            delay(processes, deadline, poll.max(TARGET_RETRY_MIN))?;
-                            break;
-                        }
-                        TargetStep::Final(cause) => {
-                            let Some(code) = result.error_code.as_ref() else {
-                                return Err(broken("a failed target carried no error code"));
-                            };
-                            let code = code.as_str();
-                            let message = match cause {
-                                FinalCause::HistoryRewritten => format!(
-                                    "The creator's branch {} on the WeForge seed no longer contains the initial commit {}; its history was rewritten after setup.",
-                                    target.branch, target.initial_commit
-                                ),
-                                FinalCause::NotThisRepository => format!(
-                                    "The WeForge seed's copy of {} is not the public repository this setup created ({code}).",
-                                    target.rid
-                                ),
-                                FinalCause::SeedCopyUnusable => format!(
-                                    "The WeForge seed's copy of {} is unusable ({code}) and needs its operator.",
-                                    target.rid
-                                ),
-                            };
-                            return Err(Error::new(ErrorCode::PublicUnavailable, message));
-                        }
-                    }
-                }
-                AddStep::Add => {
-                    match announcer.announce(processes, deadline) {
-                        Ok(()) => announced_at = Some(Instant::now()),
-                        Err(AnnounceError::Retryable(_)) => {
-                            failed_plain_status = false;
-                            announced_at = Some(Instant::now());
-                            backoff(processes, deadline, &mut errors)?;
-                            continue 'turn;
-                        }
-                        Err(AnnounceError::Fatal(error)) => return Err(error),
-                    }
-                    match signed_mutation(
-                        MutationRequest {
-                            client,
-                            signer,
-                            action: Action::Add,
-                            rid: &rid,
-                            processes,
-                            deadline,
-                            rechallenges: &mut rechallenges,
-                        },
-                        || timeout_setup(last, transport_detail.as_deref()),
-                    )? {
-                        MutationAttempt::Acknowledged(added) => {
-                            accepted_add |= added;
-                            errors = 0;
-                        }
-                        MutationAttempt::Retry(reason) => {
-                            failed_plain_status = false;
-                            match reason {
-                                RetryReason::Transport(detail) => {
-                                    last = Observed::Unreached;
-                                    transport_detail = Some(detail);
-                                }
-                                RetryReason::Busy => last = Observed::Busy,
-                                RetryReason::RechallengeLimit => {}
-                            }
-                            backoff(processes, deadline, &mut errors)?;
-                        }
-                    }
-                    break;
-                }
-            }
-        }
-    }
-}
-
 /// The registry's answer once the repository is registered.
 #[derive(Debug)]
 pub struct Registered {
@@ -766,8 +492,8 @@ fn attempt<S: RequestSigner>(
             timeout(timed_out, rid, last, transport_detail.as_deref())
         })?;
         let Some(reply) = request(
-            client.status(&repository, None, processes, deadline),
-            |s, b| wire::classify_status(s, b, false),
+            client.status(&repository, processes, deadline),
+            wire::classify_status,
         )?
         else {
             return Err(timeout(timed_out, rid, last, transport_detail.as_deref()));
@@ -806,7 +532,7 @@ fn attempt<S: RequestSigner>(
             errors = 0;
         }
         match add_step(&status, accepted_add) {
-            AddStep::TargetStatus => {
+            AddStep::Registered => {
                 return Ok(Registered {
                     url: status.url,
                     already,
@@ -945,8 +671,8 @@ fn attempt_lookup(
     loop {
         check(processes, deadline, || timeout_lookup(timed_out, rid, last))?;
         let Some(reply) = request(
-            client.status(&repository, None, processes, deadline),
-            |s, b| wire::classify_status(s, b, false),
+            client.status(&repository, processes, deadline),
+            wire::classify_status,
         )?
         else {
             return Err(timeout_lookup(timed_out, rid, last));
@@ -987,8 +713,8 @@ pub fn remove<S: RequestSigner + ?Sized>(
     loop {
         check(processes, deadline, || timeout_remove(rid, last))?;
         let Some(reply) = request(
-            client.status(&repository, None, processes, deadline),
-            |s, b| wire::classify_status(s, b, false),
+            client.status(&repository, processes, deadline),
+            wire::classify_status,
         )?
         else {
             return Err(timeout_remove(rid, last));

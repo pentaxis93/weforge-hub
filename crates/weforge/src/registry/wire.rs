@@ -10,16 +10,13 @@
 use registry_api::{ErrorCode, NodeId, ReceivedCode, RepoId};
 use serde::de::DeserializeOwned;
 
-pub use registry_api::{Added, Pending, Removed, Verification};
+pub use registry_api::{Added, Pending, Removed};
 
 pub const MAX_BODY_BYTES: usize = 16 * 1024;
 pub const MAX_STATUS_BYTES: usize = 1024 * 1024;
 
 /// A status as the client reads it, with codes it may not know.
 pub type Status = registry_api::Status<ReceivedCode>;
-
-/// A target result as the client reads it.
-pub type TargetResult = registry_api::TargetResult<ReceivedCode>;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Reply<T> {
@@ -89,11 +86,10 @@ pub fn classify_remove(status: u16, body: &[u8], rid: &RepoId, signer: &NodeId) 
 
 /// A status. A registered repository has `added_at`; a settled unregistered
 /// one has none. A pending unregistered repository may have or lack `added_at`,
-/// including while a rejected registration is being cleaned up. A target
-/// result is present exactly when one was requested, and a verified target
-/// has no error code.
+/// including while a rejected registration is being cleaned up. A status
+/// carrying a target result is broken: the client never requests one.
 #[must_use]
-pub fn classify_status(status: u16, body: &[u8], with_target: bool) -> Reply<Status> {
+pub fn classify_status(status: u16, body: &[u8]) -> Reply<Status> {
     if status != 200 {
         return match classify_non_success(status, body) {
             Reply::Rechallenge => broken("Status response unexpectedly asks for a challenge"),
@@ -105,14 +101,11 @@ pub fn classify_status(status: u16, body: &[u8], with_target: bool) -> Reply<Sta
     };
     if (reply.registered && reply.added_at.is_none())
         || (!reply.registered && reply.pending.is_none() && reply.added_at.is_some())
-        || reply.target.is_some() != with_target
     {
         return broken("Registry status response has inconsistent fields");
     }
-    if let Some(target) = &reply.target
-        && (target.verification == Verification::Verified) != target.error_code.is_none()
-    {
-        return broken("Registry target result has inconsistent fields");
+    if reply.target.is_some() {
+        return broken("Registry status carried a target result that was not requested");
     }
     Reply::Ok(reply)
 }

@@ -16,17 +16,17 @@ use std::time::{Duration, Instant};
 
 use registry::http::api::{AuditSink, Config, Limits, router};
 use registry::testing::Site;
-use registry_api::{Action, ErrorCode, RepoId, TargetQuery, canonical_rid};
+use registry_api::{Action, RepoId, canonical_rid};
 use ssh_key::PrivateKey;
 use ssh_key::private::Ed25519Keypair;
 use weforge::{
     process::Processes,
     registry::{
         config::RegistryConfig,
-        flow::{self, AddStep, RemoveStep, TargetStep},
+        flow::{self, AddStep, RemoveStep},
         sign::{self, RequestSigner},
         transport::Client,
-        wire::{self, Reply, Verification},
+        wire::{self, Reply},
     },
     report::Error,
 };
@@ -196,12 +196,12 @@ impl Contract {
         )
     }
 
-    fn status(&self, rid: &RepoId, target: Option<&TargetQuery>) -> wire::Status {
+    fn status(&self, rid: &RepoId) -> wire::Status {
         let response = self
             .client
-            .status(rid, target, &self.processes, Self::deadline())
+            .status(rid, &self.processes, Self::deadline())
             .unwrap();
-        match wire::classify_status(response.status, &response.body, target.is_some()) {
+        match wire::classify_status(response.status, &response.body) {
             Reply::Ok(status) => status,
             other => panic!("status: {other:?}"),
         }
@@ -224,7 +224,7 @@ fn a_registration_runs_from_add_to_ready_to_removed() {
     let contract = Contract::start();
     let delegate = KeySigner::new(1);
     let delegate_nid = sign::signer_nid(&delegate);
-    let (rid, initial) = contract.site.public_repository(&delegate_nid);
+    let (rid, _initial) = contract.site.public_repository(&delegate_nid);
     let rid = canonical_rid(&rid).unwrap();
 
     let header = contract.authorization(&delegate, Action::Add, &rid);
@@ -239,29 +239,24 @@ fn a_registration_runs_from_add_to_ready_to_removed() {
     };
     assert_eq!((repeated.added, repeated.registered), (false, false));
 
-    let pending = contract.status(&rid, None);
+    let pending = contract.status(&rid);
     assert!(!pending.registered);
     assert!(pending.added_at.is_some());
     assert!(pending.pending.as_ref().unwrap().unverified);
     assert_eq!(flow::add_step(&pending, true), AddStep::Wait);
 
     contract.site.settle(&rid.to_string());
-    let target = TargetQuery::new(&delegate_nid, "refs/heads/main", &initial);
-    let ready = contract.status(&rid, Some(&target));
+    let ready = contract.status(&rid);
     assert!(ready.registered);
     assert_eq!(ready.pending, None);
-    assert_eq!(flow::add_step(&ready, true), AddStep::TargetStatus);
-    assert_eq!(
-        flow::target_step(ready.target.as_ref().unwrap()),
-        TargetStep::Complete
-    );
+    assert_eq!(flow::add_step(&ready, true), AddStep::Registered);
     assert_eq!(ready.url, format!("https://{HOST}/nodes/{HOST}/{rid}"));
 
     let Reply::Ok(removed) = contract.remove(&delegate, &rid) else {
         panic!("the delegate's remove was refused")
     };
     assert_eq!((removed.removed, removed.registered), (true, false));
-    let deleting = contract.status(&rid, None);
+    let deleting = contract.status(&rid);
     assert!(!deleting.registered);
     assert!(!deleting.pending.as_ref().unwrap().unverified);
     assert_eq!(flow::remove_step(&deleting, true, true), RemoveStep::Wait);
@@ -278,7 +273,7 @@ fn removing_an_unregistered_repository_changes_nothing() {
     };
 
     assert_eq!((removed.removed, removed.registered), (false, false));
-    let status = contract.status(&rid, None);
+    let status = contract.status(&rid);
     assert!(!status.registered && status.pending.is_none());
 }
 
@@ -335,29 +330,7 @@ fn an_unrouted_path_or_method_is_a_rejected_request() {
     let body = response.bytes().unwrap();
     assert_eq!(status, 405);
     assert!(matches!(
-        wire::classify_status(status, &body, false),
+        wire::classify_status(status, &body),
         Reply::Broken { detail } if detail == "The registry rejected the request"
     ));
-}
-
-#[test]
-fn a_branch_name_survives_form_encoding_to_the_router() {
-    let contract = Contract::start();
-    let delegate = KeySigner::new(1);
-    let delegate_nid = sign::signer_nid(&delegate);
-    let (rid, initial) = contract.site.public_repository(&delegate_nid);
-    let rid = canonical_rid(&rid).unwrap();
-    // Each name is a valid branch the repository lacks. A name the router
-    // decoded differently, such as `+` read as a space, would not be a valid
-    // branch at all, and the status would be refused as `invalid-target`.
-    for branch in ["refs/heads/a+b", "refs/heads/100%", "refs/heads/zweig-ä"] {
-        let target = TargetQuery::new(&delegate_nid, branch, &initial);
-        let result = contract.status(&rid, Some(&target)).target.unwrap();
-        assert_eq!(result.verification, Verification::Failed, "{branch}");
-        assert_eq!(
-            result.error_code,
-            Some(ErrorCode::ContentUnavailable.into()),
-            "{branch}"
-        );
-    }
 }

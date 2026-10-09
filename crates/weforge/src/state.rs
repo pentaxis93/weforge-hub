@@ -1,5 +1,4 @@
 use crate::report::Error;
-use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     fs::{self, File, OpenOptions},
@@ -10,16 +9,6 @@ use std::{
     },
     path::{Path, PathBuf},
 };
-
-/// The immutable initial state a public operation asks the seed to verify.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct SeedTarget {
-    pub rid: String,
-    pub creator_nid: String,
-    pub branch: String,
-    pub initial_commit: String,
-}
 
 /// The directory that holds `WeForge`'s state root and its sibling records.
 pub(crate) fn state_home(home: &Path) -> PathBuf {
