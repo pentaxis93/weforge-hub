@@ -1,7 +1,7 @@
 #![allow(clippy::unwrap_used)]
 
 mod support;
-use std::fs;
+use std::{fs, path::PathBuf};
 use tempfile::TempDir;
 use weforge::radicle::{self, ProfileState, SignerState};
 
@@ -13,10 +13,18 @@ fn authenticate(
     alias: &str,
     passphrase: Option<&str>,
 ) -> radicle::ProfileInfo {
+    authenticate_with(&find(bundle, "rad"), profile, alias, passphrase)
+}
+
+fn authenticate_with(
+    rad: &std::path::Path,
+    profile: &std::path::Path,
+    alias: &str,
+    passphrase: Option<&str>,
+) -> radicle::ProfileInfo {
     fs::create_dir_all(profile.parent().unwrap()).unwrap();
-    let rad = find(bundle, "rad");
     let processes = weforge::process::Processes::new(profile.parent().unwrap());
-    let info = radicle::authenticate_new(&processes, &rad, profile, alias, passphrase).unwrap();
+    let info = radicle::authenticate_new(&processes, rad, profile, alias, passphrase).unwrap();
     // All native nodes in this suite are local-only, without seeds or discovery.
     let config_path = profile.join("config.json");
     let mut config: serde_json::Value =
@@ -496,4 +504,389 @@ fn protected_runner_requires_passphrase_on_each_start_and_preserves_key() {
             );
         }
     }
+}
+
+/// A committed repository at `path` on branch `main`.
+fn committed(path: &std::path::Path) {
+    fs::create_dir_all(path).unwrap();
+    for args in [
+        &["init", "-q", "-b", "main"][..],
+        &[
+            "-c",
+            "user.name=a",
+            "-c",
+            "user.email=a@example.test",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "first",
+        ],
+    ] {
+        assert!(
+            std::process::Command::new("git")
+                .current_dir(path)
+                .args(args)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+}
+
+#[test]
+#[ignore = "uses verified 1.10.3 bundle and disposable offline native node"]
+fn native_rad_init_creates_a_public_seeded_repository_this_adapter_reads() {
+    let (bin, _bundle) = pinned_rad();
+    let temp = TempDir::new().unwrap();
+    let home = temp.path().join("home");
+    let profile = home.join(".radicle");
+    let creator = authenticate_with(&bin.join("rad"), &profile, "native-init", None);
+    let root = temp.path().join("orchard");
+    committed(&root);
+    let processes = native_processes_in(&bin, &home, &profile);
+    radicle::rad_init(
+        &processes,
+        &bin.join("rad"),
+        &root,
+        "orchard",
+        "Fruit",
+        None,
+    )
+    .unwrap();
+    let rid = remote_rid(&root);
+    let radicle::StorageState::Present(stored) =
+        radicle::stored_repository(&profile, &rid).unwrap()
+    else {
+        panic!("rad init left no readable repository at {rid}");
+    };
+    assert!(stored.public && stored.signed);
+    assert_eq!(stored.delegates, [creator.did]);
+    assert!(!radicle::ensure_seeded(&profile, &rid).unwrap());
+    let again = radicle::rad_init(
+        &processes,
+        &bin.join("rad"),
+        &root,
+        "orchard",
+        "Fruit",
+        None,
+    )
+    .unwrap_err();
+    assert_eq!(again.code, "tool-failed");
+    assert!(
+        again.message.contains("already initialized"),
+        "{}",
+        again.message
+    );
+}
+
+#[test]
+#[ignore = "uses verified 1.10.3 bundle and disposable offline native node"]
+fn native_no_seed_repository_is_seeded_by_the_adapter() {
+    let (bin, _bundle) = pinned_rad();
+    let temp = TempDir::new().unwrap();
+    let home = temp.path().join("home");
+    let profile = home.join(".radicle");
+    authenticate_with(&bin.join("rad"), &profile, "native-seed", None);
+    let root = temp.path().join("unseeded");
+    committed(&root);
+    let rad = bin.join("rad");
+    let status = std::process::Command::new(&rad)
+        .current_dir(&root)
+        .env("RAD_HOME", &profile)
+        .args([
+            "init",
+            "--public",
+            "--name",
+            "unseeded",
+            "--description",
+            "",
+            "--no-confirm",
+            "--no-seed",
+        ])
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let rid = remote_rid(&root);
+    assert!(radicle::ensure_seeded(&profile, &rid).unwrap());
+    assert!(!radicle::ensure_seeded(&profile, &rid).unwrap());
+}
+
+#[test]
+#[ignore = "uses verified 1.10.3 bundle and disposable offline native node"]
+fn native_rad_init_existing_attaches_a_plain_clone() {
+    let (bin, _bundle) = pinned_rad();
+    let temp = TempDir::new().unwrap();
+    let home = temp.path().join("home");
+    let profile = home.join(".radicle");
+    authenticate_with(&bin.join("rad"), &profile, "native-existing", None);
+    let root = temp.path().join("original");
+    committed(&root);
+    let processes = native_processes_in(&bin, &home, &profile);
+    let rad = bin.join("rad");
+    radicle::rad_init(&processes, &rad, &root, "original", "", None).unwrap();
+    let rid = remote_rid(&root);
+    let clone = temp.path().join("clone");
+    assert!(
+        std::process::Command::new("git")
+            .args([
+                "clone",
+                "-q",
+                root.to_str().unwrap(),
+                clone.to_str().unwrap()
+            ])
+            .status()
+            .unwrap()
+            .success()
+    );
+    radicle::rad_init_existing(&processes, &rad, &clone, &rid, None).unwrap();
+    assert_eq!(remote_rid(&clone), rid);
+}
+
+/// The two states an interrupted `rad init` leaves, produced by reducing a
+/// completed native `rad init` to what each write boundary leaves: the identity
+/// document without this identity's signed refs, and a directory without a
+/// document. Each with and without the `rad` remote. The repair the spec names,
+/// run with the native commands, yields the same RID; a rerun of `rad init`
+/// alone does not.
+#[test]
+#[ignore = "uses verified 1.10.3 bundle and disposable offline native node"]
+fn native_interrupted_rad_init_states_are_repaired_with_the_same_rid() {
+    for (readable, remote) in [(true, false), (false, false), (true, true), (false, true)] {
+        let (bin, _bundle) = pinned_rad();
+        let rad = bin.join("rad");
+        let temp = TempDir::new().unwrap();
+        let home = temp.path().join("home");
+        let profile = home.join(".radicle");
+        let creator = authenticate_with(&rad, &profile, "native-repair", None);
+        let root = temp.path().join("orchard");
+        committed(&root);
+        let processes = native_processes_in(&bin, &home, &profile);
+        radicle::rad_init(&processes, &rad, &root, "orchard", "", None).unwrap();
+        let rid = remote_rid(&root);
+        let nid = creator.did.trim_start_matches("did:key:");
+        if readable {
+            support::remove_signed_refs(&profile, &rid, nid);
+        } else {
+            support::empty_storage_directory(&profile, &rid);
+        }
+        if !remote {
+            assert!(
+                std::process::Command::new("git")
+                    .current_dir(&root)
+                    .args(["remote", "remove", "rad"])
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+        // What `init` observes.
+        let state = radicle::stored_repository(&profile, &rid).unwrap();
+        if readable {
+            assert!(
+                matches!(state, radicle::StorageState::Present(ref s) if !s.signed && s.delegates == [creator.did.clone()]),
+                "{state:?}"
+            );
+        } else {
+            assert!(
+                matches!(
+                    state,
+                    radicle::StorageState::Unreadable { signed: false, .. }
+                ),
+                "{state:?}"
+            );
+        }
+        let branch = "main";
+        assert_eq!(
+            radicle::would_be_rid("orchard", "", branch, &creator.did).unwrap(),
+            rid
+        );
+        // Rerunning `rad init` alone does not recover.
+        if !remote {
+            let again =
+                radicle::rad_init(&processes, &rad, &root, "orchard", "", None).unwrap_err();
+            assert!(
+                again.message.contains("attempt to reinitialize"),
+                "readable={readable}: {}",
+                again.message
+            );
+        }
+        // The repair, in the spec's order: clean, check storage, then the
+        // remote, then rad init.
+        radicle::rad_clean(&processes, &rad, &root, &rid).unwrap();
+        assert_eq!(
+            radicle::stored_repository(&profile, &rid).unwrap(),
+            radicle::StorageState::Absent
+        );
+        if remote {
+            assert!(
+                std::process::Command::new("git")
+                    .current_dir(&root)
+                    .args(["remote", "remove", "rad"])
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+        radicle::rad_init(&processes, &rad, &root, "orchard", "", None).unwrap();
+        assert_eq!(
+            remote_rid(&root),
+            rid,
+            "readable={readable} remote={remote}"
+        );
+        let repaired = radicle::stored_repository(&profile, &rid).unwrap();
+        assert!(
+            matches!(repaired, radicle::StorageState::Present(ref s) if s.signed),
+            "{repaired:?}"
+        );
+    }
+}
+
+#[test]
+#[ignore = "uses verified 1.10.3 bundle and disposable offline native node"]
+fn native_rad_clean_keeps_a_repository_this_identity_has_signed() {
+    let (bin, _bundle) = pinned_rad();
+    let rad = bin.join("rad");
+    let temp = TempDir::new().unwrap();
+    let home = temp.path().join("home");
+    let profile = home.join(".radicle");
+    authenticate_with(&rad, &profile, "native-keep", None);
+    let root = temp.path().join("kept");
+    committed(&root);
+    let processes = native_processes_in(&bin, &home, &profile);
+    radicle::rad_init(&processes, &rad, &root, "kept", "", None).unwrap();
+    let rid = remote_rid(&root);
+    radicle::rad_clean(&processes, &rad, &root, &rid).unwrap();
+    let state = radicle::stored_repository(&profile, &rid).unwrap();
+    assert!(
+        matches!(state, radicle::StorageState::Present(ref s) if s.signed),
+        "{state:?}"
+    );
+}
+
+/// Attaching and cleaning sign nothing: `rad init --existing` and `rad clean`
+/// work with a protected key, no passphrase and no agent (observed with rad
+/// 1.10.3 on 2026-10-08; this test keeps it true). The exclusions are
+/// explicit: `RAD_PASSPHRASE` and `SSH_AUTH_SOCK` are removed from the
+/// child's environment and its stdin is closed, as `Processes` does.
+#[test]
+#[ignore = "uses verified 1.10.3 bundle and disposable offline native node"]
+fn native_rad_init_existing_and_rad_clean_need_no_key() {
+    let (bin, _bundle) = pinned_rad();
+    let rad = bin.join("rad");
+    let temp = TempDir::new().unwrap();
+    let home = temp.path().join("home");
+    let profile = home.join(".radicle");
+    let creator = authenticate_with(
+        &rad,
+        &profile,
+        "native-locked",
+        Some("disposable-passphrase"),
+    );
+    let root = temp.path().join("original");
+    committed(&root);
+    let mut processes = native_processes_in(&bin, &home, &profile);
+    radicle::rad_init(
+        &processes,
+        &rad,
+        &root,
+        "original",
+        "",
+        Some("disposable-passphrase"),
+    )
+    .unwrap();
+    let rid = remote_rid(&root);
+    // From here nothing can unlock the key.
+    processes
+        .variables
+        .remove(std::ffi::OsStr::new("RAD_PASSPHRASE"));
+    processes
+        .variables
+        .remove(std::ffi::OsStr::new("SSH_AUTH_SOCK"));
+    assert!(
+        !processes
+            .variables
+            .contains_key(std::ffi::OsStr::new("SSH_AUTH_SOCK"))
+    );
+    let clone = temp.path().join("clone");
+    assert!(
+        std::process::Command::new("git")
+            .args([
+                "clone",
+                "-q",
+                root.to_str().unwrap(),
+                clone.to_str().unwrap()
+            ])
+            .status()
+            .unwrap()
+            .success()
+    );
+    radicle::rad_init_existing(&processes, &rad, &clone, &rid, None).unwrap();
+    assert_eq!(remote_rid(&clone), rid);
+    radicle::rad_clean(&processes, &rad, &root, &rid).unwrap();
+    let state = radicle::stored_repository(&profile, &rid).unwrap();
+    assert!(
+        matches!(state, radicle::StorageState::Present(ref s) if s.signed && s.delegates == [creator.did.clone()]),
+        "{state:?}"
+    );
+}
+
+/// The directory holding the pinned `rad`, `radicle-node` and
+/// `git-remote-rad`: `WEFORGE_RAD_BIN`'s directory when the variable names
+/// rad 1.10.3, else the verified bundle (kept alive by the returned guard).
+fn pinned_rad() -> (PathBuf, Option<TempDir>) {
+    if let Some(rad) = std::env::var_os("WEFORGE_RAD_BIN") {
+        let rad = PathBuf::from(rad);
+        let version = std::process::Command::new(&rad)
+            .arg("--version")
+            .output()
+            .unwrap();
+        let version = String::from_utf8_lossy(&version.stdout);
+        assert!(
+            version.starts_with("rad 1.10.3 (7e1cb406"),
+            "WEFORGE_RAD_BIN is {version}"
+        );
+        return (rad.parent().unwrap().to_path_buf(), None);
+    }
+    let bundle = verified_bundle();
+    (
+        find(&bundle, "rad").parent().unwrap().to_path_buf(),
+        Some(bundle),
+    )
+}
+
+fn native_processes_in(
+    bin: &std::path::Path,
+    home: &std::path::Path,
+    profile: &std::path::Path,
+) -> weforge::process::Processes {
+    let mut processes = weforge::process::Processes::new(home);
+    processes.variables.insert(
+        "PATH".into(),
+        std::env::join_paths(
+            std::iter::once(bin.to_path_buf())
+                .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+        )
+        .unwrap(),
+    );
+    processes
+        .variables
+        .insert("RAD_HOME".into(), profile.as_os_str().to_owned());
+    processes
+}
+
+fn remote_rid(root: &std::path::Path) -> String {
+    let url = std::process::Command::new("git")
+        .current_dir(root)
+        .args(["config", "--get", "remote.rad.url"])
+        .output()
+        .unwrap();
+    assert!(url.status.success(), "{url:?}");
+    format!(
+        "rad:{}",
+        String::from_utf8(url.stdout)
+            .unwrap()
+            .trim()
+            .trim_start_matches("rad://")
+    )
 }

@@ -23,7 +23,7 @@ qualified on macOS.
 
 Two native suites cover the command: [tests/native.rs](../tests/native.rs)
 runs it against the verified Radicle bundles and artifact tools, and
-[tests/registry_native.rs](../tests/registry_native.rs) runs public setup and
+[tests/registry_native.rs](../tests/registry_native.rs) runs `weforge init` and
 removal against a loopback registry. Run each from the repository root, one
 case at a time, once its prerequisites below are in place:
 
@@ -73,10 +73,19 @@ starts uses `IROH_RELAYS=127.0.0.1:9` and
 ends. A network download from a real HTTPS location is exercised by hand
 before release, like the live seed run.
 
-After provisioning, run a focused case, for example:
+The six adapter cases accept `WEFORGE_RAD_BIN` when it names rad 1.10.3
+(`7e1cb406…`), with `radicle-node` and `git-remote-rad` beside it; without
+that variable they use the verified archive. Run each explicitly so the
+archive-dependent bundle cases are selected only on provisioned hosts:
 
 ```sh
-cargo test -p weforge --test native append_existing_private_end_to_end_1_10_3 -- --ignored --exact
+export WEFORGE_RAD_BIN=/var/lib/orca/.local/bin/rad
+cargo test --locked -p weforge --test native native_rad_init_creates_a_public_seeded_repository_this_adapter_reads -- --ignored --exact --test-threads=1
+cargo test --locked -p weforge --test native native_no_seed_repository_is_seeded_by_the_adapter -- --ignored --exact --test-threads=1
+cargo test --locked -p weforge --test native native_rad_init_existing_attaches_a_plain_clone -- --ignored --exact --test-threads=1
+cargo test --locked -p weforge --test native native_interrupted_rad_init_states_are_repaired_with_the_same_rid -- --ignored --exact --test-threads=1
+cargo test --locked -p weforge --test native native_rad_clean_keeps_a_repository_this_identity_has_signed -- --ignored --exact --test-threads=1
+cargo test --locked -p weforge --test native native_rad_init_existing_and_rad_clean_need_no_key -- --ignored --exact --test-threads=1
 ```
 
 Other cases in [tests/native.rs](../tests/native.rs) cover identity protection,
@@ -90,9 +99,11 @@ from the same release location; the case checks its SHA-256 and detached signatu
 [tests/registry_native.rs](../tests/registry_native.rs) drives the built
 `weforge` against this workspace's own `registry` program, `registry serve`
 and its `registry work` reconciler, and disposable Radicle nodes. It covers
-public creation and adoption reaching a verified target status over the
-creator's own outbound connection, a lost add response, a timeout and its
-rerun, and removal by a delegate and a non-delegate.
+`weforge init` registering over the creator's own outbound connection,
+preserving history and work in progress, resuming a lost add response or timeout,
+reinitialization, non-delegate attachment and refusal, interrupted `rad init`
+repair, preservation of damaged signed storage, and removal by a delegate and
+a non-delegate.
 The registry links status to the Explorer at `https://weforge.build`, as
 production does, and the public cases check that the ready report shows that
 link; nothing requests it.

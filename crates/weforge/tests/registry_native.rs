@@ -12,8 +12,8 @@
 //! 0.20.0 executable, with `rad-artifact-node` beside it), `git` and
 //! `ssh-keygen`.
 
-#[path = "support/pty.rs"]
-mod pty;
+mod support;
+use support::pty;
 
 use std::{
     fs,
@@ -578,16 +578,108 @@ impl Site {
         self.root.join("w")
     }
 
-    /// `weforge new <name> --public …` as the creator, in the work directory.
-    fn new_public(&self, name: &str, extra: &[&str]) -> Run {
-        let mut arguments = vec!["new", name];
+    /// `weforge init <name> …` as the creator, in the work directory.
+    fn init_project(&self, name: &str, extra: &[&str]) -> Run {
+        self.committed(&self.work().join(name));
+        let mut arguments = vec!["init", name];
         arguments.extend(SETUP_FLAGS);
         arguments.extend(extra);
         self.weforge(&self.creator, &self.work(), &arguments)
     }
 
-    fn ready_public(&self, name: &str) -> Value {
-        self.new_public(name, &[]).expect(0, "ready")
+    fn committed(&self, project: &Path) {
+        fs::create_dir_all(project).unwrap();
+        self.git(project, &["init", "-q", "-b", "main"]);
+        self.git(project, &["config", "user.name", "Project Owner"]);
+        self.git(project, &["config", "user.email", "owner@example.test"]);
+        self.git(project, &["commit", "-q", "--allow-empty", "-m", "First"]);
+    }
+
+    fn resume(&self, report: &Value) -> Run {
+        let resume = &report["resume"];
+        let argv = resume["argv"].as_array().expect("resume argv");
+        assert_eq!(argv[0], "weforge");
+        let arguments: Vec<_> = argv
+            .iter()
+            .skip(1)
+            .map(|arg| arg.as_str().unwrap())
+            .collect();
+        self.weforge(
+            &self.creator,
+            Path::new(resume["cwd"].as_str().unwrap()),
+            &arguments,
+        )
+    }
+
+    fn outsider(&self) -> Profile {
+        let profile = Profile {
+            home: self.root.join("o"),
+            rad_home: self.root.join("o/.radicle"),
+            nid: String::new(),
+        };
+        Profile {
+            nid: self.authenticate(&profile, "outsider", true),
+            ..profile
+        }
+    }
+
+    fn rad_run(&self, profile: &Profile, cwd: &Path, arguments: &[&str]) {
+        let output = self
+            .rad(profile)
+            .current_dir(cwd)
+            .args(arguments)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "rad {arguments:?}: {output:?}");
+    }
+
+    fn project_rid(&self, project: &Path) -> String {
+        let url = self.git(project, &["config", "--get", "remote.rad.url"]);
+        format!("rad:{}", url.trim().trim_start_matches("rad://"))
+    }
+
+    /// A guarded native node for a second profile, or a creator not yet set up.
+    fn client_node(&self, profile: &Profile, listen: Option<u16>) -> ClientNode {
+        let mut command = Command::new(self.tools.radicle.join("radicle-node"));
+        if let Some(port) = listen {
+            command.args(["--listen", &format!("127.0.0.1:{port}")]);
+        }
+        let log = fs::File::create(self.root.join(format!("log/{}.log", profile.nid))).unwrap();
+        let mut node = ClientNode {
+            child: command
+                .env_clear()
+                .env("HOME", &profile.home)
+                .env("RAD_HOME", &profile.rad_home)
+                .env("RAD_PASSPHRASE", "")
+                .env("PATH", search_path(&self.tools))
+                .stdin(Stdio::null())
+                .stdout(log.try_clone().unwrap())
+                .stderr(log)
+                .spawn()
+                .unwrap(),
+            artifact: self.tools.artifact.join("rad-artifact"),
+            home: profile.home.clone(),
+            rad_home: profile.rad_home.clone(),
+        };
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !profile.rad_home.join("node/control.sock").exists() {
+            assert!(
+                node.child.try_wait().unwrap().is_none(),
+                "native client node exited"
+            );
+            assert!(
+                Instant::now() < deadline,
+                "native client node did not become ready"
+            );
+            thread::sleep(Duration::from_millis(50));
+        }
+        node
+    }
+
+    fn ready_project(&self, name: &str) -> Value {
+        let ready = self.init_project(name, &[]).expect(0, "ready");
+        assert_eq!(ready["status"], "ready");
+        ready
     }
 
     fn status(&self, rid: &str, query: &str) -> Value {
@@ -613,27 +705,6 @@ impl Site {
                 .is_some_and(|steps| steps.iter().any(|step| step == link.as_str())),
             "{ready}"
         );
-    }
-
-    /// The target this CLI recorded in its journal for `rid`.
-    fn journal_target(&self, rid: &str) -> Value {
-        let operations = self.creator.home.join(".local/state/weforge/operations");
-        fs::read_dir(&operations)
-            .expect("read the creator's operations")
-            .filter_map(|entry| fs::read(entry.ok()?.path().join("operation.json")).ok())
-            .filter_map(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-            .map(|journal| journal["public_seed"]["target"].clone())
-            .find(|target| target["rid"] == rid)
-            .unwrap_or_else(|| panic!("no journal target for {rid}"))
-    }
-
-    fn target_query(target: &Value) -> String {
-        format!(
-            "?creator_nid={}&branch={}&initial_commit={}",
-            target["creator_nid"].as_str().unwrap(),
-            target["branch"].as_str().unwrap(),
-            target["initial_commit"].as_str().unwrap()
-        )
     }
 
     fn seed_storage(&self, rid: &str) -> PathBuf {
@@ -740,14 +811,12 @@ impl Site {
         }
     }
 
-    /// The settled `add` lines, once at least one has been audited.
+    /// The settled `add` lines, including an empty result when no add ran.
     fn adds(&self) -> Vec<Value> {
-        self.audit_until("an add", |audit| {
-            audit.iter().any(|line| line["action"] == "add")
-        })
-        .into_iter()
-        .filter(|line| line["action"] == "add")
-        .collect()
+        self.audit()
+            .into_iter()
+            .filter(|line| line["action"] == "add")
+            .collect()
     }
 
     fn assert_unregistered(&self, rid: &str) {
@@ -809,8 +878,7 @@ impl Site {
     }
 }
 
-const SETUP_FLAGS: [&str; 6] = [
-    "--public",
+const SETUP_FLAGS: [&str; 5] = [
     "--alias",
     "creator",
     "--no-startup",
@@ -853,6 +921,27 @@ impl Drop for Site {
             stop(&mut node);
         }
         let _ = fs::remove_dir_all(&self.root);
+    }
+}
+
+struct ClientNode {
+    child: Child,
+    artifact: PathBuf,
+    home: PathBuf,
+    rad_home: PathBuf,
+}
+
+impl Drop for ClientNode {
+    fn drop(&mut self) {
+        let _ = Command::new(&self.artifact)
+            .args(["node", "stop"])
+            .env_clear()
+            .env("HOME", &self.home)
+            .env("RAD_HOME", &self.rad_home)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+        stop(&mut self.child);
     }
 }
 
@@ -986,10 +1075,10 @@ fn relay(client: TcpStream, upstream: SocketAddr, withheld: &AtomicUsize) {
 
 #[test]
 #[ignore = "run through cargo xtask registry-native; needs Radicle 1.10.3 and radicle-artifact 0.20.0"]
-fn public_new_reaches_verified_status_over_the_creators_outbound_connection() {
+fn init_registers_over_the_creators_outbound_connection() {
     let site = Site::new();
 
-    let ready = site.ready_public("my-project");
+    let ready = site.ready_project("my-project");
 
     site.assert_explorer_link(&ready);
     let rid = ready["rid"].as_str().expect("RID");
@@ -999,15 +1088,9 @@ fn public_new_reaches_verified_status_over_the_creators_outbound_connection() {
         (&json!(true), &Value::Null),
         "{registered}"
     );
-    let target = site.journal_target(rid);
-    assert_eq!(target["creator_nid"], site.creator.nid.as_str());
-    let verified = site.status(rid, &Site::target_query(&target));
-    assert_eq!(
-        verified["target"],
-        json!({"verification": "verified", "error_code": null}),
-        "{verified}"
-    );
-    assert!(site.seed_has_commit(rid, target["initial_commit"].as_str().unwrap()));
+    assert_eq!(site.status(rid, "")["registered"], true);
+    let commit = site.git(&site.work().join("my-project"), &["rev-parse", "HEAD"]);
+    assert!(site.seed_has_commit(rid, commit.trim()));
     let sessions = site.seed_sessions();
     let connected: Vec<_> = sessions.iter().filter(|s| s.is_connected()).collect();
     assert_eq!(connected.len(), 1, "{sessions:?}");
@@ -1030,7 +1113,7 @@ fn public_new_reaches_verified_status_over_the_creators_outbound_connection() {
 
 #[test]
 #[ignore = "run through cargo xtask registry-native; needs Radicle 1.10.3 and radicle-artifact 0.20.0"]
-fn public_init_adopts_history_and_dirty_work() {
+fn init_keeps_history_and_work_in_progress_and_registers() {
     let site = Site::new();
     let project = site.work().join("adopted");
     fs::create_dir(&project).unwrap();
@@ -1048,6 +1131,14 @@ fn public_init_adopts_history_and_dirty_work() {
     fs::write(project.join("app.txt"), "staged change\n").unwrap();
     site.git(&project, &["add", "app.txt"]);
     fs::write(project.join("notes.txt"), "unstaged change\n").unwrap();
+    let original_history = site.git(&project, &["rev-list", "HEAD"]);
+    let porcelain = site.git(&project, &["status", "--porcelain"]);
+    let files: Vec<_> = fs::read_dir(&project)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.is_file())
+        .map(|path| (path.clone(), fs::read(path).unwrap()))
+        .collect();
     let staged = site.git(&project, &["diff", "--cached"]);
     let unstaged = site.git(&project, &["diff"]);
     assert!(!staged.is_empty() && !unstaged.is_empty());
@@ -1060,18 +1151,25 @@ fn public_init_adopts_history_and_dirty_work() {
 
     site.assert_explorer_link(&ready);
     let history = site.git(&project, &["rev-list", "HEAD"]);
+    assert_eq!(history, original_history);
     assert!(
         history.lines().any(|c| c == first) && history.lines().any(|c| c == second),
         "{history}"
     );
     assert_eq!(site.git(&project, &["diff", "--cached"]), staged);
     assert_eq!(site.git(&project, &["diff"]), unstaged);
+    assert_eq!(site.git(&project, &["status", "--porcelain"]), porcelain);
+    let after_files: Vec<_> = fs::read_dir(&project)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.is_file())
+        .collect();
+    assert_eq!(after_files.len(), files.len());
+    for (path, bytes) in files {
+        assert_eq!(fs::read(path).unwrap(), bytes);
+    }
     let rid = ready["rid"].as_str().unwrap();
-    let target = site.journal_target(rid);
-    assert_eq!(
-        site.status(rid, &Site::target_query(&target))["target"]["verification"],
-        "verified"
-    );
+    assert_eq!(site.status(rid, "")["registered"], true);
     site.assert_seed_never_dialled();
 }
 
@@ -1083,12 +1181,12 @@ fn a_lost_add_response_is_resumed_without_a_second_add() {
     site.write_registry_config(relay.address.port());
     site.relays.push(relay);
 
-    let lost = site.new_public("my-project", &["--timeout", "4s"]);
+    let lost = site.init_project("my-project", &["--timeout", "4s"]);
 
     let lost_report = lost.expect(1, "incomplete");
     assert_eq!(lost_report["error"]["code"], "tool-failed", "{lost}");
     assert_eq!(site.relays[0].withheld(), 1, "no PUT reached the relay");
-    let ready = site.ready_public("my-project");
+    let ready = site.resume(&lost_report).expect(0, "ready");
     assert_eq!(ready["rid"], lost_report["rid"]);
     let adds = site.adds();
     assert_eq!(adds.len(), 1, "{adds:?}");
@@ -1101,7 +1199,7 @@ fn a_lost_add_response_is_resumed_without_a_second_add() {
 fn a_timeout_leaves_local_work_usable_and_a_rerun_completes() {
     let mut site = Site::without_worker();
 
-    let timed_out = site.new_public("my-project", &["--timeout", "2s"]);
+    let timed_out = site.init_project("my-project", &["--timeout", "2s"]);
 
     let report = timed_out.expect(1, "incomplete");
     assert_eq!(report["error"]["code"], "tool-failed", "{timed_out}");
@@ -1119,7 +1217,7 @@ fn a_timeout_leaves_local_work_usable_and_a_rerun_completes() {
         report["rid"].as_str().unwrap()
     );
     site.start_worker();
-    let ready = site.ready_public("my-project");
+    let ready = site.resume(&report).expect(0, "ready");
     assert_eq!(ready["rid"], report["rid"]);
     let adds = site.adds();
     assert_eq!(adds.len(), 1, "{adds:?}");
@@ -1130,7 +1228,7 @@ fn a_timeout_leaves_local_work_usable_and_a_rerun_completes() {
 #[ignore = "run through cargo xtask registry-native; needs Radicle 1.10.3 and radicle-artifact 0.20.0"]
 fn remove_confirms_by_prompt_or_yes_and_deletes_the_seed_copy() {
     let site = Site::new();
-    let ready = site.ready_public("my-project");
+    let ready = site.ready_project("my-project");
     let rid = ready["rid"].as_str().unwrap();
     let project = site.work().join("my-project");
     let audited = site.audit().len();
@@ -1167,7 +1265,7 @@ fn remove_confirms_by_prompt_or_yes_and_deletes_the_seed_copy() {
     assert!(output.contains("Status: removed"), "{output}");
     site.assert_unregistered(rid);
 
-    let other = site.ready_public("other");
+    let other = site.ready_project("other");
     let other_rid = other["rid"].as_str().unwrap();
     let removed = site.weforge(
         &site.creator,
@@ -1193,7 +1291,7 @@ fn a_non_delegate_cannot_remove() {
         nid: site.authenticate(&outsider, "outsider", true),
         ..outsider
     };
-    let ready = site.ready_public("my-project");
+    let ready = site.ready_project("my-project");
     let rid = ready["rid"].as_str().unwrap();
 
     let refused = site.weforge(
@@ -1219,4 +1317,218 @@ fn a_non_delegate_cannot_remove() {
     assert_eq!(last["action"], "remove", "{audit:?}");
     assert_eq!(last["error_code"], "not-delegate", "{audit:?}");
     site.assert_seed_never_dialled();
+}
+
+#[test]
+#[ignore = "run through cargo xtask registry-native; needs Radicle 1.10.3 and radicle-artifact 0.20.0"]
+fn a_rerun_of_a_registered_project_is_reinitialized() {
+    let site = Site::new();
+    let first = site.ready_project("my-project");
+    let project = site.work().join("my-project");
+    let ready = site
+        .weforge(&site.creator, &project, &["init", "--no-startup", "--json"])
+        .expect(0, "ready");
+    assert_eq!(ready["rid"], first["rid"]);
+    assert_eq!(site.adds().len(), 1);
+    let mut command = site.weforge_command(&site.creator, &project);
+    command.args(["init", "--no-startup"]);
+    let (exit, output) = pty::run(command, &[], RUN_LIMIT);
+    assert_eq!(exit, 0, "{output}");
+    assert!(
+        output.contains("Reinitialized existing WeForge project in"),
+        "{output}"
+    );
+}
+
+#[test]
+#[ignore = "run through cargo xtask registry-native; needs Radicle 1.10.3 and radicle-artifact 0.20.0"]
+fn a_non_delegate_cannot_register_another_identitys_repository() {
+    let site = Site::new();
+    let project = site.work().join("original");
+    site.committed(&project);
+    site.rad_run(
+        &site.creator,
+        &project,
+        &[
+            "init",
+            "--public",
+            "--no-confirm",
+            "--name",
+            "original",
+            "--description",
+            "",
+        ],
+    );
+    let rid = site.project_rid(&project);
+    let outsider = site.outsider();
+    let port = free_port();
+    let _outsider_node = site.client_node(&outsider, Some(port));
+    let _creator_node = site.client_node(&site.creator, None);
+    site.rad_run(
+        &site.creator,
+        &project,
+        &[
+            "node",
+            "connect",
+            &format!("{}@127.0.0.1:{port}", outsider.nid),
+        ],
+    );
+    site.rad_run(
+        &outsider,
+        &outsider.home,
+        &["seed", &rid, "--from", &site.creator.nid],
+    );
+    let clone = outsider.home.join("clone");
+    site.rad_run(
+        &outsider,
+        &outsider.home,
+        &[
+            "clone",
+            &rid,
+            clone.to_str().unwrap(),
+            "--seed",
+            &site.creator.nid,
+        ],
+    );
+    let refused = site.weforge(&outsider, &clone, &["init", "--no-startup", "--json"]);
+    let report = refused.expect(1, "error");
+    assert_eq!(report["error"]["code"], "permission-denied", "{refused}");
+    assert!(site.adds().is_empty());
+}
+
+#[test]
+#[ignore = "run through cargo xtask registry-native; needs Radicle 1.10.3 and radicle-artifact 0.20.0"]
+fn a_non_delegate_attaches_a_registered_repository_with_existing() {
+    let site = Site::new();
+    let first = site.ready_project("my-project");
+    let rid = first["rid"].as_str().unwrap();
+    let outsider = site.outsider();
+    let _node = site.client_node(&outsider, None);
+    site.rad_run(
+        &outsider,
+        &outsider.home,
+        &[
+            "node",
+            "connect",
+            &format!("{}@127.0.0.1:{}", site.seed.nid, site.seed_port),
+        ],
+    );
+    site.rad_run(
+        &outsider,
+        &outsider.home,
+        &["seed", rid, "--from", &site.seed.nid],
+    );
+    let clone = outsider.home.join("clone");
+    site.git(
+        &outsider.home,
+        &[
+            "clone",
+            "-q",
+            site.work().join("my-project").to_str().unwrap(),
+            clone.to_str().unwrap(),
+        ],
+    );
+    let ready = site
+        .weforge(
+            &outsider,
+            &clone,
+            &["init", "--existing", rid, "--no-startup", "--json"],
+        )
+        .expect(0, "ready");
+    assert_eq!(ready["rid"], first["rid"]);
+    assert_eq!(
+        site.git(&clone, &["config", "--get", "remote.rad.url"])
+            .trim(),
+        format!("rad://{}", rid.trim_start_matches("rad:"))
+    );
+    assert_eq!(site.adds().len(), 1);
+}
+
+/// Reduce a completed native `rad init` to its unsigned write boundary,
+/// with and without the remote, then to the state after repair's `rad clean`.
+#[test]
+#[ignore = "run through cargo xtask registry-native; needs Radicle 1.10.3 and radicle-artifact 0.20.0"]
+fn an_interrupted_rad_init_is_repaired_by_init() {
+    for (remote, cleaned) in [(true, false), (false, false), (true, true)] {
+        let site = Site::new();
+        let project = site.work().join("garden");
+        site.committed(&project);
+        site.rad_run(
+            &site.creator,
+            &project,
+            &[
+                "init",
+                "--public",
+                "--no-confirm",
+                "--name",
+                "orchard",
+                "--description",
+                "",
+            ],
+        );
+        let rid = site.project_rid(&project);
+        support::remove_signed_refs(&site.creator.rad_home, &rid, &site.creator.nid);
+        if cleaned {
+            fs::remove_dir_all(
+                site.creator
+                    .rad_home
+                    .join("storage")
+                    .join(rid.trim_start_matches("rad:")),
+            )
+            .unwrap();
+        }
+        if !remote {
+            site.git(&project, &["remote", "remove", "rad"]);
+        }
+        let arguments = if remote && !cleaned {
+            vec!["init", "--no-startup", "--json"]
+        } else {
+            vec![
+                "init",
+                "--name=orchard",
+                "--description=",
+                "--no-startup",
+                "--json",
+            ]
+        };
+        let ready = site
+            .weforge(&site.creator, &project, &arguments)
+            .expect(0, "ready");
+        assert_eq!(ready["rid"], rid, "remote={remote} cleaned={cleaned}");
+        let adds = site.adds();
+        assert_eq!(adds.len(), 1, "{adds:?}");
+        assert_eq!(adds[0]["rid"], rid, "{adds:?}");
+        assert_eq!(site.status(&rid, "")["registered"], true);
+    }
+}
+
+#[test]
+#[ignore = "run through cargo xtask registry-native; needs Radicle 1.10.3 and radicle-artifact 0.20.0"]
+fn a_signed_repository_without_a_readable_document_is_left_alone() {
+    let site = Site::new();
+    let first = site.ready_project("my-project");
+    let rid = first["rid"].as_str().unwrap();
+    let project = site.work().join("my-project");
+    support::remove_identity_refs(&site.creator.rad_home, rid, &site.creator.nid);
+    let storage = site
+        .creator
+        .rad_home
+        .join("storage")
+        .join(rid.trim_start_matches("rad:"));
+    let config = fs::read(project.join(".git/config")).unwrap();
+    let refs = support::snapshot(&storage.join("refs"));
+    let packed = fs::read(storage.join("packed-refs")).ok();
+    let refused = site.weforge(&site.creator, &project, &["init", "--no-startup", "--json"]);
+    let report = refused.expect(1, "error");
+    assert_eq!(report["error"]["code"], "state-conflict", "{refused}");
+    assert!(
+        report["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("rad inspect"),
+        "{refused}"
+    );
+    assert_eq!(fs::read(project.join(".git/config")).unwrap(), config);
+    assert_eq!(support::snapshot(&storage.join("refs")), refs);
+    assert_eq!(fs::read(storage.join("packed-refs")).ok(), packed);
 }
