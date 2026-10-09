@@ -1,5 +1,3 @@
-use std::fs::File;
-use std::io::Read as _;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::str::FromStr as _;
@@ -13,7 +11,7 @@ use registry::http::serve;
 use registry::translate::{self, StatusParts};
 use registry_core::{
     Action, Error, ErrorCode, Imported, Outcome, ReconcileReport, Registry, ResultKind, Status,
-    StatusQuery, Target, Timeout, WorkOptions,
+    Timeout, WorkOptions,
 };
 use seed_radicle::{CancellationToken, Nid, Profile, Rid};
 use serde::Serialize;
@@ -53,8 +51,6 @@ enum Command {
     },
     Status {
         rid: String,
-        #[arg(long)]
-        target: Option<PathBuf>,
         #[arg(long)]
         public_host: Option<String>,
         #[arg(long)]
@@ -293,19 +289,6 @@ fn open_profile(home: &Path, rad: &Path) -> Result<Profile, Error> {
         .map_err(|error| Error::OperationFailed(format!("cannot open Radicle profile: {error}")))
 }
 
-/// Read at most one byte past the document limit, so that an endless file
-/// such as `/dev/zero` or a FIFO is refused as oversized.
-fn load_target(path: &Path) -> Result<Target, Error> {
-    let limit = u64::try_from(Target::MAX_BYTES + 1).unwrap_or(u64::MAX);
-    let mut bytes = Vec::new();
-    File::open(path)
-        .and_then(|file| file.take(limit).read_to_end(&mut bytes))
-        .map_err(|error| {
-            Error::InvalidTarget(format!("cannot read target {}: {error}", path.display()))
-        })?;
-    Target::from_json(&bytes)
-}
-
 /// How often `work` looks again for a reconcile lock held by another process.
 const LOCK_RETRY: Duration = Duration::from_millis(200);
 
@@ -463,7 +446,6 @@ fn execute(cli: Cli, cancel: &CancellationToken) -> Output {
         ),
         Command::Status {
             rid,
-            target,
             public_host,
             explorer_url,
         } => {
@@ -482,13 +464,9 @@ fn execute(cli: Cli, cancel: &CancellationToken) -> Output {
                     ));
                 }
                 let public_url = host.map(|host| registry_core::PublicUrl::new(host, explorer));
-                let query = match target.as_deref().map(load_target).transpose()? {
-                    Some(target) => StatusQuery::with_target(parsed_rid, target)?,
-                    None => StatusQuery::of(parsed_rid),
-                };
                 let registry = Registry::open_existing(&cli.ledger)?;
                 let profile = open_profile(&cli.rad_home, &cli.rad)?;
-                registry.status(&query, &profile, public_url.as_ref(), cancel)
+                registry.status(&parsed_rid, &profile, public_url.as_ref(), cancel)
             });
             match result {
                 Ok(status) => finish(
@@ -995,7 +973,7 @@ mod tests {
                 "restore",
             ),
             (&["--ledger=add", "status"], "status"),
-            (&["status", "RID", "--target", "add"], "status"),
+            (&["status", "RID", "--public-host", "add"], "status"),
             (&["--ledger", "l", "add", "remove"], "add"),
             (&["--unknown", "add"], "add"),
             (&["stray", "remove"], "remove"),
@@ -1084,7 +1062,6 @@ mod tests {
             },
             seeding: None,
             delegates: Vec::new(),
-            target: None,
             url: None,
         });
         assert_eq!(
@@ -1097,7 +1074,7 @@ mod tests {
             })
             .unwrap(),
             format!(
-                "{{\"command\":\"status\",\"ok\":true,\"rid\":\"{rid}\",\"status\":{{\"registered\":true,\"added_at\":\"2020-01-02T03:04:05Z\",\"pending\":null,\"seeding\":null,\"delegates\":[],\"target\":null,\"url\":null}},\"error\":null}}"
+                "{{\"command\":\"status\",\"ok\":true,\"rid\":\"{rid}\",\"status\":{{\"registered\":true,\"added_at\":\"2020-01-02T03:04:05Z\",\"pending\":null,\"seeding\":null,\"delegates\":[],\"url\":null}},\"error\":null}}"
             )
         );
         let envelope = reconcile_envelope(

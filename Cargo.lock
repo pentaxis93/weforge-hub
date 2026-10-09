@@ -1961,7 +1961,6 @@ dependencies = [
  "radicle",
  "seed-radicle",
  "serde",
- "serde_json",
  "sqlite",
  "thiserror",
  "time",

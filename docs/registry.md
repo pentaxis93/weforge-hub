@@ -293,30 +293,29 @@ request remains for the next run.
 
 Status reads whether the repository is registered, its pending state, the
 explicit native seeding policy, and each current delegate's branch tips. It
-can also check a creator's target commit against local content and include the
-public explorer URL:
+can also include the public explorer URL:
 
 ```sh
 sudo -u seed /usr/local/libexec/weforge-seed/registry \
   --ledger /var/lib/weforge-seed/ledger/registry.sqlite3 \
   --rad-home /var/lib/radicle --rad /opt/radicle/bin/rad \
   status rad:z6k5SHCkrAeE5ZMJiURaLvBkEN3c \
-  --target TARGET.json --public-host seed.weforge.build \
+  --public-host seed.weforge.build \
   --explorer-url https://weforge.build
 ```
 
-Create `TARGET.json` using the
-[schema-1 target document](../contracts/registry.md#status-target-document),
-and make it readable by the service account. Omit `--target` to inspect status
-without checking a commit. Target verification reports `verified`, or `failed`
-with an error code; it fetches nothing and stores no receipt. An unavailable
-identity or branch listing yields an empty delegate list. The public URL is the
-repository's Explorer page for the node at `--public-host`,
+An unavailable identity or branch listing yields an empty delegate list. The
+public URL is the repository's Explorer page for the node at `--public-host`,
 `<explorer>/nodes/<host>/<rid>`. `--explorer-url` names the Explorer's origin;
 without it the URL uses `https://<host>`, which is right only when the seed's
 own site runs the Explorer. WeForge runs its Explorer at
 `https://weforge.build`, not on the seed's site. The URL's presence does not
 prove that the repository is reachable over HTTP or fully replicated.
+
+Status does not say whether a particular commit reached the seed. To check
+one against a delegate's branch tip from the status, run
+`git merge-base --is-ancestor COMMIT TIP` in the repository's storage,
+`/var/lib/radicle/storage/<rid>` with the RID's `rad:` prefix removed.
 
 ## Read the audit
 

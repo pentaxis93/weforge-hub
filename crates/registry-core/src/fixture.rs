@@ -1,9 +1,9 @@
 //! Crafted Radicle-shaped profiles for offline tests.
 //!
-//! A [`Graph`] is one profile whose storage holds a repository with the refs a
-//! seed reads: a creator namespace with a branch, `rad/root` and `rad/sigrefs`,
-//! and the canonical `refs/rad/id`. The RID is the Git blob ID of the root
-//! identity document, as Radicle derives it.
+//! A [`Graph`] is one profile whose storage holds a repository with the refs
+//! status reads: a creator namespace with a branch and the canonical
+//! `refs/rad/id`. The RID is the Git blob ID of the root identity document,
+//! as Radicle derives it.
 
 use std::fs;
 use std::io::Write as _;
@@ -12,9 +12,7 @@ use std::process::{Command, Stdio};
 use std::str::FromStr as _;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use seed_radicle::{BranchName, Nid, Oid, Profile, Rid};
-
-use crate::Target;
+use seed_radicle::{Oid, Profile, Rid};
 
 pub(crate) const CREATOR: &str = "z6MkrLMdcAhB15W2gjP2KYUrqJjr3VmP3HvpZPw3WcZxUr4t";
 pub(crate) const OTHER: &str = "z6MkiTDW6PdrfSXBWtaCfC6aPt7FrmW1xv8GtYRqGbZ83TWj";
@@ -156,14 +154,6 @@ pub(crate) fn creator_ref(reference: &str) -> String {
     format!("refs/namespaces/{CREATOR}/{reference}")
 }
 
-/// Decode lowercase hexadecimal, as printed by Git.
-pub(crate) fn hex_bytes(hex: &str) -> Vec<u8> {
-    (0..hex.len())
-        .step_by(2)
-        .map(|index| u8::from_str_radix(&hex[index..index + 2], 16).expect("hexadecimal"))
-        .collect()
-}
-
 /// A canonical-shaped identity document naming `CREATOR` as sole delegate.
 pub(crate) fn document(visibility: &str) -> String {
     format!(
@@ -174,16 +164,14 @@ pub(crate) fn document(visibility: &str) -> String {
 pub(crate) struct Graph {
     pub(crate) root: PathBuf,
     pub(crate) home: PathBuf,
-    pub(crate) work: PathBuf,
     pub(crate) storage: PathBuf,
     pub(crate) rid: Rid,
     pub(crate) identity: String,
-    pub(crate) initial: String,
     pub(crate) branch_tip: String,
 }
 
 impl Graph {
-    /// A public repository whose selected commit lies below a later tip.
+    /// A public repository whose creator branch is one commit past its identity.
     pub(crate) fn new(name: &str) -> Self {
         Self::with_document(name, &document("{\"type\":\"public\"}"))
     }
@@ -202,7 +190,6 @@ impl Graph {
         let identity = git(&work, &["rev-parse", "HEAD"]);
         let root_blob = git(&work, &["rev-parse", "HEAD:embeds/radicle.json"]);
         let rid = Rid::from(Oid::from_str(&root_blob).expect("root blob OID"));
-        let initial = Self::commit_file(&work, "target");
         let branch_tip = Self::commit_file(&work, "descendant");
         let storage = home.join("storage").join(rid.canonical());
         git(
@@ -218,16 +205,12 @@ impl Graph {
         let graph = Self {
             root,
             home,
-            work,
             storage,
             rid,
             identity,
-            initial,
             branch_tip,
         };
         graph.update_ref(&creator_ref("refs/heads/main"), &graph.branch_tip);
-        graph.update_ref(&creator_ref("refs/rad/root"), &graph.identity);
-        graph.update_ref(&creator_ref("refs/rad/sigrefs"), &graph.identity);
         graph.update_ref("refs/rad/id", &graph.identity);
         graph
     }
@@ -245,54 +228,6 @@ impl Graph {
 
     pub(crate) fn update_ref(&self, reference: &str, oid: &str) {
         self.storage_git(&["update-ref", reference, oid]);
-    }
-
-    pub(crate) fn delete_ref(&self, reference: &str) {
-        self.storage_git(&["update-ref", "-d", reference]);
-    }
-
-    /// Commit `identity_document` on top of the root identity in the work
-    /// tree and copy it into storage without referencing it.
-    pub(crate) fn identity_revision(&self, identity_document: &str) -> String {
-        git(&self.work, &["checkout", "-qb", "revision", &self.identity]);
-        fs::write(self.work.join("embeds/radicle.json"), identity_document)
-            .expect("write identity revision");
-        git(&self.work, &["commit", "-qam", "identity revision"]);
-        let revision = git(&self.work, &["rev-parse", "HEAD"]);
-        git(&self.work, &["checkout", "-q", "main"]);
-        self.copy_unreferenced(&revision);
-        revision
-    }
-
-    /// Create a commit sharing no history with the repository and copy it
-    /// into storage without referencing it.
-    pub(crate) fn unrelated_commit(&self) -> String {
-        git(&self.work, &["checkout", "-q", "--orphan", "unrelated"]);
-        git(&self.work, &["rm", "-q", "-rf", "."]);
-        let unrelated = Self::commit_file(&self.work, "unrelated");
-        git(&self.work, &["checkout", "-q", "-f", "main"]);
-        self.copy_unreferenced(&unrelated);
-        unrelated
-    }
-
-    /// Push `refspec` from the work tree into storage; see [`push`].
-    pub(crate) fn push(&self, refspec: &str) {
-        push(&self.work, &self.storage, refspec);
-    }
-
-    fn copy_unreferenced(&self, oid: &str) {
-        self.push(&format!("{oid}:refs/temporary/copy"));
-        self.delete_ref("refs/temporary/copy");
-    }
-
-    pub(crate) fn target(&self, initial_commit: &str) -> Target {
-        Target {
-            schema_version: 1,
-            rid: self.rid,
-            creator_nid: Nid::from_str(CREATOR).expect("creator NID"),
-            branch: BranchName::try_from("refs/heads/main").expect("branch"),
-            initial_commit: Oid::from_str(initial_commit).expect("initial commit OID"),
-        }
     }
 
     pub(crate) fn profile(&self) -> Profile {

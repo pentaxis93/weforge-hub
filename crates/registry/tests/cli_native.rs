@@ -257,22 +257,10 @@ fn delegate_lifecycle_verifies_status_restores_and_removes() {
     auth(&rad, &seed, "seed");
     auth(&rad, &creator, "creator");
     auth(&rad, &outsider, "outsider");
-    let (rid, root_commit) = repository(&rad, &root.0, &creator, "public");
+    let (rid, _) = repository(&rad, &root.0, &creator, "public");
     let work = root.0.join("public-repository");
-    let selected = commit(&creator, &work, "selected");
     let descendant = commit(&creator, &work, "descendant");
     push(&rad, &creator, &work, "master");
-    run(
-        Path::new("git"),
-        ["tag", "-a", "initial-tag", "-m", "immutable tag", &selected],
-        &creator,
-        Some(&work),
-        None,
-        true,
-    );
-    let tag = git_output(&creator, &work, &["rev-parse", "initial-tag"]);
-    push(&rad, &creator, &work, "refs/tags/initial-tag");
-    assert!(selected != root_commit && selected != descendant && tag != selected);
     let creator_nid = nid(&rad, &creator);
     let outsider_nid = nid(&rad, &outsider);
     run(
@@ -310,38 +298,11 @@ fn delegate_lifecycle_verifies_status_restores_and_removes() {
     assert_eq!(policies(&seed), allowed(&rid));
 
     let storage = seed.join("storage").join(rid.trim_start_matches("rad:"));
-    assert_eq!(
-        git_output(&seed, &storage, &["cat-file", "-t", &tag]),
-        "tag"
-    );
-    let target = |name: &str, initial: &str| {
-        let path = root.0.join(format!("{name}.json"));
-        fs::write(
-            &path,
-            serde_json::to_vec(&json!({
-                "schema_version": 1,
-                "rid": rid,
-                "creator_nid": creator_nid,
-                "branch": "refs/heads/master",
-                "initial_commit": initial,
-            }))
-            .expect("serialize target"),
-        )
-        .expect("write target");
-        path.to_str().expect("UTF-8 target").to_owned()
-    };
     let (_, status) = registry_at(
         &rad,
         &ledger,
         &seed,
-        &[
-            "status",
-            &rid,
-            "--target",
-            &target("selected", &selected),
-            "--public-host",
-            "seed.example.com",
-        ],
+        &["status", &rid, "--public-host", "seed.example.com"],
     );
     let value = &status["status"];
     assert_eq!(value["registered"], true, "{status}");
@@ -352,24 +313,9 @@ fn delegate_lifecycle_verifies_status_restores_and_removes() {
         json!([{"nid": creator_nid, "branches": {"refs/heads/master": descendant}}])
     );
     assert_eq!(
-        value["target"],
-        json!({"verification": "verified", "error_code": null})
-    );
-    assert_eq!(
         value["url"],
         format!("https://seed.example.com/nodes/seed.example.com/{rid}")
     );
-    let (_, tagged) = registry_at(
-        &rad,
-        &ledger,
-        &seed,
-        &["status", &rid, "--target", &target("tag", &tag)],
-    );
-    assert_eq!(
-        tagged["status"]["target"],
-        json!({"verification": "failed", "error_code": "content-unavailable"})
-    );
-
     let (refused_output, refused) = registry_at(
         &rad,
         &ledger,

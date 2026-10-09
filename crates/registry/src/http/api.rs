@@ -17,7 +17,7 @@ use axum::{Json, Router};
 use registry_api::{
     Action, Authorization, ChallengeReply, ErrorCode, ErrorReply, PREFIX, signed_text,
 };
-use registry_core::{Error, ExplorerUrl, Host, PublicUrl, Registry, StatusQuery, parse_rid};
+use registry_core::{Error, ExplorerUrl, Host, PublicUrl, Registry, parse_rid};
 use seed_radicle::{CancellationToken, Nid, Profile, Rid};
 use serde::Serialize;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
@@ -289,7 +289,7 @@ async fn status_response(
     let status = blocking(permit, move |cancellation| {
         let registry = Registry::open_existing(&config.ledger)?;
         let profile = open_profile(&config)?;
-        registry.status(&StatusQuery::of(rid), &profile, None, cancellation)
+        registry.status(&rid, &profile, None, cancellation)
     })
     .await?;
     Ok(ok(StatusCode::OK, StatusParts::from(status).with_url(url)))

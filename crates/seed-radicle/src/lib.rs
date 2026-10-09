@@ -1,6 +1,5 @@
 mod contents;
 mod process;
-mod repository;
 mod storage;
 
 use std::collections::BTreeMap;
@@ -17,7 +16,6 @@ pub use radicle::identity::RepoId as Rid;
 pub use radicle::identity::Visibility;
 pub use radicle::node::NodeId as Nid;
 pub use radicle::node::policy::{Scope, SeedPolicy, SeedingPolicy};
-pub use repository::{ReadError, Repository};
 
 /// What a repository's identity document records: its delegates and its
 /// visibility.
@@ -41,17 +39,6 @@ impl CanonicalIdentity {
             visibility: document.visibility().clone(),
         }
     }
-}
-
-/// Result of checking every object reachable from one commit.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct FsckResult {
-    /// Whether Git accepted the reachable object graph.
-    pub success: bool,
-    /// Whether the complete diagnostic stream reported missing content.
-    pub missing: bool,
-    /// Bounded diagnostic output suitable for an operator-facing error.
-    pub diagnostics: String,
 }
 
 #[derive(Debug, Error)]
@@ -375,47 +362,6 @@ impl Profile {
     /// and [`Error::Read`] for filesystem failures.
     pub fn delete_storage(&self, rid: &Rid) -> Result<bool, Error> {
         storage::delete_storage(&self.home, rid)
-    }
-
-    /// Open a repository only after validating its RID-local storage layout.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::UnsafeStorage`] for redirects or paths outside the RID
-    /// directory and [`Error::ExternalObjects`] for shallow, promisor or
-    /// alternate object storage. Incomplete storage and other repository-open
-    /// failures return [`Error::Read`].
-    pub fn repository(&self, rid: &Rid) -> Result<Repository, Error> {
-        storage::checked_repository(&self.home, rid).map(Repository::new)
-    }
-
-    /// Check all objects reachable from `commit` in safely validated RID storage.
-    ///
-    /// # Errors
-    ///
-    /// Returns a storage error when the repository is unsafe and a child-process
-    /// error when Git cannot be run before the deadline or cancellation request.
-    pub fn fsck_commit(
-        &self,
-        rid: &Rid,
-        commit: &Oid,
-        deadline: Instant,
-        cancellation: &CancellationToken,
-    ) -> Result<FsckResult, Error> {
-        let repository = storage::checked_repository(&self.home, rid)?;
-        let result = process::run_fsck(
-            Path::new("git"),
-            &self.home,
-            repository.backend.path(),
-            &commit.to_string(),
-            deadline,
-            cancellation,
-        )?;
-        Ok(FsckResult {
-            success: result.success,
-            missing: result.missing,
-            diagnostics: result.diagnostics,
-        })
     }
 
     /// Read what a repository holds for `WeForge`'s usage statistics: the keys

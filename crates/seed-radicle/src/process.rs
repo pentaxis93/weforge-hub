@@ -37,13 +37,6 @@ const UNSAFE_GIT_ENVIRONMENT: [&str; 16] = [
 struct Captured {
     bytes: Vec<u8>,
     truncated: bool,
-    missing: bool,
-}
-
-pub(crate) struct FsckResult {
-    pub(crate) success: bool,
-    pub(crate) missing: bool,
-    pub(crate) diagnostics: String,
 }
 
 fn environment_from(
@@ -87,38 +80,22 @@ fn environment_from(
 
 fn capture(
     mut stream: impl std::io::Read + Send + 'static,
-    detect_missing: bool,
 ) -> JoinHandle<std::io::Result<Captured>> {
     thread::spawn(move || {
         let mut bytes = Vec::new();
         let mut truncated = false;
-        let mut missing = false;
-        let mut scan_tail = Vec::new();
         let mut chunk = [0_u8; 8_192];
         loop {
             let count = stream.read(&mut chunk)?;
             if count == 0 {
                 break;
             }
-            if detect_missing && !missing {
-                scan_tail.extend(chunk[..count].iter().map(u8::to_ascii_lowercase));
-                missing = scan_tail
-                    .windows(b"missing ".len())
-                    .any(|part| part == b"missing ");
-                if scan_tail.len() > b"missing ".len() {
-                    scan_tail.drain(..scan_tail.len() - (b"missing ".len() - 1));
-                }
-            }
             let available = OUTPUT_LIMIT.saturating_sub(bytes.len());
             let keep = count.min(available);
             bytes.extend_from_slice(&chunk[..keep]);
             truncated |= keep < count;
         }
-        Ok(Captured {
-            bytes,
-            truncated,
-            missing,
-        })
+        Ok(Captured { bytes, truncated })
     })
 }
 
@@ -199,7 +176,6 @@ impl Running {
 /// or cancellation stops it.
 fn execute(
     mut command: Command,
-    detect_missing: bool,
     deadline: Instant,
     cancellation: &CancellationToken,
 ) -> Result<Finished, Error> {
@@ -231,8 +207,8 @@ fn execute(
     let running = Running {
         child,
         group,
-        stdout: capture(stdout, detect_missing),
-        stderr: capture(stderr, detect_missing),
+        stdout: capture(stdout),
+        stderr: capture(stderr),
     };
 
     loop {
@@ -290,7 +266,7 @@ where
         .current_dir(home)
         .env_clear()
         .envs(environment_from(home, env::vars_os()));
-    let finished = execute(command, false, deadline, cancellation)?;
+    let finished = execute(command, deadline, cancellation)?;
     if finished.status.success() {
         return Ok(());
     }
@@ -298,46 +274,6 @@ where
         status: finished.status,
         stderr: bounded_lossy(&finished.stderr.bytes),
         truncated: finished.stderr.truncated,
-    })
-}
-
-pub(crate) fn run_fsck(
-    executable: &Path,
-    home: &Path,
-    repository: &Path,
-    commit: &str,
-    deadline: Instant,
-    cancellation: &CancellationToken,
-) -> Result<FsckResult, Error> {
-    let mut command = Command::new(executable);
-    command
-        .args([
-            "-c",
-            "core.commitGraph=false",
-            "-c",
-            "core.multiPackIndex=false",
-            "--no-replace-objects",
-            "fsck",
-            "--full",
-            "--no-reflogs",
-            "--no-dangling",
-            commit,
-        ])
-        .current_dir(repository)
-        .env_clear()
-        .envs(environment_from(home, env::vars_os()));
-    let Finished {
-        status,
-        stdout,
-        stderr,
-    } = execute(command, true, deadline, cancellation)?;
-    let mut diagnostics = stdout.bytes;
-    diagnostics.extend_from_slice(&stderr.bytes);
-    diagnostics.truncate(OUTPUT_LIMIT);
-    Ok(FsckResult {
-        success: status.success(),
-        missing: stdout.missing || stderr.missing,
-        diagnostics: bounded_lossy(&diagnostics),
     })
 }
 
@@ -364,7 +300,7 @@ pub(crate) fn run_count(
         .current_dir(repository)
         .env_clear()
         .envs(environment_from(home, env::vars_os()));
-    let finished = execute(command, false, deadline, cancellation)?;
+    let finished = execute(command, deadline, cancellation)?;
     if !finished.status.success() {
         return Err(Error::Exit {
             status: finished.status,
@@ -385,15 +321,9 @@ pub(crate) fn run_count(
 #[allow(clippy::unwrap_used)]
 mod tests {
     use std::ffi::{OsStr, OsString};
-    use std::fs;
     use std::path::Path;
-    use std::time::{Duration, Instant};
 
-    use test_fixture::write_executable;
-
-    use crate::CancellationToken;
-
-    use super::{UNSAFE_GIT_ENVIRONMENT, environment_from, run_fsck};
+    use super::{UNSAFE_GIT_ENVIRONMENT, environment_from};
 
     #[test]
     fn child_environment_preserves_safe_values_and_removes_git_redirects() {
@@ -452,34 +382,5 @@ mod tests {
                 assert!(!environment.contains_key(OsStr::new(name)), "kept {name}");
             }
         }
-    }
-
-    #[test]
-    fn fsck_finds_missing_diagnostic_beyond_capture_limit() {
-        let directory =
-            std::env::temp_dir().join(format!("seed-radicle-fsck-{}", std::process::id()));
-        fs::create_dir_all(&directory).unwrap();
-        let fake_git = directory.join("git");
-        // Not `fs::write`: an in-process write races other tests' forks
-        // into ETXTBSY when the script runs; see `write_executable`.
-        write_executable(
-            &fake_git,
-            "#!/bin/sh\nhead -c 70000 /dev/zero >&2\nprintf 'missing blob deadbeef\\n' >&2\nexit 1\n",
-        );
-
-        let result = run_fsck(
-            &fake_git,
-            &directory,
-            &directory,
-            "0123456789012345678901234567890123456789",
-            Instant::now() + Duration::from_secs(2),
-            &CancellationToken::new(),
-        )
-        .unwrap();
-
-        assert!(!result.success);
-        assert!(result.missing);
-        assert!(result.diagnostics.len() <= 65_536);
-        fs::remove_dir_all(directory).unwrap();
     }
 }

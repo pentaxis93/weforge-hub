@@ -224,7 +224,7 @@ fn a_registration_runs_from_add_to_ready_to_removed() {
     let contract = Contract::start();
     let delegate = KeySigner::new(1);
     let delegate_nid = sign::signer_nid(&delegate);
-    let (rid, _initial) = contract.site.public_repository(&delegate_nid);
+    let rid = contract.site.public_repository(&delegate_nid);
     let rid = canonical_rid(&rid).unwrap();
 
     let header = contract.authorization(&delegate, Action::Add, &rid);

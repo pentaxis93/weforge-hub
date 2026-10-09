@@ -38,19 +38,15 @@ impl Site {
         Self { root, home, ledger }
     }
 
-    /// Give `rid` an identity naming `delegates`; returns its commit. The
-    /// identity is enough for status and remove, but a target in it does
-    /// not verify: see [`Site::public_repository`].
+    /// Give `rid` an identity naming `delegates`; returns its commit.
     pub fn identity(&self, rid: &str, delegates: &[&str]) -> String {
         test_fixture::identity_storage(&self.root.0, &self.home, rid, delegates)
     }
 
-    /// Store a public repository whose only delegate is `delegate`, with
-    /// the refs the status predicate reads, as the seed holds one after
-    /// fetching it. Returns its RID, which Radicle derives from the root
-    /// identity document, and an initial commit that target verification
-    /// accepts on `refs/heads/main` in the delegate's namespace.
-    pub fn public_repository(&self, delegate: &str) -> (String, String) {
+    /// Store a public repository whose only delegate is `delegate`, with the
+    /// refs status reads, as the seed holds one after fetching it. Returns its
+    /// RID, which Radicle derives from the root identity document.
+    pub fn public_repository(&self, delegate: &str) -> String {
         let work = self.root.0.join(format!("public-{delegate}"));
         git(
             &self.root.0,
@@ -69,13 +65,6 @@ impl Site {
         let identity = git(&work, &["rev-parse", "HEAD"]);
         let root_blob = git(&work, &["rev-parse", "HEAD:embeds/radicle.json"]);
         let rid = Rid::from(root_blob.parse::<Oid>().expect("root blob OID"));
-        std::fs::write(work.join("README"), "initial\n").expect("write README");
-        git(&work, &["add", "README"]);
-        git(&work, &["commit", "-qm", "initial"]);
-        let initial = git(&work, &["rev-parse", "HEAD"]);
-        std::fs::write(work.join("README"), "later\n").expect("write README");
-        git(&work, &["commit", "-qam", "later"]);
-        let tip = git(&work, &["rev-parse", "HEAD"]);
         let storage = self.home.join("storage").join(rid.canonical());
         git(
             &self.root.0,
@@ -87,16 +76,13 @@ impl Site {
                 storage.to_str().expect("UTF-8"),
             ],
         );
-        let namespace = format!("refs/namespaces/{delegate}");
-        for (reference, oid) in [
-            (format!("{namespace}/refs/heads/main"), &tip),
-            (format!("{namespace}/refs/rad/root"), &identity),
-            (format!("{namespace}/refs/rad/sigrefs"), &identity),
-            ("refs/rad/id".to_owned(), &identity),
+        for reference in [
+            format!("refs/namespaces/{delegate}/refs/heads/main"),
+            "refs/rad/id".to_owned(),
         ] {
-            git(&storage, &["update-ref", &reference, oid]);
+            git(&storage, &["update-ref", &reference, &identity]);
         }
-        (rid.to_string(), initial)
+        rid.to_string()
     }
 
     /// Delete `rid`'s pending row, as if its reconciliation had settled.

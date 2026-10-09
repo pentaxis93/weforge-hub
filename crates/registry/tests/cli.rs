@@ -786,7 +786,7 @@ fn status_envelope_reports_pending_delegates_and_url_exactly() {
     assert_eq!(
         status.stdout,
         format!(
-            "{{\"command\":\"status\",\"ok\":true,\"rid\":\"{RID}\",\"status\":{{\"registered\":false,\"added_at\":\"{added_at}\",\"pending\":{{\"requested_at\":\"{}\",\"unverified\":true}},\"seeding\":null,\"delegates\":[{{\"nid\":\"{NID}\",\"branches\":{{\"refs/heads/main\":\"{commit}\"}}}}],\"target\":null,\"url\":\"https://seed.example.com/nodes/seed.example.com/{RID}\"}},\"error\":null}}\n",
+            "{{\"command\":\"status\",\"ok\":true,\"rid\":\"{RID}\",\"status\":{{\"registered\":false,\"added_at\":\"{added_at}\",\"pending\":{{\"requested_at\":\"{}\",\"unverified\":true}},\"seeding\":null,\"delegates\":[{{\"nid\":\"{NID}\",\"branches\":{{\"refs/heads/main\":\"{commit}\"}}}}],\"url\":\"https://seed.example.com/nodes/seed.example.com/{RID}\"}},\"error\":null}}\n",
             pending[0].2
         )
     );
@@ -867,65 +867,23 @@ fn status_input_errors_exit_two_before_the_ledger_is_read() {
         error("invalid-host", false, &status);
         assert_eq!(status.envelope["status"], serde_json::Value::Null);
     }
-    let target = site.root.0.join("target.json");
-    fs::write(
-        &target,
-        format!(
-            "{{\"schema_version\":1,\"rid\":\"{OTHER_RID}\",\"creator_nid\":\"{NID}\",\"branch\":\"refs/heads/main\",\"initial_commit\":\"0123456789abcdef0123456789abcdef01234567\"}}"
-        ),
-    )
-    .expect("write target");
-    let target = target.to_str().expect("UTF-8 target");
-    let mismatched = site.run(&["status", RID, "--target", target]);
-    assert_eq!(mismatched.code, Some(2), "{}", mismatched.stdout);
-    error("invalid-target", false, &mismatched);
-    let both = site.run(&[
-        "status",
-        RID,
-        "--target",
-        target,
-        "--public-host",
-        "seed.example.com:443",
-    ]);
-    error("invalid-host", false, &both);
     assert!(!site.ledger.exists());
-
-    site.run(&["add", RID, "--signer", NID, "--no-reconcile"]);
-    let mismatched = site.run(&["status", RID, "--target", target]);
-    assert_eq!(mismatched.code, Some(2), "{}", mismatched.stdout);
-    error("invalid-target", false, &mismatched);
 }
 
 #[test]
-fn endless_target_input_is_refused_as_oversized() {
-    let site = Site::new("status-endless");
-    let fifo = site.root.0.join("target.fifo");
-    let made = Command::new("mkfifo")
-        .arg(&fifo)
-        .status()
-        .expect("run mkfifo");
-    assert!(made.success());
-    let mut writer = Command::new("sh")
-        .args(["-c", "yes > \"$0\"", fifo.to_str().expect("UTF-8 FIFO")])
-        .spawn()
-        .expect("start FIFO writer");
+fn status_has_no_target_option() {
+    let site = Site::new("status-target-option");
 
-    for target in ["/dev/zero", fifo.to_str().expect("UTF-8 FIFO")] {
-        let status = site.run(&["status", RID, "--target", target]);
+    let refused = site.run(&["status", RID, "--target", "target.json"]);
 
-        assert_eq!(status.code, Some(2), "{target}: {}", status.stdout);
-        assert_eq!(
-            status.envelope["error"],
-            serde_json::json!({
-                "code": "invalid-target",
-                "message": "target document exceeds the 16 KiB limit",
-                "retryable": false,
-            }),
-            "{target}"
-        );
-    }
-    let _ = writer.kill();
-    let _ = writer.wait();
+    assert_eq!(refused.code, Some(2), "{}", refused.stdout);
+    assert_eq!(refused.envelope["command"], "status");
+    error("invalid-option", false, &refused);
+    let message = refused.envelope["error"]["message"]
+        .as_str()
+        .expect("message");
+    assert!(message.contains("'--target'"), "{message}");
+    assert!(refused.stderr.is_empty(), "{}", refused.stderr);
     assert!(!site.ledger.exists());
 }
 

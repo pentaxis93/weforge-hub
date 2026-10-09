@@ -3,7 +3,6 @@ use std::ffi::OsString;
 use std::fs::File;
 use std::fs::OpenOptions;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 use std::time::Instant;
 
 use seed_radicle::{
@@ -13,7 +12,7 @@ use seed_radicle::{
 use serde::Serialize;
 
 use crate::ledger::{Ledger, removable};
-use crate::{Error, Registration, StatusQuery, Timeout, Timestamp};
+use crate::{Error, Registration, Timeout, Timestamp};
 
 /// What an add found and did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -75,27 +74,11 @@ pub struct DelegateStatus {
     pub branches: BTreeMap<BranchName, Oid>,
 }
 
-/// The status predicate's verdict, serialized as `verified` or `failed`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum Verification {
-    Verified,
-    Failed,
-}
-
-/// A verdict, with the predicate's failure code when it `Failed`.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct TargetStatus {
-    pub verification: Verification,
-    pub error_code: Option<crate::ErrorCode>,
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Status {
     pub registration: Registration,
     pub seeding: Option<SeedingStatus>,
     pub delegates: Vec<DelegateStatus>,
-    pub target: Option<TargetStatus>,
     pub url: Option<String>,
 }
 
@@ -229,20 +212,6 @@ pub(crate) fn acquire_lock(path: &Path, busy_ok: bool) -> Result<Option<Lock>, E
 
 fn interrupted() -> Error {
     Error::Interrupted("operation interrupted".to_owned())
-}
-
-fn target_status(result: Result<(), Error>) -> Result<TargetStatus, Error> {
-    match result {
-        Ok(()) => Ok(TargetStatus {
-            verification: Verification::Verified,
-            error_code: None,
-        }),
-        Err(error @ Error::Interrupted(_)) => Err(error),
-        Err(error) => Ok(TargetStatus {
-            verification: Verification::Failed,
-            error_code: Some(error.code()),
-        }),
-    }
 }
 
 impl Registry {
@@ -450,10 +419,10 @@ impl Registry {
     ///
     /// # Errors
     ///
-    /// Returns ledger, policy-read, predicate, or interruption errors.
+    /// Returns ledger, policy-read, or interruption errors.
     pub fn status(
         &self,
-        query: &StatusQuery,
+        rid: &Rid,
         profile: &Profile,
         public_url: Option<&crate::PublicUrl>,
         cancellation: &CancellationToken,
@@ -461,7 +430,6 @@ impl Registry {
         if cancellation.is_cancelled() {
             return Err(interrupted());
         }
-        let rid = query.rid();
         let registration = self.ledger.registration(rid)?;
         profile
             .require_home()
@@ -496,23 +464,10 @@ impl Registry {
             }
             Err(_) => Vec::new(),
         };
-        let target = query
-            .target()
-            .map(|target| {
-                target_status(crate::predicate::verify(
-                    profile,
-                    rid,
-                    target,
-                    Instant::now() + Duration::from_secs(60),
-                    cancellation,
-                ))
-            })
-            .transpose()?;
         Ok(Status {
             registration,
             seeding,
             delegates,
-            target,
             url: public_url.map(|public_url| public_url.repository(rid)),
         })
     }
@@ -535,12 +490,12 @@ mod tests {
     use crate::fixture::{CREATOR, Graph, OTHER, ledger_rows, ledger_sql, temp_dir};
     use crate::{
         DeregistrationCause, Error, ErrorCode, ExplorerUrl, Host, PublicUrl, Registration,
-        StatusQuery, Timestamp,
+        Timestamp,
     };
 
     use super::{
         Added, DelegateStatus, Identities, NativePolicy, NativeScope, Registry, Removed,
-        SeedingStatus, TargetStatus, Verification, target_status,
+        SeedingStatus,
     };
 
     const RID: &str = "rad:z6k5SHCkrAeE5ZMJiURaLvBkEN3c";
@@ -668,7 +623,7 @@ mod tests {
             .add(&graph.rid, &nid, &CancellationToken::new())
             .unwrap();
 
-        let pending = status_of(&registry, &graph, None).unwrap();
+        let pending = status_of(&registry, &graph).unwrap();
         assert!(matches!(
             pending.registration,
             Registration::Pending { requested_by, .. } if requested_by == nid
@@ -676,7 +631,7 @@ mod tests {
 
         let request = registry.ledger.pending().unwrap().remove(0).request;
         assert!(registry.ledger.settle(&request).unwrap());
-        let complete = status_of(&registry, &graph, None).unwrap();
+        let complete = status_of(&registry, &graph).unwrap();
         assert!(matches!(
             complete.registration,
             Registration::Registered {
@@ -686,7 +641,7 @@ mod tests {
         ));
 
         registry.ledger.mark_restore(Timestamp::now()).unwrap();
-        let restoring = status_of(&registry, &graph, None).unwrap();
+        let restoring = status_of(&registry, &graph).unwrap();
         assert!(matches!(
             restoring.registration,
             Registration::Registered {
@@ -709,7 +664,7 @@ mod tests {
             &format!("INSERT INTO pending VALUES ('{rid}', NULL, '{requested_at}')"),
         );
         assert_eq!(
-            status_of(&registry, &graph, None).unwrap().registration,
+            status_of(&registry, &graph).unwrap().registration,
             Registration::Deregistering {
                 requested_at,
                 cause: DeregistrationCause::Removed,
@@ -721,7 +676,7 @@ mod tests {
             &format!("UPDATE pending SET requested_by = '{CREATOR}'"),
         );
         assert_eq!(
-            status_of(&registry, &graph, None).unwrap().registration,
+            status_of(&registry, &graph).unwrap().registration,
             Registration::Deregistering {
                 requested_at,
                 cause: DeregistrationCause::Rejected,
@@ -860,17 +815,9 @@ mod tests {
         fs::remove_dir_all(directory).unwrap();
     }
 
-    fn status_of(
-        registry: &Registry,
-        graph: &Graph,
-        target: Option<crate::Target>,
-    ) -> Result<super::Status, Error> {
-        let query = match target {
-            Some(target) => StatusQuery::with_target(graph.rid, target)?,
-            None => StatusQuery::of(graph.rid),
-        };
+    fn status_of(registry: &Registry, graph: &Graph) -> Result<super::Status, Error> {
         registry.status(
-            &query,
+            &graph.rid,
             &graph.profile(),
             Some(&PublicUrl::new(
                 Host::from_str("seed.example.com").unwrap(),
@@ -897,7 +844,7 @@ mod tests {
             graph.storage_git(&["show-ref"]),
         );
 
-        let status = status_of(&registry, &graph, None).unwrap();
+        let status = status_of(&registry, &graph).unwrap();
 
         assert_eq!(
             status.registration,
@@ -924,7 +871,6 @@ mod tests {
                 )]),
             }]
         );
-        assert_eq!(status.target, None);
         assert_eq!(
             status.url.unwrap(),
             format!(
@@ -951,7 +897,7 @@ mod tests {
 
         let status = registry
             .status(
-                &StatusQuery::of(graph.rid),
+                &graph.rid,
                 &graph.profile(),
                 Some(&public_url),
                 &CancellationToken::new(),
@@ -973,48 +919,28 @@ mod tests {
         graph.seed_policy();
         let registry = Registry::open(graph.root.join("ledger.sqlite3")).unwrap();
 
-        let unloadable = status_of(&registry, &graph, None).unwrap();
+        let unloadable = status_of(&registry, &graph).unwrap();
         assert!(unloadable.delegates.is_empty());
         assert_eq!(unloadable.registration, Registration::Unregistered);
 
         fs::remove_dir_all(&graph.storage).unwrap();
-        let missing = status_of(&registry, &graph, None).unwrap();
+        let missing = status_of(&registry, &graph).unwrap();
         assert!(missing.delegates.is_empty());
         assert!(missing.seeding.is_some());
     }
 
     #[test]
-    fn status_reports_the_predicate_verdict_and_refuses_another_rid() {
-        let graph = Graph::new("status-target");
+    fn status_reports_no_delegates_when_storage_is_refused() {
+        let graph = Graph::new("status-refused");
         graph.seed_policy();
+        fs::create_dir_all(graph.storage.join("info")).unwrap();
+        fs::write(graph.storage.join("info/grafts"), "").unwrap();
         let registry = Registry::open(graph.root.join("ledger.sqlite3")).unwrap();
 
-        let verified = status_of(&registry, &graph, Some(graph.target(&graph.initial))).unwrap();
-        assert_eq!(
-            verified.target,
-            Some(TargetStatus {
-                verification: Verification::Verified,
-                error_code: None,
-            })
-        );
+        let status = status_of(&registry, &graph).unwrap();
 
-        let missing = status_of(&registry, &graph, Some(graph.target(&"f".repeat(40)))).unwrap();
-        assert_eq!(
-            missing.target,
-            Some(TargetStatus {
-                verification: Verification::Failed,
-                error_code: Some(ErrorCode::ContentUnavailable),
-            })
-        );
-
-        let mut other = graph.target(&graph.initial);
-        other.rid = Rid::from_str(RID).unwrap();
-        assert_eq!(
-            status_of(&registry, &graph, Some(other))
-                .unwrap_err()
-                .code(),
-            ErrorCode::InvalidTarget
-        );
+        assert!(status.delegates.is_empty());
+        assert!(status.seeding.is_some());
     }
 
     #[test]
@@ -1025,7 +951,7 @@ mod tests {
 
         let status = registry
             .status(
-                &StatusQuery::of(graph.rid),
+                &graph.rid,
                 &Profile::open(&graph.home, "rad").unwrap(),
                 None,
                 &CancellationToken::new(),
@@ -1122,11 +1048,5 @@ mod tests {
         assert!(super::acquire_lock(&ledger, true).unwrap().is_some());
         drop(inherited);
         fs::remove_dir_all(directory).unwrap();
-    }
-
-    #[test]
-    fn target_interruption_stops_status_instead_of_becoming_predicate_data() {
-        let error = Error::Interrupted("operation interrupted".to_owned());
-        assert_eq!(target_status(Err(error.clone())).unwrap_err(), error);
     }
 }

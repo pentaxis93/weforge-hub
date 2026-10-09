@@ -2,8 +2,7 @@ use std::fmt;
 use std::str::FromStr;
 use std::time::Duration;
 
-use seed_radicle::{BranchName, Nid, Oid, Rid};
-use serde::Deserialize;
+use seed_radicle::{Nid, Rid};
 
 use crate::{Error, Timestamp};
 
@@ -270,129 +269,5 @@ impl PublicUrl {
             Some(explorer) => format!("{explorer}/nodes/{host}/{rid}"),
             None => format!("https://{host}/nodes/{host}/{rid}"),
         }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Target {
-    pub schema_version: u8,
-    pub rid: Rid,
-    pub creator_nid: Nid,
-    pub branch: BranchName,
-    pub initial_commit: Oid,
-}
-
-/// What a status call asks about: a repository and, optionally, a target to
-/// verify, which always names that repository.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct StatusQuery {
-    rid: Rid,
-    target: Option<Target>,
-}
-
-impl StatusQuery {
-    /// Ask about `rid` without verifying a target.
-    #[must_use]
-    pub fn of(rid: Rid) -> Self {
-        Self { rid, target: None }
-    }
-
-    /// Ask about `rid` and verify `target`.
-    ///
-    /// # Errors
-    ///
-    /// Returns `invalid-target` when `target` names another repository.
-    pub fn with_target(rid: Rid, target: Target) -> Result<Self, Error> {
-        if target.rid != rid {
-            return Err(Error::InvalidTarget(
-                "target RID does not match status RID".to_owned(),
-            ));
-        }
-        Ok(Self {
-            rid,
-            target: Some(target),
-        })
-    }
-
-    /// The repository asked about.
-    #[must_use]
-    pub fn rid(&self) -> &Rid {
-        &self.rid
-    }
-
-    /// The target to verify, if any.
-    #[must_use]
-    pub fn target(&self) -> Option<&Target> {
-        self.target.as_ref()
-    }
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct TargetWire {
-    schema_version: u64,
-    rid: String,
-    creator_nid: String,
-    branch: String,
-    initial_commit: String,
-}
-
-impl Target {
-    /// The largest accepted document, in bytes. A reader needs at most one
-    /// byte more to establish that a document is too large.
-    pub const MAX_BYTES: usize = 16 * 1024;
-
-    /// Parse a complete schema-1 target document.
-    ///
-    /// # Errors
-    ///
-    /// Returns the invalid-target error for an oversized, malformed, duplicate, unknown,
-    /// wrongly typed, or semantically invalid member.
-    pub fn from_json(bytes: &[u8]) -> Result<Self, Error> {
-        if bytes.len() > Self::MAX_BYTES {
-            return Err(Error::InvalidTarget(
-                "target document exceeds the 16 KiB limit".to_owned(),
-            ));
-        }
-        let wire: TargetWire = serde_json::from_slice(bytes)
-            .map_err(|error| Error::InvalidTarget(error.to_string()))?;
-        if wire.schema_version != 1 {
-            return Err(Error::InvalidTarget(
-                "target schema_version must be integer 1".to_owned(),
-            ));
-        }
-        let rid = parse_rid(&wire.rid)
-            .map_err(|_| Error::InvalidTarget("target contains an invalid RID".to_owned()))?;
-        let creator_nid = parse_nid(&wire.creator_nid).map_err(|_| {
-            Error::InvalidTarget("target contains an invalid creator NID".to_owned())
-        })?;
-        let branch = wire
-            .branch
-            .strip_prefix("refs/heads/")
-            .filter(|name| !name.is_empty())
-            .and_then(|_| BranchName::try_from(wire.branch.as_str()).ok())
-            .ok_or_else(|| {
-                Error::InvalidTarget("target branch must be a valid refs/heads/ ref".to_owned())
-            })?;
-        let initial_commit = Some(wire.initial_commit.as_str())
-            .filter(|commit| {
-                commit.len() == 40
-                    && commit
-                        .bytes()
-                        .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
-            })
-            .and_then(|commit| Oid::from_str(commit).ok())
-            .ok_or_else(|| {
-                Error::InvalidTarget(
-                    "target initial_commit must be a lowercase 40-digit Git object ID".to_owned(),
-                )
-            })?;
-        Ok(Self {
-            schema_version: 1,
-            rid,
-            creator_nid,
-            branch,
-            initial_commit,
-        })
     }
 }

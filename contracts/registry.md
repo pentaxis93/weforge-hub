@@ -65,19 +65,12 @@ the CLI owns JSON envelopes, journaling, and exit statuses.
   repository was unregistered or already deregistering. Only `Requested` and
   `Deregistering` change the ledger. Both perform only the named ledger
   operation; the caller decides when to reconcile.
-- `StatusQuery` is what a status call asks about. `StatusQuery::of(rid)` asks
-  about a repository, and `StatusQuery::with_target(rid, target)` also
-  verifies a target, refusing one that names another repository as
-  `invalid-target`, so status cannot be given a pair that disagree.
-- `status(query, profile, public_url, cancellation)` returns `Status`:
+- `status(rid, profile, public_url, cancellation)` returns `Status`:
   the repository's `Registration`, optional `SeedingStatus`,
-  `DelegateStatus` entries with branch tips, optional `TargetStatus`, and an
-  optional public URL. `SeedingStatus` holds a `NativePolicy` (`Allow` or
-  `Block`) and a `NativeScope` (`All` or `Followed`); `TargetStatus` holds a
-  `Verification` (`Verified` or `Failed`) and, when failed, the predicate's
-  `ErrorCode`. Each enum serializes to the lowercase string used in the status
-  envelope below. `Target::from_json` parses the schema-1 document defined
-  below, whose size limit is `Target::MAX_BYTES`. `Host` holds a lowercase
+  `DelegateStatus` entries with branch tips, and an optional public URL.
+  `SeedingStatus` holds a `NativePolicy` (`Allow` or `Block`) and a
+  `NativeScope` (`All` or `Followed`). Each enum serializes to the lowercase
+  string used in the status envelope below. `Host` holds a lowercase
   hostname and `ExplorerUrl` an Explorer origin, each through `FromStr`; a
   host with capitals is `invalid-host`, because the registry signs the public
   host byte for byte. `PublicUrl::new(host, explorer)` pairs a public host
@@ -130,14 +123,6 @@ read as an empty profile. An action whose `rad` cannot be started is
 `radicle-command-failed` in the request's outcome. `Profile`'s storage checks
 report shallow, promisor, and alternate object storage as
 `Error::ExternalObjects`, distinct from `Error::UnsafeStorage`.
-`Profile::repository(rid)` applies those checks and returns `seed-radicle`'s
-own `Repository`, which answers the reads the status predicate makes: the
-commit a ref names directly, whether an object is a commit with a readable
-tree, whether one commit contains another, and the identity document and
-identity a commit records. It keeps its Git handle private, so the registry
-depends on neither `git2` nor the layout of Radicle's storage. Its `ReadError`
-says whether an object was missing, Git could not answer, or the identity
-could not be read.
 `Identities` is the registry's trait for reading a repository's identity.
 `Node` extends it with policy, seeding, fetch, unseeding, and storage
 deletion. `Profile` implements both. Remove accepts an `Identities`, so no
@@ -153,7 +138,7 @@ neither `RAD_HOME` nor an implicit ledger path is accepted as configuration.
 ```text
 registry --ledger PATH --rad-home PROFILE [--rad RAD] add RID --signer NID [--no-reconcile]
 registry --ledger PATH --rad-home PROFILE [--rad RAD] remove RID --signer NID [--no-reconcile]
-registry --ledger PATH --rad-home PROFILE [--rad RAD] status RID [--target TARGET.json] [--public-host HOST [--explorer-url URL]]
+registry --ledger PATH --rad-home PROFILE [--rad RAD] status RID [--public-host HOST [--explorer-url URL]]
 registry --ledger PATH --rad-home PROFILE [--rad RAD] reconcile|restore|work [--timeout SECONDS]
 registry --ledger PATH --rad-home PROFILE import
 registry --ledger PATH --rad-home PROFILE serve --listen ADDR --public-host HOST [--explorer-url URL]
@@ -330,7 +315,7 @@ remaining budget. A run may therefore take up to the number of selected
 requests times the configured timeout. Sync exit zero is not evidence of a
 usable copy:
 only successful identity inspection establishes usability. The identity read
-first applies the storage checks described under the status predicate. Any
+first applies the [storage checks](#storage-checks). Any
 failed read, including a refusal because the repository's storage is shallow,
 uses alternates, `commondir`, grafts, or promisor storage, or contains symlinks
 or escaping paths, is retryable `identity-inspection-failed` for that request.
@@ -435,16 +420,9 @@ Delegates come from the node's own `refs/rad/id` identity document; only
 canonical NIDs are reported. For every delegate, the library reads
 `refs/heads/*` tips in `refs/namespaces/<nid>/` from the safely checked bare
 repository. Unavailable repository/delegate data produces an empty delegate
-list for an otherwise valid status request. These reads need no child process;
-inability to execute a required Git verification command is an operational
-failure reported by target verification.
+list for an otherwise valid status request. These reads need no child process.
 
-A `StatusQuery` carries an optional `Target`; the CLI loads it from `--target`.
-It must name the requested RID and satisfy the schema below. Status evaluates
-the verification predicate against local data and stores no receipt. Target
-verification is `verified` with null `error_code`, or `failed` with the
-predicate failure code; an interrupted verification stops the command. When
-`public_host` is supplied, it must be a lowercase hostname without scheme,
+When `public_host` is supplied, it must be a lowercase hostname without scheme,
 port, path, or userinfo, and URL is the repository's page on the public
 Explorer, `<explorer>/nodes/<host>/<rid>`; otherwise URL is null. `explorer`
 is the Explorer origin given with `--explorer-url`, and defaults to
@@ -473,89 +451,17 @@ the ledger transaction; native policy state is not ledger state, so it is never
 `corrupt-state`. The profile must be dedicated to the registry so another
 policy writer does not compete with its ledger.
 
-## Status target document
-
-`TARGET.json` is UTF-8 JSON no larger than 16 KiB and contains exactly these
-members:
-
-```json
-{
-  "schema_version": 1,
-  "rid": "rad:z6k5SHCkrAeE5ZMJiURaLvBkEN3c",
-  "creator_nid": "z6MkiTDW6PdrfSXBWtaCfC6aPt7FrmW1xv8GtYRqGbZ83TWj",
-  "branch": "refs/heads/main",
-  "initial_commit": "0123456789abcdef0123456789abcdef01234567"
-}
-```
-
-The schema version is the integer `1` (not a Boolean). The other four members
-are strings. RID and creator NID values use canonical Radicle encodings.
-`branch` is a complete `refs/heads/...` ref accepted by `git check-ref-format`;
-`initial_commit` is a lowercase, exactly 40-character hexadecimal object ID.
-Unknown or duplicate members, wrong JSON types, nonstandard constants, invalid
-UTF-8, and oversized documents are rejected. The target RID must equal the
-status RID. The tuple `(creator_nid, branch, initial_commit)` selects what this
-status call checks; neither the target nor a verification receipt is stored.
-
-## Status verification predicate
-
-Verification uses only the bare repository at
-`PROFILE/storage/<RID without rad:>`, after checking its storage layout. It
-captures the full OIDs of these four refs:
-
-- `refs/namespaces/<creator_nid>/<branch>`;
-- `refs/namespaces/<creator_nid>/refs/rad/root`;
-- `refs/namespaces/<creator_nid>/refs/rad/sigrefs`; and
-- the node's canonical `refs/rad/id`.
-
-Each captured ref and the target OID must name a commit directly; annotated
-tags are never peeled into verification evidence. The predicate requires:
-
-1. The root commit's `embeds/radicle.json` blob OID equals the RID's decoded
-   bytes, and the root is equal to or an ancestor of the captured identity
-   commit. The identity that commit records must be readable through
-   `radicle`, and public.
-2. The target's `initial_commit` is equal to or an ancestor of the captured
-   creator branch tip. Its tree is read separately from the branch tip's tree.
-3. `git fsck --full --no-reflogs --no-dangling <initial_commit>` succeeds,
-   establishing that the required local object graph is present and valid.
-
-Missing refs, commits, trees, or required objects produce
-`content-unavailable`; a root/RID or root/identity mismatch is
-`identity-mismatch`; a private identity is `not-public`; and an initial commit
-outside the creator branch is `target-not-in-branch`. Other invalid content
-found by fsck is `content-invalid`. An identity document that `radicle` cannot
-load, including one whose visibility is in a form Radicle does not write, is
-`identity-inspection-failed`, and Git execution or ancestry-read failure is
-`git-command-failed`. The status attempt supplies a 60-second monotonic budget;
-timeout is `timeout`, and cancellation is `interrupted`.
-
-This is an observation of local content. It does not fetch, require current
-allow/all policy, or re-read all four refs for a receipt publication. The
-separate `seeding` status reports the observed policy.
+## Storage checks
 
 Storage checks reject symlinks at `storage`, the RID directory, or anywhere
-below it; Git `commondir` redirection; grafts; shallow or promisor repositories
-(including effective `extensions.partialclone` configuration); object
-alternates; and effective Git/object paths redirected outside RID-local
-storage. Shallow, promisor, and alternate object storage produce
-`unsupported-external-objects`; the other refusals produce `unsafe-storage`.
-A missing object directory or a repository Radicle cannot open is
-`content-unavailable`. Single and split commit-graph files and multi-pack
-indexes are accepted as native-maintenance caches, but must not establish
-verification evidence.
-
-Ref, blob, ancestry, and tree reads use the Rust libraries. The fsck child uses
-explicit argument arrays, the repository as its working directory, and a
-hardened environment: fixed `RAD_HOME` and `HOME`, no `RAD_SOCKET`, no inherited
-Git repository/namespace/object/config redirections (including counted and
-parameter configuration), isolated global/system Git configuration, and no
-terminal prompts. It removes shallow-file, graft-file, `GIT_TEST_COMMIT_GRAPH`,
-and `GIT_TEST_MULTI_PACK_INDEX` overrides, pins `GIT_GRAFT_FILE` to an impossible
-path, and disables replacement objects, commit-graph reads, and multi-pack-index
-reads. Diagnostics are captured with bounded retention while the full stream
-is checked for missing content. The child leads its own process group with no
-terminal input; deadline or cancellation kills that group and reaps the child.
+below it; Git `commondir` redirection; grafts; shallow or promisor
+repositories (including effective `extensions.partialclone` configuration);
+object alternates; and effective Git/object paths redirected outside
+RID-local storage. Single and split commit-graph files and multi-pack indexes
+are accepted as native-maintenance caches. Status reads delegates only from
+storage that passes these checks; a refusal is unavailable data, which
+produces an empty delegate list. The reconciler's identity read reports a
+refusal as retryable `identity-inspection-failed`.
 
 ## Result envelopes
 
@@ -603,7 +509,7 @@ interruption stops the status command instead.
 | `not-delegate` | 1 | no | The authenticated signer is not a current delegate. |
 | `inspection-unavailable`, `identity-inspection-failed`, `policy-read-failed`, `policy-apply-failed`, `fetch-incomplete`, `radicle-command-failed`, `radicle-command-timeout`, `git-command-failed` | 1 | yes | Native state or a bounded child command was unavailable; retry after correcting it. |
 | `superseded` | 1 | yes | A newer request replaced the observed one; the next run handles it. |
-| `unsafe-storage` | 1 | no | Storage path safety checks refused deletion, or refused inspection during status verification. |
+| `unsafe-storage` | 1 | no | Storage path safety checks refused deletion. |
 | `storage-failed`, `operation-failed` | 1 | yes | Safe local storage work or an otherwise unclassified operation failed. |
 | `interrupted` | signal | yes | SIGINT or SIGTERM interrupted the command, which the signal then ends; repeat the operation. |
 | `content-unavailable`, `content-invalid`, `unsupported-external-objects`, `identity-mismatch`, `target-not-in-branch`, `not-public`, `timeout` | n/a | n/a | Predicate result reported by status target verification. |

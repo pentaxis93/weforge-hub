@@ -1556,7 +1556,7 @@ mod tests {
         assert!(node.steps().is_empty());
         let profile = seed_radicle::Profile::open(path.parent().unwrap(), "rad").unwrap();
         let corrupt = registry
-            .status(&crate::StatusQuery::of(rid(RID1)), &profile, None, &cancel)
+            .status(&rid(RID1), &profile, None, &cancel)
             .unwrap_err();
         assert_eq!(corrupt.code(), ErrorCode::CorruptState);
         assert_eq!(ledger_rows(&path).0[0].1, "yesterday");

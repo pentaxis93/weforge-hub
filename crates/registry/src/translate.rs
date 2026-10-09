@@ -7,8 +7,7 @@
 
 use registry_api as api;
 use registry_core::{
-    Added, DeregistrationCause, ErrorCode, NativePolicy, NativeScope, Registration, Removed,
-    Status, Verification,
+    Added, DeregistrationCause, ErrorCode, NativePolicy, NativeScope, Registration, Removed, Status,
 };
 use seed_radicle::{Nid, Rid};
 use serde::Serialize;
@@ -97,7 +96,6 @@ pub struct StatusParts {
     pub pending: Option<api::Pending>,
     pub seeding: Option<api::Seeding>,
     pub delegates: Vec<api::Delegate>,
-    pub target: Option<api::TargetResult>,
 }
 
 impl StatusParts {
@@ -110,7 +108,7 @@ impl StatusParts {
             pending: self.pending,
             seeding: self.seeding,
             delegates: self.delegates,
-            target: self.target,
+            target: None,
             url,
         }
     }
@@ -145,13 +143,6 @@ impl From<Status> for StatusParts {
                         .collect(),
                 })
                 .collect(),
-            target: status.target.map(|target| api::TargetResult {
-                verification: match target.verification {
-                    Verification::Verified => api::Verification::Verified,
-                    Verification::Failed => api::Verification::Failed,
-                },
-                error_code: target.error_code.map(error_code),
-            }),
         }
     }
 }
@@ -203,7 +194,7 @@ mod tests {
     use registry_api as api;
     use registry_core::{
         Added, DelegateStatus, DeregistrationCause, Error, NativePolicy, NativeScope, Registration,
-        Removed, SeedingStatus, Status, TargetStatus, Timestamp, Verification,
+        Removed, SeedingStatus, Status, Timestamp,
     };
     use seed_radicle::{BranchName, Nid, Oid, Rid};
     use serde_json::json;
@@ -222,7 +213,6 @@ mod tests {
             registration,
             seeding: None,
             delegates: Vec::new(),
-            target: None,
             url: None,
         }
     }
@@ -309,7 +299,7 @@ mod tests {
             let name = format!("{registration:?}");
             let mut body =
                 serde_json::to_value(StatusParts::from(status(registration))).expect("status");
-            for member in ["seeding", "delegates", "target"] {
+            for member in ["seeding", "delegates"] {
                 body.as_object_mut().expect("status object").remove(member);
             }
             assert_eq!(body, expected, "{name}");
@@ -333,10 +323,6 @@ mod tests {
                     Oid::from_str(oid).expect("OID"),
                 )]),
             }],
-            target: Some(TargetStatus {
-                verification: Verification::Failed,
-                error_code: Some(registry_core::ErrorCode::NotPublic),
-            }),
             url: Some("ignored".to_owned()),
         })
         .with_url("https://h/nodes/h/r".to_owned());
@@ -348,7 +334,7 @@ mod tests {
                 "pending": null,
                 "seeding": {"policy": "block", "scope": "all"},
                 "delegates": [{"nid": NID, "branches": {"refs/heads/main": oid}}],
-                "target": {"verification": "failed", "error_code": "not-public"},
+                "target": null,
                 "url": "https://h/nodes/h/r",
             })
         );

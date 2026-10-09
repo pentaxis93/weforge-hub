@@ -9,7 +9,6 @@ mod fixture;
 mod ledger;
 mod model;
 mod operations;
-mod predicate;
 mod reconciler;
 mod timeout;
 mod timestamp;
@@ -17,13 +16,12 @@ mod worker;
 
 pub use error::{Error, ErrorCode};
 pub use model::{
-    DeregistrationCause, ExplorerUrl, Host, PublicUrl, Registration, StatusQuery, Target,
-    parse_nid, parse_rid,
+    DeregistrationCause, ExplorerUrl, Host, PublicUrl, Registration, parse_nid, parse_rid,
 };
 pub(crate) use model::{Request, Step};
 pub use operations::{
     Added, DelegateStatus, Identities, Imported, NativePolicy, NativeScope, Node, Registry,
-    Removed, SeedingStatus, Status, TargetStatus, Verification,
+    Removed, SeedingStatus, Status,
 };
 pub use reconciler::{Action, Outcome, ReconcileReport, ResultKind, Totals};
 pub use timeout::Timeout;
@@ -52,7 +50,7 @@ mod tests {
 
     use super::{
         DeregistrationCause, Error, ErrorCode, ExplorerUrl, Host, PublicUrl, Registration, Request,
-        StatusQuery, Step, Target, Timestamp, parse_nid, parse_rid,
+        Step, Timestamp, parse_nid, parse_rid,
     };
     use seed_radicle::{Nid, Rid};
 
@@ -125,35 +123,6 @@ mod tests {
     }
 
     #[test]
-    fn a_status_query_verifies_only_a_target_that_names_its_repository() {
-        let rid = Rid::from_str(RID).unwrap();
-        let other = Rid::from_str("rad:z3gqcJUoA1n9HaHKufZs5FCSGazv5").unwrap();
-        let target = |rid: Rid| {
-            Target::from_json(
-                format!(
-                    "{{\"schema_version\":1,\"rid\":\"{rid}\",\"creator_nid\":\"{NID}\",\"branch\":\"refs/heads/main\",\"initial_commit\":\"0123456789abcdef0123456789abcdef01234567\"}}"
-                )
-                .as_bytes(),
-            )
-            .unwrap()
-        };
-
-        let plain = StatusQuery::of(rid);
-        assert_eq!((plain.rid(), plain.target()), (&rid, None));
-        let verifying = StatusQuery::with_target(rid, target(rid)).unwrap();
-        assert_eq!(
-            (verifying.rid(), verifying.target()),
-            (&rid, Some(&target(rid)))
-        );
-        assert_eq!(
-            StatusQuery::with_target(rid, target(other)),
-            Err(Error::InvalidTarget(
-                "target RID does not match status RID".to_owned()
-            ))
-        );
-    }
-
-    #[test]
     fn explorer_url_accepts_only_an_https_origin_with_a_lowercase_host() {
         assert_eq!(
             ExplorerUrl::from_str("https://weforge.build")
@@ -201,36 +170,6 @@ mod tests {
     }
 
     #[test]
-    fn target_requires_exact_schema_one_fields_and_rejects_duplicates() {
-        let valid = format!(
-            "{{\"schema_version\":1,\"rid\":\"{RID}\",\"creator_nid\":\"{NID}\",\"branch\":\"refs/heads/main\",\"initial_commit\":\"0123456789012345678901234567890123456789\"}}"
-        );
-        let target = Target::from_json(valid.as_bytes()).unwrap();
-        assert_eq!(target.rid.to_string(), RID);
-
-        let duplicate = valid.replace(
-            "\"schema_version\":1",
-            "\"schema_version\":1,\"schema_version\":1",
-        );
-        assert_eq!(
-            Target::from_json(duplicate.as_bytes()).unwrap_err().code(),
-            ErrorCode::InvalidTarget
-        );
-        let unknown = valid.replace("\"schema_version\":1", "\"schema_version\":1,\"extra\":0");
-        assert_eq!(
-            Target::from_json(unknown.as_bytes()).unwrap_err().code(),
-            ErrorCode::InvalidTarget
-        );
-        let wrong_schema = valid.replace("\"schema_version\":1", "\"schema_version\":2");
-        assert_eq!(
-            Target::from_json(wrong_schema.as_bytes())
-                .unwrap_err()
-                .code(),
-            ErrorCode::InvalidTarget
-        );
-    }
-
-    #[test]
     fn identifiers_are_accepted_only_in_their_canonical_form() {
         assert_eq!(parse_rid(RID).unwrap().to_string(), RID);
         assert_eq!(parse_nid(NID).unwrap().to_string(), NID);
@@ -255,127 +194,6 @@ mod tests {
                 parse_nid(value).map_err(|error| error.code()),
                 Err(ErrorCode::InvalidNid),
                 "{value}"
-            );
-        }
-        let document = format!(
-            "{{\"schema_version\":1,\"rid\":\"{bare}\",\"creator_nid\":\"{NID}\",\"branch\":\"refs/heads/main\",\"initial_commit\":\"0123456789abcdef0123456789abcdef01234567\"}}"
-        );
-        assert_eq!(
-            Target::from_json(document.as_bytes()).map_err(|error| error.code()),
-            Err(ErrorCode::InvalidTarget)
-        );
-    }
-
-    #[test]
-    fn target_branch_and_commit_take_only_their_schema_one_forms() {
-        let valid = format!(
-            "{{\"schema_version\":1,\"rid\":\"{RID}\",\"creator_nid\":\"{NID}\",\"branch\":\"refs/heads/main\",\"initial_commit\":\"0123456789abcdef0123456789abcdef01234567\"}}"
-        );
-        assert!(Target::from_json(valid.as_bytes()).is_ok());
-        let commit = "0123456789abcdef0123456789abcdef01234567";
-        let non_ascii = format!("a{}", "\u{20ac}".repeat(13));
-        assert_eq!(non_ascii.len(), 40);
-        for (name, document) in [
-            ("tag ref", valid.replace("refs/heads/main", "refs/tags/v1")),
-            ("bare branch name", valid.replace("refs/heads/main", "main")),
-            (
-                "empty branch name",
-                valid.replace("refs/heads/main", "refs/heads/"),
-            ),
-            (
-                "uppercase commit",
-                valid.replace(commit, &commit.to_ascii_uppercase()),
-            ),
-            (
-                "signed commit digits",
-                valid.replace(commit, &"+a".repeat(20)),
-            ),
-            ("non-ASCII commit", valid.replace(commit, &non_ascii)),
-        ] {
-            assert_eq!(
-                Target::from_json(document.as_bytes()).map_err(|error| error.code()),
-                Err(ErrorCode::InvalidTarget),
-                "{name}"
-            );
-        }
-    }
-
-    #[test]
-    fn target_rejects_every_malformed_document_as_invalid_target() {
-        let valid = format!(
-            "{{\"schema_version\":1,\"rid\":\"{RID}\",\"creator_nid\":\"{NID}\",\"branch\":\"refs/heads/main\",\"initial_commit\":\"0123456789012345678901234567890123456789\"}}"
-        );
-        let padded = valid.replacen(
-            '{',
-            &format!("{{\"padding\":\"{}\",", "x".repeat(16 * 1024)),
-            1,
-        );
-        let nested = valid.replacen(
-            '{',
-            &format!(
-                "{{\"nested\":{}0{},",
-                "[".repeat(10_000),
-                "]".repeat(10_000)
-            ),
-            1,
-        );
-        let cases = [
-            ("oversized", padded.into_bytes()),
-            ("deeply nested", nested.into_bytes()),
-            (
-                "boolean schema",
-                valid
-                    .replace("\"schema_version\":1", "\"schema_version\":true")
-                    .into_bytes(),
-            ),
-            (
-                "float schema",
-                valid
-                    .replace("\"schema_version\":1", "\"schema_version\":1.0")
-                    .into_bytes(),
-            ),
-            (
-                "missing member",
-                valid
-                    .replace(",\"branch\":\"refs/heads/main\"", "")
-                    .into_bytes(),
-            ),
-            (
-                "non-string member",
-                valid.replace(&format!("\"{RID}\""), "7").into_bytes(),
-            ),
-            (
-                "lone surrogate in branch",
-                valid
-                    .replace("refs/heads/main", "refs/heads/\\ud800")
-                    .into_bytes(),
-            ),
-            (
-                "NUL in branch",
-                valid
-                    .replace("refs/heads/main", "refs/heads/a\\u0000b")
-                    .into_bytes(),
-            ),
-            (
-                "short commit",
-                valid
-                    .replace("0123456789012345678901234567890123456789", "0123456")
-                    .into_bytes(),
-            ),
-            (
-                "nonstandard constant",
-                valid
-                    .replace("\"schema_version\":1", "\"schema_version\":NaN")
-                    .into_bytes(),
-            ),
-            ("not an object", b"[]".to_vec()),
-            ("invalid UTF-8", [valid.as_bytes(), b"\xff"].concat()),
-        ];
-        for (name, document) in cases {
-            assert_eq!(
-                Target::from_json(&document).map_err(|error| error.code()),
-                Err(ErrorCode::InvalidTarget),
-                "{name}"
             );
         }
     }

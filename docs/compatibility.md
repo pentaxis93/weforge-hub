@@ -10,7 +10,7 @@ that boundary.
 - x86_64 Linux with systemd as PID 1;
 - Radicle CLI and node 1.10.3, with `radicle-node` installed beside `rad`;
 - radicle-httpd 0.28.0;
-- Git for the registry's object verification and test fixtures;
+- Git for the observatory's commit counts and test fixtures;
 - OpenSSH `ssh-keygen` for the registry's signature tests; and
 - Rust 1.98.0 with rustfmt and clippy to build and check the workspace.
 
@@ -41,10 +41,7 @@ unseeding. Keep the profile dedicated to the registry.
 Reads use the published `radicle` crate 0.25.1 through
 `seed-radicle`: the node's own `refs/rad/id` identity document, the
 policy store at `PROFILE/node/policies.db` opened read-only, and delegates'
-`refs/heads/*` tips. Status target verification also reads refs, identity blobs,
-ancestry, and trees through the libraries. It retains one hardened
-`git fsck --full --no-reflogs --no-dangling <initial_commit>` child for complete
-object verification. The [registry contract](../contracts/registry.md)
+`refs/heads/*` tips. The [registry contract](../contracts/registry.md)
 defines the observable behavior and storage checks.
 
 ## Radicle crate and node pairing
