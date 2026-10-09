@@ -215,8 +215,11 @@ mod tests {
     use std::fs;
     use std::os::unix::fs::symlink;
     use std::path::{Path, PathBuf};
+    use std::process::Command;
     use std::str::FromStr as _;
     use std::sync::atomic::{AtomicU64, Ordering};
+
+    use test_fixture::{TempDir, git, identity_storage};
 
     use crate::{Error, Rid};
 
@@ -224,6 +227,7 @@ mod tests {
 
     static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
     const RID: &str = "rad:z6k5SHCkrAeE5ZMJiURaLvBkEN3c";
+    const NID: &str = "z6MkrLMdcAhB15W2gjP2KYUrqJjr3VmP3HvpZPw3WcZxUr4t";
 
     fn layout(name: &str) -> (PathBuf, Rid, PathBuf) {
         let serial = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
@@ -341,6 +345,95 @@ mod tests {
 
         assert!(matches!(error, Error::ExternalObjects(_)), "{error:?}");
         fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn checked_repository_rejects_partial_clone_configuration() {
+        let (home, rid, repository) = layout("partial-clone");
+        bare(&repository);
+        fs::write(
+            repository.join("config"),
+            "[core]\n\tbare = true\n[extensions]\n\tpartialClone = origin\n",
+        )
+        .unwrap();
+
+        let error = unsafe_error(checked_repository(&home, &rid));
+
+        assert!(matches!(error, Error::ExternalObjects(_)), "{error:?}");
+        fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn checked_repository_rejects_alternates_that_are_not_a_regular_file() {
+        let (home, rid, repository) = layout("fifo-alternates");
+        bare(&repository);
+        fs::create_dir_all(repository.join("objects/info")).unwrap();
+        let made = Command::new("mkfifo")
+            .arg(repository.join("objects/info/alternates"))
+            .status()
+            .unwrap();
+        assert!(made.success());
+
+        let error = unsafe_error(checked_repository(&home, &rid));
+
+        assert!(matches!(error, Error::ExternalObjects(_)), "{error:?}");
+        fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn checked_repository_rejects_a_redirected_storage_parent() {
+        let (home, rid, repository) = layout("parent-link");
+        bare(&repository);
+        let external = home.join("external-storage");
+        fs::rename(home.join("storage"), &external).unwrap();
+        symlink(&external, home.join("storage")).unwrap();
+
+        let error = unsafe_error(checked_repository(&home, &rid));
+
+        assert!(matches!(error, Error::UnsafeStorage(_)), "{error:?}");
+        fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn checked_repository_accepts_a_profile_reached_through_a_symlink() {
+        let (home, rid, repository) = layout("alias");
+        bare(&repository);
+        let alias = home.with_extension("alias");
+        symlink(&home, &alias).unwrap();
+
+        checked_repository(&alias, &rid).unwrap();
+
+        fs::remove_file(alias).unwrap();
+        fs::remove_dir_all(home).unwrap();
+    }
+
+    /// Git's own maintenance writes these caches into storage. They are not
+    /// redirects, so they must leave the repository usable.
+    #[test]
+    fn checked_repository_accepts_commit_graphs_and_multi_pack_indexes() {
+        let root = TempDir::new();
+        let home = root.0.join("home");
+        fs::create_dir_all(home.join("storage")).unwrap();
+        let rid = Rid::from_str(RID).unwrap();
+        identity_storage(&root.0, &home, RID, &[NID]);
+        let repository = home.join("storage").join(rid.canonical());
+
+        git(&repository, &["commit-graph", "write", "--reachable"]);
+        assert!(repository.join("objects/info/commit-graph").is_file());
+        checked_repository(&home, &rid).unwrap();
+
+        fs::remove_file(repository.join("objects/info/commit-graph")).unwrap();
+        git(
+            &repository,
+            &["commit-graph", "write", "--reachable", "--split"],
+        );
+        assert!(repository.join("objects/info/commit-graphs").is_dir());
+        checked_repository(&home, &rid).unwrap();
+
+        git(&repository, &["repack", "-ad"]);
+        git(&repository, &["multi-pack-index", "write"]);
+        assert!(repository.join("objects/pack/multi-pack-index").is_file());
+        checked_repository(&home, &rid).unwrap();
     }
 
     #[test]
