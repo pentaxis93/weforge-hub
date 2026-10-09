@@ -10,13 +10,10 @@
 use registry_api::{ErrorCode, NodeId, ReceivedCode, RepoId};
 use serde::de::DeserializeOwned;
 
-pub use registry_api::{Added, Pending, Removed};
+pub use registry_api::{Added, Pending, Removed, Status};
 
 pub const MAX_BODY_BYTES: usize = 16 * 1024;
 pub const MAX_STATUS_BYTES: usize = 1024 * 1024;
-
-/// A status as the client reads it, with codes it may not know.
-pub type Status = registry_api::Status<ReceivedCode>;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Reply<T> {
@@ -86,8 +83,7 @@ pub fn classify_remove(status: u16, body: &[u8], rid: &RepoId, signer: &NodeId) 
 
 /// A status. A registered repository has `added_at`; a settled unregistered
 /// one has none. A pending unregistered repository may have or lack `added_at`,
-/// including while a rejected registration is being cleaned up. A status
-/// carrying a target result is broken: the client never requests one.
+/// including while a rejected registration is being cleaned up.
 #[must_use]
 pub fn classify_status(status: u16, body: &[u8]) -> Reply<Status> {
     if status != 200 {
@@ -103,9 +99,6 @@ pub fn classify_status(status: u16, body: &[u8]) -> Reply<Status> {
         || (!reply.registered && reply.pending.is_none() && reply.added_at.is_some())
     {
         return broken("Registry status response has inconsistent fields");
-    }
-    if reply.target.is_some() {
-        return broken("Registry status carried a target result that was not requested");
     }
     Reply::Ok(reply)
 }

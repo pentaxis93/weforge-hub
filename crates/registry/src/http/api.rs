@@ -636,7 +636,6 @@ mod tests {
                 "pending": null,
                 "seeding": null,
                 "delegates": [],
-                "target": null,
                 "url": format!("https://{HOST}/nodes/{HOST}/{RID}"),
             })
         );

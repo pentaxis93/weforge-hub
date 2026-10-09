@@ -56,7 +56,7 @@ fn requests_have_the_contract_shape() {
         },
         "GET" => Script::Respond {
             status: 200,
-            body: status_body(false, None, None, "u"),
+            body: status_body(false, None, "u"),
         },
         other => panic!("unexpected method {other}"),
     });
@@ -77,7 +77,7 @@ fn requests_have_the_contract_shape() {
         challenge_body(1),
         added_body(RID, NID, true),
         removed_body(RID, NID, true),
-        status_body(false, None, None, "u"),
+        status_body(false, None, "u"),
     ];
     for (reply, (status, body)) in replies
         .iter()

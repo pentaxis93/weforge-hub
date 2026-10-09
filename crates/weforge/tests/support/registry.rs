@@ -14,7 +14,7 @@ use std::{
 
 use registry_api::{
     Added, Challenge, ChallengeReply, ErrorDetail, ErrorReply, Pending, ReceivedCode, Removed,
-    Status, TargetResult, Verification, canonical_nid, canonical_rid,
+    Status, canonical_nid, canonical_rid,
 };
 use weforge::registry::config::RegistryConfig;
 
@@ -243,14 +243,9 @@ pub fn removed_body(rid: &str, signer: &str, removed: bool) -> String {
 
 /// A status. A registered repository, and one whose add awaits
 /// verification (`pending: Some(true)`), carry `added_at`.
-pub fn status_body(
-    registered: bool,
-    pending: Option<bool>,
-    target: Option<(&str, Option<&str>)>,
-    url: &str,
-) -> String {
+pub fn status_body(registered: bool, pending: Option<bool>, url: &str) -> String {
     let at = "2026-09-26T00:00:00Z".to_owned();
-    json(&Status::<ReceivedCode> {
+    json(&Status {
         registered,
         added_at: (registered || pending == Some(true)).then(|| at.clone()),
         pending: pending.map(|unverified| Pending {
@@ -259,14 +254,6 @@ pub fn status_body(
         }),
         seeding: None,
         delegates: Vec::new(),
-        target: target.map(|(verification, error_code)| TargetResult {
-            verification: match verification {
-                "verified" => Verification::Verified,
-                "failed" => Verification::Failed,
-                other => panic!("no verification {other}"),
-            },
-            error_code: error_code.map(ReceivedCode::from),
-        }),
         url: url.to_owned(),
     })
 }

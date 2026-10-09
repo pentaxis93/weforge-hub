@@ -164,7 +164,7 @@ describes the loopback registry.
   Signed damaged storage is preserved and reported for inspection.
 - Unseeded repositories are seeded with scope `all` before registration.
   Registration reads status first and adds only when unknown. It is ready
-  when the registry reports registration, with no particular commit target.
+  when the registry reports the repository registered.
 - `weforge tools` installs or repairs Radicle, its artifact tools and Git and
   OpenSSH prerequisites. It reuses compatible tools, installs the rest from
   pinned, checksum-verified downloads under `~/.local/share/weforge/toolchains/`,

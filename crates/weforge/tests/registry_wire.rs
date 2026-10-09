@@ -33,15 +33,15 @@ fn json(value: &serde_json::Value) -> Vec<u8> {
     serde_json::to_vec(value).unwrap()
 }
 fn unregistered() -> serde_json::Value {
-    serde_json::json!({"registered":false,"added_at":null,"pending":null,"seeding":null,"delegates":[],"target":null,"url":URL})
+    serde_json::json!({"registered":false,"added_at":null,"pending":null,"seeding":null,"delegates":[],"url":URL})
 }
 /// An add awaiting verification: not registered, yet added.
 fn pending() -> serde_json::Value {
-    serde_json::json!({"registered":false,"added_at":"2026-09-26T00:00:00Z","pending":{"requested_at":"2026-09-26T00:00:00Z","unverified":true},"seeding":{"policy":"allow","scope":"all"},"delegates":[],"target":null,"url":URL})
+    serde_json::json!({"registered":false,"added_at":"2026-09-26T00:00:00Z","pending":{"requested_at":"2026-09-26T00:00:00Z","unverified":true},"seeding":{"policy":"allow","scope":"all"},"delegates":[],"url":URL})
 }
 /// A registered repository.
 fn ready() -> serde_json::Value {
-    serde_json::json!({"registered":true,"added_at":"2026-09-26T00:00:00Z","pending":null,"seeding":{"policy":"allow","scope":"all"},"delegates":[{"nid":NID,"branches":{"refs/heads/main":OID}}],"target":null,"url":URL})
+    serde_json::json!({"registered":true,"added_at":"2026-09-26T00:00:00Z","pending":null,"seeding":{"policy":"allow","scope":"all"},"delegates":[{"nid":NID,"branches":{"refs/heads/main":OID}}],"url":URL})
 }
 fn add(registered: bool, added: bool) -> serde_json::Value {
     serde_json::json!({"rid":RID,"signer":NID,"registered":registered,"added":added})
@@ -100,7 +100,6 @@ fn every_success_shape_of_the_current_contract_is_accepted() {
         panic!("ready status refused")
     };
     assert!(status.registered && status.pending.is_none());
-    assert_eq!(status.target, None);
     assert_eq!(status.url, URL);
 }
 
@@ -221,28 +220,6 @@ fn a_reply_that_contradicts_the_request_or_itself_is_broken() {
         200,
         &json(&registered_without_added_at),
     ));
-    for target in [
-        serde_json::json!({"verification":"verified","error_code":null}),
-        serde_json::json!({"verification":"failed","error_code":"content-unavailable"}),
-        serde_json::json!({"verification":"verified","error_code":"timeout"}),
-        serde_json::json!({"verification":"verified","error_code":"content-moved"}),
-        serde_json::json!({"verification":"failed","error_code":null}),
-        serde_json::json!({"verification":"partial","error_code":null}),
-    ] {
-        let mut body = ready();
-        body["target"] = target.clone();
-        let reply = wire::classify_status(200, &json(&body));
-        if target["verification"] == "partial" {
-            broken(&reply);
-        } else {
-            assert_eq!(
-                reply,
-                Reply::Broken {
-                    detail: "Registry status carried a target result that was not requested".into(),
-                }
-            );
-        }
-    }
 }
 
 #[test]
@@ -448,4 +425,20 @@ fn signer_failures_keep_their_own_code() {
     .unwrap_err();
     assert_eq!(error.code.as_str(), "credential-required");
     assert!(error.message.contains("locked"));
+}
+
+#[test]
+fn a_status_with_a_target_member_is_read() {
+    for target in [
+        serde_json::Value::Null,
+        serde_json::json!({"verification":"verified","error_code":null}),
+        serde_json::json!({"verification":"partial","error_code":"content-moved"}),
+    ] {
+        let mut body = ready();
+        body["target"] = target.clone();
+        assert!(
+            matches!(wire::classify_status(200, &json(&body)), Reply::Ok(_)),
+            "{target}"
+        );
+    }
 }

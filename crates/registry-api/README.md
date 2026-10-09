@@ -74,7 +74,7 @@ within `/registry/v1` only in ways that break neither. A client must:
   absence is not;
 - accept the absence of a member the contract marks as added later; and
 - act on an error code it does not know by the reply's HTTP status and
-  `retryable`, and treat an unknown target code as not verified.
+  `retryable`.
 
 The reply types read this way, and `ReceivedCode` keeps an unknown code. The
 contract's [Evolution section](https://weforge.build/nodes/seed.weforge.build/rad:zyT4ocmuv2yx1aT2B9CQVwtVoFzr/tree/main/contracts/registry-api.md#evolution)

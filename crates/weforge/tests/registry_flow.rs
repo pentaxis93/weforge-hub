@@ -36,7 +36,6 @@ fn status(registered: bool, pending: Option<bool>) -> Status {
         }),
         seeding: None,
         delegates: vec![],
-        target: None,
         url: URL.into(),
     }
 }
@@ -218,7 +217,7 @@ fn response(status: u16, body: String) -> Script {
     Script::Respond { status, body }
 }
 fn plain(registered: bool, pending: Option<bool>) -> Script {
-    response(200, registry::status_body(registered, pending, None, URL))
+    response(200, registry::status_body(registered, pending, URL))
 }
 fn issued_challenge(request: &Recorded) -> String {
     let auth = request.header("Authorization").unwrap();
@@ -460,17 +459,13 @@ fn a_proxy_error_page_is_retried_until_the_registry_answers() {
 
 #[test]
 fn hostile_or_malformed_bodies_never_confirm() {
-    for body in [
-        registry::status_body(true, None, None, URL).replace("\"url\":", "\"url\":1,\"url\":"),
-        registry::status_body(true, None, Some(("verified", None)), URL),
-        registry::status_body(true, None, Some(("verified", Some("content-invalid"))), URL),
-    ] {
-        let stub = StubRegistry::start(move |_| response(200, body.clone()));
-        let (client, _temp, processes) = fixture(&stub);
-        let error = failed(add(&client, &processes, &mut Recorder::new(), 2).unwrap_err());
-        assert_eq!(error.code, ErrorCode::ToolVerificationFailed);
-        assert_eq!(stub.count("PUT"), 0);
-    }
+    let duplicate =
+        registry::status_body(true, None, URL).replace("\"url\":", "\"url\":1,\"url\":");
+    let stub = StubRegistry::start(move |_| response(200, duplicate.clone()));
+    let (client, _temp, processes) = fixture(&stub);
+    let error = failed(add(&client, &processes, &mut Recorder::new(), 2).unwrap_err());
+    assert_eq!(error.code, ErrorCode::ToolVerificationFailed);
+    assert_eq!(stub.count("PUT"), 0);
     for (status, body, code) in [
         (
             200,
@@ -510,7 +505,7 @@ fn add_polls_double_on_repeats_and_reset_on_change() {
             1 | 2 => plain(false, Some(true)),
             3 => response(
                 200,
-                registry::status_body(false, Some(true), None, URL)
+                registry::status_body(false, Some(true), URL)
                     .replace("2026-09-26T00:00:00Z", "2026-09-26T00:00:01Z"),
             ),
             _ => plain(true, None),

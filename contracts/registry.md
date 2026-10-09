@@ -476,12 +476,11 @@ of add and remove reports such a run the same way.
 - Add: `command`, `ok`, `rid`, `registered`, `added`, `reconcile`, `error`.
 - Remove: `command`, `ok`, `rid`, `registered`, `removed`, `reconcile`, `error`.
 - Status: `command`, `ok`, `rid`, `status`, `error`. Status contains exactly
-  `registered`, `added_at`, `pending`, `seeding`, `delegates`, `target`, and `url`.
+  `registered`, `added_at`, `pending`, `seeding`, `delegates`, and `url`.
   Pending is null or exactly `{requested_at, unverified}`. Seeding is null or
-  exactly `{policy, scope}`. Target is null when none was supplied.
-  Each delegate contains exactly `nid` and `branches`; branches map complete
-  `refs/heads/...` names to full lowercase Git OIDs. Target contains exactly
-  `verification` and `error_code`.
+  exactly `{policy, scope}`. Each delegate contains exactly `nid` and
+  `branches`; branches map complete `refs/heads/...` names to full lowercase
+  Git OIDs.
 - Reconcile and restore: `command`, `ok`, `rid` (null), `busy`, `outcomes`,
   `totals`, `error`. Each outcome contains exactly `rid`, `action`, `result`,
   and `error`; totals contain exactly `selected`, `completed`, `pending`, and

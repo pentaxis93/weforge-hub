@@ -59,7 +59,7 @@ pub fn respond(status: u16, body: String) -> Script {
 }
 
 pub fn plain(registered: bool, pending: Option<bool>) -> Script {
-    respond(200, registry::status_body(registered, pending, None, URL))
+    respond(200, registry::status_body(registered, pending, URL))
 }
 
 /// Every status says registered, as for a repository already in `WeForge`.

@@ -19,7 +19,7 @@ fn response(status: u16, body: String) -> Script {
 fn status(registered: bool, pending: Option<bool>) -> Script {
     response(
         200,
-        registry::status_body(registered, pending, None, "https://seed.example/repo"),
+        registry::status_body(registered, pending, "https://seed.example/repo"),
     )
 }
 fn request(yes: bool) -> RemoveRequest {

@@ -108,7 +108,6 @@ impl StatusParts {
             pending: self.pending,
             seeding: self.seeding,
             delegates: self.delegates,
-            target: None,
             url,
         }
     }
@@ -334,7 +333,6 @@ mod tests {
                 "pending": null,
                 "seeding": {"policy": "block", "scope": "all"},
                 "delegates": [{"nid": NID, "branches": {"refs/heads/main": oid}}],
-                "target": null,
                 "url": "https://h/nodes/h/r",
             })
         );

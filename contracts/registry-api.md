@@ -104,7 +104,7 @@ a delegate.
 ### Status
 
 `GET /registry/v1/repositories/{rid}` answers `200` with exactly `registered`,
-`added_at`, `pending`, `seeding`, `delegates`, `target` and `url`, shaped as in
+`added_at`, `pending`, `seeding`, `delegates` and `url`, shaped as in
 the registry contract's [status envelope](registry.md#result-envelopes).
 `url` is the repository's page on the public Explorer,
 `<explorer>/nodes/<host>/<rid>`, where `<explorer>` is the service's configured
@@ -199,9 +199,7 @@ on the HTTP status for a code they do not know, and on `retryable`.
 | 500 | every other non-retryable registry contract code | no |
 
 A code in its own row takes that row's status. A `401` also carries
-`WWW-Authenticate: WeForge-SSHSIG`. Predicate results such as
-`target-not-in-branch` are not errors; they appear in a successful status's
-`target.error_code`.
+`WWW-Authenticate: WeForge-SSHSIG`.
 
 ## Evolution
 
@@ -214,19 +212,17 @@ so the contract evolves within `/registry/v1` only in ways that break neither:
   v1 baseline unless this contract marks it as added within `/registry/v1`;
   no member is marked so far. That includes the members of the status's
   parts, which the registry contract lists. Baseline members stay required. A
-  nullable one, such as `pending`, `seeding`, `target` or `added_at`, is
-  always present, as `null` or a value.
+  nullable one, such as `pending`, `seeding` or `added_at`, is always present,
+  as `null` or a value.
 - **Added members.** A member added within `/registry/v1` is marked as added
   in this contract, even one inside a status part the registry contract
   defines, and is optional to clients. A client accepts its absence, which
   means the server predates it.
-- **Codes are open.** `error.code` and `target.error_code` are open value
-  spaces, and a server may add codes within `/registry/v1`. A client acts on an
-  unknown error code by its HTTP status and `retryable`, and treats an unknown
-  target code as not verified.
-- **Other enumerations are closed.** `verification`, `policy`, `scope` and the
-  signed text's `action` are closed. A new value for any of them needs a new
-  version.
+- **Codes are open.** `error.code` is an open value space, and a server may
+  add codes within `/registry/v1`. A client acts on an unknown error code by
+  its HTTP status and `retryable`.
+- **Other enumerations are closed.** `policy`, `scope` and the signed text's
+  `action` are closed. A new value for any of them needs a new version.
 - **Breaking changes.** Renaming or removing a member, changing its type or
   meaning, or making an added member required needs a new version.
 - **Unknown members.** A client ignores members it does not know.

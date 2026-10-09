@@ -12,7 +12,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use weforge_registry_api::{
     Added, ChallengeReply, Delegate, ErrorCode, ErrorReply, Pending, Policy, ReceivedCode, Removed,
-    Scope, Seeding, Status, TargetResult, Verification, canonical_nid, canonical_rid,
+    Scope, Seeding, Status, canonical_nid, canonical_rid,
 };
 
 const RID: &str = "rad:z6k5SHCkrAeE5ZMJiURaLvBkEN3c";
@@ -26,10 +26,9 @@ const ADDED_NEW: &str = r#"{"rid":"rad:z6k5SHCkrAeE5ZMJiURaLvBkEN3c","signer":"z
 const ADDED_REPEATED: &str = r#"{"rid":"rad:z6k5SHCkrAeE5ZMJiURaLvBkEN3c","signer":"z6MkiTDW6PdrfSXBWtaCfC6aPt7FrmW1xv8GtYRqGbZ83TWj","registered":true,"added":false}"#;
 const REMOVED: &str = r#"{"rid":"rad:z6k5SHCkrAeE5ZMJiURaLvBkEN3c","signer":"z6MkiTDW6PdrfSXBWtaCfC6aPt7FrmW1xv8GtYRqGbZ83TWj","registered":false,"removed":true}"#;
 const REMOVED_NOTHING: &str = r#"{"rid":"rad:z6k5SHCkrAeE5ZMJiURaLvBkEN3c","signer":"z6MkiTDW6PdrfSXBWtaCfC6aPt7FrmW1xv8GtYRqGbZ83TWj","registered":false,"removed":false}"#;
-const STATUS_UNREGISTERED: &str = r#"{"registered":false,"added_at":null,"pending":null,"seeding":null,"delegates":[],"target":null,"url":"https://weforge.build/nodes/seed.weforge.build/rad:z6k5SHCkrAeE5ZMJiURaLvBkEN3c"}"#;
-const STATUS_PENDING: &str = r#"{"registered":false,"added_at":"2026-09-26T00:00:00Z","pending":{"requested_at":"2026-09-26T00:00:00Z","unverified":true},"seeding":{"policy":"allow","scope":"all"},"delegates":[],"target":null,"url":"https://weforge.build/nodes/seed.weforge.build/rad:z6k5SHCkrAeE5ZMJiURaLvBkEN3c"}"#;
-const STATUS_REGISTERED: &str = r#"{"registered":true,"added_at":"2026-09-26T00:00:00Z","pending":null,"seeding":{"policy":"allow","scope":"all"},"delegates":[{"nid":"z6MkiTDW6PdrfSXBWtaCfC6aPt7FrmW1xv8GtYRqGbZ83TWj","branches":{"refs/heads/main":"0123456789abcdef0123456789abcdef01234567"}}],"target":{"verification":"verified","error_code":null},"url":"https://weforge.build/nodes/seed.weforge.build/rad:z6k5SHCkrAeE5ZMJiURaLvBkEN3c"}"#;
-const STATUS_FAILED_TARGET: &str = r#"{"registered":true,"added_at":"2026-09-26T00:00:00Z","pending":null,"seeding":{"policy":"allow","scope":"all"},"delegates":[],"target":{"verification":"failed","error_code":"content-unavailable"},"url":"https://weforge.build/nodes/seed.weforge.build/rad:z6k5SHCkrAeE5ZMJiURaLvBkEN3c"}"#;
+const STATUS_UNREGISTERED: &str = r#"{"registered":false,"added_at":null,"pending":null,"seeding":null,"delegates":[],"url":"https://weforge.build/nodes/seed.weforge.build/rad:z6k5SHCkrAeE5ZMJiURaLvBkEN3c"}"#;
+const STATUS_PENDING: &str = r#"{"registered":false,"added_at":"2026-09-26T00:00:00Z","pending":{"requested_at":"2026-09-26T00:00:00Z","unverified":true},"seeding":{"policy":"allow","scope":"all"},"delegates":[],"url":"https://weforge.build/nodes/seed.weforge.build/rad:z6k5SHCkrAeE5ZMJiURaLvBkEN3c"}"#;
+const STATUS_REGISTERED: &str = r#"{"registered":true,"added_at":"2026-09-26T00:00:00Z","pending":null,"seeding":{"policy":"allow","scope":"all"},"delegates":[{"nid":"z6MkiTDW6PdrfSXBWtaCfC6aPt7FrmW1xv8GtYRqGbZ83TWj","branches":{"refs/heads/main":"0123456789abcdef0123456789abcdef01234567"}}],"url":"https://weforge.build/nodes/seed.weforge.build/rad:z6k5SHCkrAeE5ZMJiURaLvBkEN3c"}"#;
 const ERROR: &str = r#"{"error":{"code":"not-delegate","message":"z6MkiTDW6PdrfSXBWtaCfC6aPt7FrmW1xv8GtYRqGbZ83TWj is not a delegate of rad:z6k5SHCkrAeE5ZMJiURaLvBkEN3c","retryable":false}}"#;
 
 /// Members added within v1, by reply, as JSON pointers. A server may send
@@ -68,14 +67,9 @@ fn readers() -> Vec<(&'static str, &'static str, Reads)> {
         ("added", ADDED_REPEATED, reads::<Added>),
         ("removed", REMOVED, reads::<Removed>),
         ("removed", REMOVED_NOTHING, reads::<Removed>),
-        ("status", STATUS_UNREGISTERED, reads::<Status<ReceivedCode>>),
-        ("status", STATUS_PENDING, reads::<Status<ReceivedCode>>),
-        ("status", STATUS_REGISTERED, reads::<Status<ReceivedCode>>),
-        (
-            "status",
-            STATUS_FAILED_TARGET,
-            reads::<Status<ReceivedCode>>,
-        ),
+        ("status", STATUS_UNREGISTERED, reads::<Status>),
+        ("status", STATUS_PENDING, reads::<Status>),
+        ("status", STATUS_REGISTERED, reads::<Status>),
         ("error", ERROR, reads::<ErrorReply<ReceivedCode>>),
     ]
 }
@@ -135,11 +129,10 @@ fn the_client_types_read_every_fixture() {
             .expect("no-op")
             .removed
     );
-    let unregistered: Status<ReceivedCode> =
-        serde_json::from_str(STATUS_UNREGISTERED).expect("unregistered");
+    let unregistered: Status = serde_json::from_str(STATUS_UNREGISTERED).expect("unregistered");
     assert!(!unregistered.registered);
     assert_eq!(unregistered.added_at, None);
-    let pending: Status<ReceivedCode> = serde_json::from_str(STATUS_PENDING).expect("pending");
+    let pending: Status = serde_json::from_str(STATUS_PENDING).expect("pending");
     assert!(!pending.registered);
     assert_eq!(pending.added_at.as_deref(), Some("2026-09-26T00:00:00Z"));
     assert_eq!(
@@ -149,8 +142,7 @@ fn the_client_types_read_every_fixture() {
             unverified: true,
         })
     );
-    let registered: Status<ReceivedCode> =
-        serde_json::from_str(STATUS_REGISTERED).expect("registered");
+    let registered: Status = serde_json::from_str(STATUS_REGISTERED).expect("registered");
     assert_eq!(
         registered,
         Status {
@@ -165,18 +157,8 @@ fn the_client_types_read_every_fixture() {
                 nid,
                 branches: BTreeMap::from([("refs/heads/main".to_owned(), OID.to_owned())]),
             }],
-            target: Some(TargetResult {
-                verification: Verification::Verified,
-                error_code: None,
-            }),
             url: URL.to_owned(),
         }
-    );
-    let failed: Status<ReceivedCode> =
-        serde_json::from_str(STATUS_FAILED_TARGET).expect("failed target");
-    assert_eq!(
-        failed.target.and_then(|target| target.error_code),
-        Some(ReceivedCode::Known(ErrorCode::ContentUnavailable))
     );
     let error: ErrorReply<ReceivedCode> = serde_json::from_str(ERROR).expect("error");
     assert_eq!(error.error.code, ErrorCode::NotDelegate);
@@ -219,7 +201,7 @@ fn a_server_sends_the_baseline_and_only_declared_additions() {
         (
             "status",
             STATUS_REGISTERED,
-            serde_json::to_value(Status::<ErrorCode> {
+            serde_json::to_value(Status {
                 registered: true,
                 added_at: Some("2026-09-26T00:00:00Z".to_owned()),
                 pending: None,
@@ -231,17 +213,13 @@ fn a_server_sends_the_baseline_and_only_declared_additions() {
                     nid,
                     branches: BTreeMap::from([("refs/heads/main".to_owned(), OID.to_owned())]),
                 }],
-                target: Some(TargetResult {
-                    verification: Verification::Verified,
-                    error_code: None,
-                }),
                 url: URL.to_owned(),
             }),
         ),
         (
             "status",
             STATUS_PENDING,
-            serde_json::to_value(Status::<ErrorCode> {
+            serde_json::to_value(Status {
                 registered: false,
                 added_at: Some("2026-09-26T00:00:00Z".to_owned()),
                 pending: Some(Pending {
@@ -253,7 +231,6 @@ fn a_server_sends_the_baseline_and_only_declared_additions() {
                     scope: Scope::All,
                 }),
                 delegates: Vec::new(),
-                target: None,
                 url: URL.to_owned(),
             }),
         ),
@@ -333,21 +310,11 @@ fn an_unknown_member_is_ignored_at_every_level() {
 }
 
 #[test]
-fn an_unknown_code_is_kept_and_not_verified() {
+fn an_unknown_error_code_is_kept() {
     let mut error = value(ERROR);
     error["error"]["code"] = json!("teapot");
     let error: ErrorReply<ReceivedCode> = serde_json::from_value(error).expect("unknown code");
     assert_eq!(error.error.code, ReceivedCode::Unknown("teapot".to_owned()));
-
-    let mut status = value(STATUS_FAILED_TARGET);
-    status["target"]["error_code"] = json!("content-moved");
-    let status: Status<ReceivedCode> = serde_json::from_value(status).expect("unknown target code");
-    let target = status.target.expect("target");
-    assert_eq!(target.verification, Verification::Failed);
-    assert_eq!(
-        target.error_code,
-        Some(ReceivedCode::Unknown("content-moved".to_owned()))
-    );
 }
 
 #[test]
@@ -355,13 +322,8 @@ fn closed_enumerations_and_member_types_are_enforced() {
     let refused = |fixture: &str, pointer: &str, replacement: Value| {
         let mut changed = value(fixture);
         *changed.pointer_mut(pointer).expect("member") = replacement;
-        serde_json::from_value::<Status<ReceivedCode>>(changed).is_err()
+        serde_json::from_value::<Status>(changed).is_err()
     };
-    assert!(refused(
-        STATUS_REGISTERED,
-        "/target/verification",
-        json!("partial")
-    ));
     assert!(refused(STATUS_REGISTERED, "/seeding/policy", json!("deny")));
     assert!(refused(STATUS_REGISTERED, "/seeding/scope", json!("none")));
     assert!(refused(STATUS_REGISTERED, "/registered", json!("true")));
@@ -371,7 +333,23 @@ fn closed_enumerations_and_member_types_are_enforced() {
         json!("z6Mk")
     ));
     assert!(refused(STATUS_REGISTERED, "/url", Value::Null));
-    assert!(refused(STATUS_REGISTERED, "/target/error_code", json!(1)));
     let duplicate = STATUS_UNREGISTERED.replacen('{', "{\"registered\":true,", 1);
-    assert!(serde_json::from_str::<Status<ReceivedCode>>(&duplicate).is_err());
+    assert!(serde_json::from_str::<Status>(&duplicate).is_err());
+}
+
+#[test]
+fn a_status_with_a_target_member_reads_as_the_same_status() {
+    let plain: Status = serde_json::from_str(STATUS_REGISTERED).expect("status");
+    for target in [
+        Value::Null,
+        json!({"verification": "verified", "error_code": null}),
+        json!({"verification": "partial", "error_code": "content-moved"}),
+    ] {
+        let mut extended = value(STATUS_REGISTERED);
+        extended["target"] = target;
+        assert_eq!(
+            serde_json::from_value::<Status>(extended).expect("status with target"),
+            plain
+        );
+    }
 }

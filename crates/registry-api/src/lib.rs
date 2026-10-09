@@ -28,7 +28,7 @@ pub use authorization::{Authorization, InvalidAuthorization};
 pub use code::{ErrorCode, ReceivedCode, UnknownCode};
 pub use reply::{
     Added, ChallengeReply, Delegate, ErrorDetail, ErrorReply, Pending, Policy, Removed, Scope,
-    Seeding, Status, TargetResult, Verification,
+    Seeding, Status,
 };
 pub use request::{Action, Challenge, InvalidChallenge, signed_text};
 pub use signature::{BadSignature, SignError, sign, verify};

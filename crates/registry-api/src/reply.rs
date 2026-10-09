@@ -7,8 +7,8 @@
 //! its own deserializer is required instead, so every nullable baseline
 //! member reads through [`nullable`], which refuses absence.
 //!
-//! The bodies that carry codes are generic over the code: a server's hold
-//! [`ErrorCode`], which it cannot extend, and a client reads them with
+//! The error reply is generic over its code: a server's holds [`ErrorCode`],
+//! which it cannot extend, and a client reads it with
 //! [`ReceivedCode`](crate::ReceivedCode), which keeps a code it does not
 //! know.
 
@@ -53,8 +53,7 @@ pub struct Removed {
 
 /// The reply to `GET /registry/v1/repositories/{rid}`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(bound(deserialize = "C: Deserialize<'de>"))]
-pub struct Status<C = ErrorCode> {
+pub struct Status {
     pub registered: bool,
     #[serde(deserialize_with = "nullable")]
     pub added_at: Option<String>,
@@ -63,8 +62,6 @@ pub struct Status<C = ErrorCode> {
     #[serde(deserialize_with = "nullable")]
     pub seeding: Option<Seeding>,
     pub delegates: Vec<Delegate>,
-    #[serde(deserialize_with = "nullable")]
-    pub target: Option<TargetResult<C>>,
     pub url: String,
 }
 
@@ -103,23 +100,6 @@ pub struct Delegate {
     #[serde(with = "canonical_nid")]
     pub nid: NodeId,
     pub branches: BTreeMap<String, String>,
-}
-
-/// The verification predicate's verdict on a requested target, with its
-/// failure code when it failed.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(bound(deserialize = "C: Deserialize<'de>"))]
-pub struct TargetResult<C = ErrorCode> {
-    pub verification: Verification,
-    #[serde(deserialize_with = "nullable")]
-    pub error_code: Option<C>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Verification {
-    Verified,
-    Failed,
 }
 
 /// The reply to any request that failed.
@@ -205,7 +185,7 @@ mod tests {
 
     use super::{
         Added, ChallengeReply, Delegate, ErrorReply, Pending, Policy, Removed, Scope, Seeding,
-        Status, TargetResult, Verification,
+        Status,
     };
     use crate::code::ErrorCode;
     use crate::{canonical_nid, canonical_rid};
@@ -253,7 +233,7 @@ mod tests {
             )
         );
         assert_eq!(
-            json(&Status::<ErrorCode> {
+            json(&Status {
                 registered: true,
                 added_at: Some("2026-09-26T00:00:00Z".to_owned()),
                 pending: Some(Pending {
@@ -268,10 +248,6 @@ mod tests {
                     nid,
                     branches: BTreeMap::from([("refs/heads/main".to_owned(), OID.to_owned())]),
                 }],
-                target: Some(TargetResult {
-                    verification: Verification::Failed,
-                    error_code: Some(ErrorCode::TargetNotInBranch),
-                }),
                 url: "https://h/nodes/h/r".to_owned(),
             }),
             format!(
@@ -279,22 +255,20 @@ mod tests {
                  \"pending\":{{\"requested_at\":\"2026-09-27T00:00:00Z\",\"unverified\":false}},\
                  \"seeding\":{{\"policy\":\"allow\",\"scope\":\"followed\"}},\
                  \"delegates\":[{{\"nid\":\"{NID}\",\"branches\":{{\"refs/heads/main\":\"{OID}\"}}}}],\
-                 \"target\":{{\"verification\":\"failed\",\"error_code\":\"target-not-in-branch\"}},\
                  \"url\":\"https://h/nodes/h/r\"}}"
             )
         );
         assert_eq!(
-            json(&Status::<ErrorCode> {
+            json(&Status {
                 registered: false,
                 added_at: None,
                 pending: None,
                 seeding: None,
                 delegates: Vec::new(),
-                target: None,
                 url: "u".to_owned(),
             }),
             "{\"registered\":false,\"added_at\":null,\"pending\":null,\"seeding\":null,\
-             \"delegates\":[],\"target\":null,\"url\":\"u\"}"
+             \"delegates\":[],\"url\":\"u\"}"
         );
         assert_eq!(
             json(&ErrorReply::new(ErrorCode::NotDelegate, "no".to_owned())),
