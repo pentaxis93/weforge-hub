@@ -48,11 +48,11 @@ cargo xtask check-publish
 
 The default suite covers the seed's libraries, CLI envelopes, reconciliation
 with a scripted node, storage checks, bridge framing, and qualification
-helpers, and the `weforge` command's setup, preservation, recovery and registry
-client against fake native commands and the `registry` program's own router,
-which catches drift between client and server. Native and installation suites
-are marked ignored so this run needs no live Radicle node or systemd
-installation.
+helpers, and the `weforge` command's initialization, local environment, Radicle
+adapter and registry client against fake native commands and the `registry`
+program's own router, which catches drift between client and server. Native
+and installation suites are marked ignored so this run needs no live Radicle
+node or systemd installation.
 
 `cargo xtask check-macos` type-checks and lints the `weforge` command, its
 tests included, for macOS on Apple Silicon (`aarch64-apple-darwin`). The other

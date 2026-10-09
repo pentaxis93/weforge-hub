@@ -1,21 +1,20 @@
 # WeForge CLI roadmap
 
-WeForge CLI creates repositories and brings existing Git projects into Radicle
-collaboration. It handles local setup, supplies shared collaboration guidance,
-and preserves the owner's history and unfinished work.
+`weforge init` adds a project to WeForge by creating its Git and Radicle
+layers where missing and registering the repository. Rerunning resumes;
+project files, history and work in progress are preserved.
 The [product specification](product-spec.md) defines the intended experience.
 
 ## Direction
 
-Complete the production path for public creation and adoption through the
-WeForge seed's registry. The CLI has a built-in production endpoint, and native
-checks exercise the registry with disposable nodes. A live run against
-`seed.weforge.build`, which has served the registry since 2026-09-26, has not
-been made yet.
+Verify `weforge init` registration with WeForge in production. The CLI has a
+built-in production endpoint, and native checks exercise the registry with
+disposable nodes. A live run against `seed.weforge.build`, which has served
+the registry since 2026-09-26, has not been made yet.
 
-Make the complete setup experience available as an installable release. Release
-distribution and the delivery target remain open. The current repository is
-an implementation for local builds, not a published release.
+Publish the command's first installable release to crates.io through the
+[release procedure](../../../docs/release.md). The current command is available
+for local builds and has not been published.
 
 Verify prerequisite installation and node lifecycle on real Ubuntu/Debian
 x86_64 and ARM64 hosts and on WSL2. Login, protected key handling and WSL
@@ -27,13 +26,12 @@ lints the command for Apple Silicon with every change, but the support has never
 been run or qualified on a Mac. Its qualification, on Intel and Apple Silicon,
 waits for macOS hosts, which WeForge does not have.
 
-Keep setup understandable for newcomers and usable by agents. Validate generated
-instructions in fresh Codex and Claude Code sessions and authorized clones as
-platform coverage expands. Keep seed operations bounded per repository and
-preserve repository identity as the seeding infrastructure grows.
+Keep initialization understandable for newcomers and usable by coding tools.
+Keep seed operations bounded per repository and preserve repository identity
+as the seeding infrastructure grows.
 
-Serve people who install WeForge only to download release artifacts, without
-setting up a project. They have the tools but no identity or artifact daemon;
+Support release-artifact downloads without project setup. An installation has
+the tools but need not have a Radicle profile or a running artifact daemon;
 add a dedicated entry point when that need appears.
 
 Verify the artifact daemon under systemd and WSL2 on real hosts, alongside the
@@ -43,14 +41,12 @@ node lifecycle verification above, and under launchd once macOS hosts exist.
 
 These capabilities are present in source; none has been distributed as a release.
 
-- Create a private project with Git history, collaboration files and verified local Radicle readiness.
-- Reuse or set up prerequisites, native identity, Git attribution and the local node, with explicit management overrides.
-- Install or repair the verified toolchain, including Radicle's artifact tools, with `weforge tools` or during setup, and keep the artifact daemon running with the node so release downloads work.
-- Adopt an ordinary Git worktree privately while preserving history, remotes, staging and unfinished work.
-- Append missing collaboration guidance safely, with an option to preserve every occupied scaffold path.
-- Resume interrupted creation or adoption without duplicating setup, and report conflicts with recovery guidance.
-- Share committed Radicle workflow guidance between Codex and Claude Code through generated instructions and a relative skill link.
-- Create a public project through the registry, authenticate with the native identity and wait for the seed to verify its copy against the recorded initial commit.
-- Adopt an ordinary Git worktree publicly through the registry with the same preservation rules as private adoption.
-- Recover public setup after timeout or lost responses, retaining the recorded initial target and later user work.
+- Add a project to WeForge with `weforge init`, creating the Git and Radicle layers where they are missing and registering the repository.
+- Let a delegate register a repository already on Radicle.
+- Resume by rerunning, without a setup record.
+- Reuse or set up prerequisites, a native identity and the local node, with explicit management overrides.
+- Install or repair the verified toolchain, including Radicle's artifact tools, with `weforge tools` or during initialization, and keep the artifact daemon running with the managed node so release downloads work.
+- Attach a working copy to an already registered repository without delegate authority.
+- Repair interrupted native Radicle creation from storage while retaining the RID and preserving signed repositories.
+- Recover registration after timeout or lost responses by reading current registry status.
 - Remove a repository from the seed with `weforge remove`, leaving the local repository and other nodes' copies unchanged.

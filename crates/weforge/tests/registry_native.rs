@@ -65,7 +65,7 @@ impl Tools {
 fn prerequisite(variable: &str, program: &str) -> PathBuf {
     let value = std::env::var_os(variable).unwrap_or_else(|| {
         panic!(
-            "missing prerequisite: set {variable} (see docs/testing.md, \"Public setup against the registry\")"
+            "missing prerequisite: set {variable} (see docs/testing.md, \"Initialization against the registry\")"
         )
     });
     let path = PathBuf::from(value);
@@ -88,7 +88,7 @@ fn prerequisite(variable: &str, program: &str) -> PathBuf {
 fn registry_binary() -> PathBuf {
     let Some(path) = std::env::var_os("WEFORGE_REGISTRY_BIN") else {
         panic!(
-            "missing prerequisite: run this suite with cargo xtask registry-native, which builds the registry from this tree and sets WEFORGE_REGISTRY_BIN (see docs/testing.md, \"Public setup against the registry\")"
+            "missing prerequisite: run this suite with cargo xtask registry-native, which builds the registry from this tree and sets WEFORGE_REGISTRY_BIN (see docs/testing.md, \"Initialization against the registry\")"
         );
     };
     let path = PathBuf::from(path);

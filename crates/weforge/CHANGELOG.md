@@ -9,9 +9,8 @@ raises the minor version.
 
 Not yet released.
 
-- `weforge new` creates a project and its public or private Radicle
-  repository.
-- `weforge init` adopts an existing Git project, preserving its history and
-  work in progress, and resumes an interrupted setup.
+- `weforge init [DIRECTORY]` adds a project to WeForge: it runs
+  `git init` and `rad init` where they are missing and registers the
+  repository. Running it again resumes.
 - `weforge remove` takes a repository off the WeForge seed.
 - `weforge tools` installs or repairs the Radicle tools WeForge uses.

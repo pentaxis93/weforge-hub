@@ -6,129 +6,308 @@ implementation limits and the [roadmap](roadmap.md) for project direction.
 
 ## Audience and purpose
 
-WeForge CLI creates a general-purpose repository or brings an existing Git
-repository into WeForge, a peer-to-peer system using Radicle. Its primary human
-audience includes people building with coding agents who have little coding
-experience and may find Git intimidating. Coding agents also use the CLI directly.
-The initial product has a narrow scope and completes the setup experience.
+WeForge CLI adds a project to WeForge, a peer-to-peer system using Radicle.
+Its primary human audience includes people building with coding agents who
+have little coding experience and may find Git intimidating. Coding agents
+also use the CLI directly.
 
-The CLI is written in Rust and distributed as a single executable with simple
-installation. Setup handles required supporting tools and the local Radicle
-node. Generated content directly supports Git/Radicle setup, WeForge integration,
-and collaboration through the supported agents.
+One command follows `git init` and `rad init`: it creates the Git and Radicle
+layers where they are missing and registers the repository with WeForge.
+The CLI handles the Radicle tools, identity and local node it needs. It is
+written in Rust and distributed as a single executable.
 
-## Commands and starting conditions
+## Commands
 
 | Command | Starting condition and result |
 | --- | --- |
-| `weforge new <name>` | Create a project directory, initialize Git, generate collaboration files and an initial commit, and complete Radicle and WeForge setup. An unrelated existing directory is an error. |
-| `weforge init` | Set up an existing Git working tree while preserving its history and work. A directory without a Git repository is an error. |
+| `weforge init [DIRECTORY]` | Create the Git and Radicle layers where they are missing and register the repository with WeForge. Rerunning resumes. The result is a public Radicle repository. |
 | `weforge remove [RID]` | Target the current Radicle checkout or an explicit `rad:z…` repository ID. Ask `[y/N]` before deleting only the seed's copy; automation supplies `--yes`. The local repository and other nodes' copies stay unchanged. |
 | `weforge tools` | Install or repair the Radicle tools WeForge uses: Radicle (`rad`, `radicle-node`, `git-remote-rad`), Radicle's artifact tools (`rad-artifact`, `rad-artifact-node`) and the Git and OpenSSH prerequisites. Compatible installed tools are reused and existing commands are never overwritten. It is safe to rerun, and the WeForge installer runs it. |
 
-A repository initialized with Radicle before WeForge setup is an error for
-`init`. Recognize interrupted WeForge setup as a separate case: rerunning `new`
-from the same parent, or `init` inside the created repository, resumes that work.
+## How `init` follows `git init` and `rad init`
 
-Both setup commands automatically commit their setup changes. Provide an override for
-users managing commits themselves. If a repository has no commits and automatic
-commits are disabled, explain the missing initial-commit prerequisite and stop
-before Radicle initialization.
+`git init` makes a directory a Git repository; `rad init` makes a Git
+repository a Radicle repository. `weforge init` runs each where its layer is
+missing, then registers the result with WeForge. Where their rules differ,
+`init` follows these rules:
 
-## Setup experience
-
-### Adaptive prerequisites, identity, and node
-
-Inspect the environment and reuse suitable installed tools and configuration.
-Install missing prerequisites by default. Explain consequential actions in
-ordinary language and provide explicit overrides for people and agents managing
-setup themselves.
-
-Installing WeForge installs its tools, because they involve no choices. Choices
-that depend on the user's intent — identity, key protection, login startup and
-external management — are made during project setup, when that intent is known.
-
-Reuse an existing Radicle identity, or guide creation when one is missing. Use
-Radicle's native identity, keystore, and authentication behavior. New identities
-use native passphrase-free creation by default; optional native protection remains
-available. Preserve the protection of existing encrypted identities. Setup uses
-the existing Radicle identity without requiring a separate WeForge account.
-
-Reuse a running local node or start it when needed. Configure startup at login by
-default, with an override for externally managed setups. Public setup configures
-the connection to the WeForge seed. Installation and startup mechanisms remain
-implementation choices.
-
-### Git attribution
-
-Reuse configured Git attribution, preserving each existing field independently.
-Fill a missing commit name from the Radicle alias and a missing email field with
-a non-deliverable identifier derived from the Radicle public key. Save these
-defaults in repository-local Git configuration for subsequent commits.
-
-Default setup does not prompt for an email address. Users can configure their own
-address. The generated identifier supplies attribution without requiring a mailbox
-or adding a personal email address to history; its exact format remains open.
-
-### Visibility
-
-Offer Public and Private with a brief access explanation and Public preselected.
-Public is also the default for fresh automated setup. `--private` selects Private;
-`--public` explicitly selects Public. These mutually exclusive flags supply the
-choice directly and skip the visibility prompt. Resumption reuses the recorded
-visibility when neither is supplied.
-
-Public repositories are accessible to anyone. A private repository is private
-from creation, with its creator as sole delegate and initial access belonging to
-the creator. The creator chooses peers to authorize through native Radicle sharing.
-
-## Collaboration content
-
-Generate a minimal README with the project name and contribution link, a compact
-CONTRIBUTING guide covering issues, patches, and synchronization, brief agent
-instructions, and a shared Radicle workflow skill. The agreed scaffold text is in
-[scaffolding](scaffolding.md). The generated
-[workflow skill](../assets/scaffold/weforge-radicle/SKILL.md) supplies detailed
-procedures; [testing](testing.md) describes behavioral validation scenarios.
-
-Support Codex and Claude Code by default, regardless of which agent the creator
-has installed. Use this shared layout:
+- **Rerunning follows Git.** An existing layer is reused. Rerunning resumes
+  an interrupted run and lets a repository already on Radicle join WeForge.
+  A working copy without a `rad` remote whose repository this identity has
+  already created and signed under this name is the exception: `init` reports
+  `state-conflict` with the RID and the choices described in
+  [Starting states](#starting-states).
+- **Where it runs follows Radicle.** `DIRECTORY` must be the project root,
+  or a path outside any Git repository. Without it, the current directory is
+  the project root. A missing directory and its missing parents are created
+  as by `git init`. A subdirectory inside a worktree is refused.
 
 ```text
-AGENTS.md
-CLAUDE.md
-.agents/skills/weforge-radicle/SKILL.md
-.claude/skills/weforge-radicle -> ../../.agents/skills/weforge-radicle
+weforge init [DIRECTORY] [--name NAME] [--description TEXT] [--existing RID]
+             [--alias ALIAS] [--protect-key] [--timeout DURATION] [--json]
+             [--no-install] [--no-startup] [--external-node]
 ```
 
-`CLAUDE.md` imports `AGENTS.md` using `@AGENTS.md`. The relative skill-directory
-symlink points to committed content inside the repository. The shared skill uses
-standard name and description metadata and portable instructions. It covers
-repository discovery, issues, patch creation and updates, reviews, integration,
-private sharing, synchronization, and verification of results.
+| Option | Source | Meaning |
+| --- | --- | --- |
+| `--name NAME` | `rad init --name` | Name in the repository's identity document. Defaults to the project root's directory name, as Radicle's prompt does. Checked against Radicle's project-name rules when creating the document. |
+| `--description TEXT` | `rad init --description` | Description in the repository's identity document. Empty by default. |
+| `--existing RID` | `rad init --existing` | Attach to a Radicle repository already in the profile's storage instead of creating one. |
+| `--alias ALIAS` | `rad auth --alias` | Node alias of a new Radicle identity. |
+| `--protect-key` | WeForge | Protect a new identity's key with a passphrase. `rad auth` has no such flag; it asks for a passphrase or reads one from `RAD_PASSPHRASE` or `--stdin`. |
+| `--timeout DURATION` | WeForge | Registration waiting budget: a positive integer with `ms`, `s`, `m` or `h`, default `3m`. |
+| `--json` | WeForge | Write a JSON report and never prompt. Non-terminal input or output also selects JSON. |
+| `--no-install` | WeForge | Reuse installed tools without installing missing ones. |
+| `--no-startup` | WeForge | Do not register the node to start at login. |
+| `--external-node` | WeForge | Use a node started and managed externally. |
 
-### Preservation requirements
+`--name` and `--description` take effect only when `init` creates the
+repository's identity document; `--alias` and `--protect-key` only when it
+creates the Radicle identity. Given when that layer exists, an option is
+ignored with a warning in the report, following Git's re-init rule:
 
-For `init`, leave an existing README unchanged. Automatically append the short
-Radicle section to an existing CONTRIBUTING file and the workflow-skill reference
-to existing agent instructions. Add the shared instruction import to CLAUDE.md
-when needed. Create missing starter files and integration paths.
+```text
+warning: re-init: ignored --alias=bob
+```
 
-`--no-update-existing` preserves occupied scaffold files and integration paths,
-while creating missing ones where possible. Report skipped guidance or integrations;
-repository, identity, node, and applicable public seed setup otherwise continue.
+An ignored option is not validated. An invalid name for an existing Radicle
+repository therefore gives a warning, rather than `invalid-input`.
+`--existing` and `--timeout` apply on every run and are checked first.
 
-Preserve existing history, unrelated content, and users' staged and unstaged work,
-including edits within instruction files being extended. Setup commits contain
-only intended setup additions. User changes retain their content and staging
-state: pre-staged changes must neither enter the setup commit nor become silently
-unstaged. Reruns must not duplicate guidance or overwrite differing skill content.
+`init` creates the Radicle layer with native `rad init`, passing `--public`,
+`--name`, `--description` and `--no-confirm`. Attachment runs
+`rad init --existing RID --no-confirm`. The default branch is the current
+branch, as in `rad init`.
 
-When an occupied path, conflicting edit, or unexpected state prevents safe setup,
-identify the affected path or state and give an actionable recovery step. Preserve
-user work and completed setup. The exact handling of unusual file types, ignored
-paths, instruction overrides, and repository configuration needs implementation
-planning against these preservation requirements.
+Other options of `git init` and `rad init` are not accepted by `weforge init`.
+Run the native command first when its options are needed; `init` then finds
+that layer present, provided the repository is supported. These include Git's
+`-q`, `--bare`, `--template`, `--separate-git-dir`, `--object-format`,
+`--ref-format`, `-b`/`--initial-branch` and `--shared`, and Radicle's
+private creation or explicit public selection, `--default-branch`, `--scope`,
+`--no-seed`, `--no-confirm`, `-u`/`--set-upstream`, `--setup-signing` and `-v`.
+Bare and private repositories remain unsupported.
+
+The three layers are observed in order and created only where missing:
+
+| Layer | Where its state lives | How `init` observes it |
+| --- | --- | --- |
+| Git | Git metadata for the working copy | `git rev-parse` in the project root |
+| Radicle | Repository storage in the profile, the `rad` remote, and the node's seeding policy | Remote URL or predicted RID, identity document, this identity's signed refs, and seeding policy |
+| WeForge | Registry ledger | Registry status endpoint |
+
+Before creating the Radicle layer, `init` ensures the local environment it
+needs. Every Radicle repository it finds is checked for seeding; an unseeded
+repository is seeded with scope `all`, as by `rad seed <rid>`. A repository
+created with `rad init --no-seed` is seeded before registration.
+`init` never writes, edits or commits project files.
+
+## Starting states
+
+| Starting state | What `init` does |
+| --- | --- |
+| Directory missing, or present without Git | Creates the directory if needed and runs `git init`. Stops with `initial-commit-required`; existing files stay as they were. |
+| Git repository without a commit | Stops with `initial-commit-required`, Radicle's prerequisite. |
+| Git repository with a commit, no `rad` remote | Runs `rad init --public` for the current branch. The running identity becomes the sole delegate. Registers the repository. Initialized. |
+| Git repository with a commit, no `rad` remote, `--existing RID` given | Attaches through `rad init --existing RID --no-confirm` and continues as for that Radicle repository below. Missing storage is `missing-prerequisite`, with recovery `rad seed <rid>`. |
+| Radicle repository with `--existing RID` naming another repository | `invalid-input`, naming the RID of the `rad` remote. Nothing changes. |
+| Public Radicle repository, running identity is a delegate, not registered | Registers it. Initialized. |
+| Public Radicle repository, registered | Completes any missing local layers. Reinitialized. |
+| Public Radicle repository, running identity is not a delegate, not registered | `permission-denied`, naming the delegates. Nothing changes. |
+
+An empty directory becomes a Git repository and waits for its first commit,
+as when `git init` is followed by `rad init`. After that commit, rerunning
+`weforge init` continues.
+
+Without `--existing`, a Git repository with no `rad` remote gets a new
+Radicle identity document even when its history came from a Radicle
+repository, for example through a Git mirror. The result is another Radicle
+repository with its own RID. To join the original, fetch it into the profile's
+storage and use `--existing`. Given with a remote naming the same RID,
+`--existing` has nothing to do and `init` continues.
+
+A new RID is the hash of the initial identity document: its name, description,
+default branch, public access and creating identity as sole delegate. Before
+running `rad init`, `init` predicts that RID and looks for it in storage.
+If it finds this identity's signed refs there, this identity has already
+initialized the repository, from this or another working copy. `init` stops
+with `state-conflict`, naming the RID and two choices: join it with
+`--existing <rid>`, or create a separate repository with `--name`.
+If storage exists without this identity's signed refs, the interrupted creation
+is repaired as below.
+
+## Interrupted `rad init`
+
+Native `rad init` writes the storage repository and its identity document,
+then the `rad` remote, the current branch in storage, identity and canonical
+refs, and finally this identity's signed refs. A failed step removes the
+storage and remote; killing the process can leave them behind. Native reruns
+refuse half-written storage, while `rad init --existing` only sets the remote
+and does not finish pushing or signing. `init` recognizes these states from
+storage, reading signed refs independently of the identity document:
+
+| Reachable state | Recognition and action |
+| --- | --- |
+| Git storage directory without a readable identity document or this identity's signed refs | At the predicted RID, or named by a remote matching that prediction: repair. |
+| Readable identity document with this identity as sole delegate, without its signed refs | Found through the predicted RID or remote: repair using the document's name, description and default branch. The branch may already have been pushed. |
+| Complete repository without a seeding policy | Seed it as any unseeded repository. |
+
+An unopenable storage directory or signed storage with an unreadable document
+is `state-conflict`, with `rad inspect <rid>` as recovery guidance. A document
+naming another delegate follows the authority rules; it is not cleaned.
+An explicit `--existing` naming this identity's unsigned creation is also
+`state-conflict`: follow the reported recovery in the original project instead
+of attaching to unfinished storage.
+
+For an interrupted creation, `init` repairs in this order:
+
+1. Settle the inputs that reproduce the RID. A readable document supplies its
+   name, description and default branch; differing supplied name or description
+   is ignored with the re-init warning. Without a document, use the inputs
+   behind the predicted RID. The current branch must match the document's
+   default branch; otherwise stop with `state-conflict` before removal.
+2. Run `rad clean <rid> --no-confirm`, which removes storage this key has not
+   signed. Read storage again; if it remains, stop with `state-conflict` and
+   leave the remote in place.
+3. Remove the `rad` remote if present, as native failure cleanup does.
+4. Run `rad init` again and verify that the RID is unchanged.
+
+The first two states precede the repository's announcement. Repair never cleans a
+repository this identity has signed. Its deterministic identity document
+keeps the RID the same.
+
+A repair can itself be interrupted. After cleaning, a remaining remote at
+the predicted RID identifies the next step; after remote removal, creation
+with the same inputs reproduces the RID. A remote absent from storage and
+not matching the prediction gives `missing-prerequisite`: fetch it with
+`rad seed <rid>`, rerun the command an interrupted run reported, or remove
+it with `git remote remove rad` and initialize this working copy anew.
+
+The reported repair command preserves the document's name and description
+because cleaning removes the document. Rerun that command to retain the RID
+at every boundary; a plain invocation with different inputs can predict and
+create a different repository once the document is gone.
+
+## Authority
+
+The repository's Radicle identity document governs authority. Creating it
+makes the running identity the delegate. Once it exists, registering the
+repository with WeForge is a delegate's act. `init` reads the delegates in
+local storage and compares them with the profile's identity before making
+changes to the Radicle or local environment layers.
+
+A non-delegate's run reads registry status first. If the repository is not
+registered, it reports `permission-denied` and changes nothing. If registered,
+it completes the local environment, the attachment requested by `--existing`
+and the seeding policy, then reports Reinitialized. Attaching a working copy
+needs no delegate authority, as cloning needs none. A later plain
+`weforge init` finds the remote and reuses that repository.
+
+### The key
+
+`init` needs the profile's key where something is signed: native `rad init`
+and the registration's add. A key that cannot be unlocked raises
+`credential-required` at the first signing step reached, rather than before.
+A registered repository's rerun needs no signing key; neither do a
+non-delegate's attachment or seeding. A repair of an interrupted `rad init`
+needs the key before it removes anything, because its own `rad init` signs.
+A passphrase supplied through `RAD_PASSPHRASE` is checked when the profile
+is read, so one that does not unlock the key stops the run before the local
+environment or the Radicle layer changes. A protected node may still need
+its passphrase to start.
+
+## What `init` does not support
+
+Radicle seeds private repositories on allowed nodes; WeForge accepts public
+repositories only. `init` creates public identity documents and refuses an
+existing private repository. Its delegates can make it public through
+`rad publish`; that decision is irreversible.
+
+The following are refused with `unsupported-repository` before changes,
+naming the reason and the correct root where applicable:
+
+- A path inside a Git worktree that is not its root, including a proposed
+  nested repository.
+- A bare repository.
+- A detached `HEAD`.
+- A private Radicle repository.
+- A remote named `rad` whose URL is not a Radicle URL.
+
+Linked worktrees, `.git` files (including a separate Git directory) and `.git`
+symlinks are accepted. Their project root is the worktree's top level.
+A remote naming a repository absent from the profile's storage is
+`missing-prerequisite`, except at a recognized repair boundary described above.
+
+## The local environment
+
+Each run inspects and repairs the environment, reusing suitable tools,
+identity and node configuration. Missing prerequisites are installed by default;
+`--no-install` limits the run to reuse. `weforge tools` performs the same tool
+operation, including Radicle's artifact tools and Git and OpenSSH prerequisites.
+`init`'s help text says what it will do. The report's warnings and next steps
+say what it did and what remains. The overrides `--no-install`, `--no-startup`
+and `--external-node` serve environments managed elsewhere.
+
+Reuse a native Radicle identity, or create one with `rad auth` when absent.
+Use native keystore and authentication behavior. New keys are passphrase-free
+by default; `--protect-key` requests native protection and existing encrypted
+keys retain it. No separate WeForge account is required. At a terminal, ask
+for a new identity's alias; automation must provide `--alias`. Passphrases
+arrive through native credential input or `RAD_PASSPHRASE`, never command-line
+arguments or persisted service configuration.
+
+Reuse a running node or start it when needed, and register login startup by
+default. `--no-startup` skips that registration; `--external-node` requires
+an externally managed running node and skips startup management. A protected
+profile retains its startup registration, but the login runner waits for an
+explicit passphrase-assisted start at each login. The node connects to the
+WeForge seed when registration needs it.
+
+Choices are supplied on each run, including `--alias`, `--protect-key`,
+`--no-startup` and `--external-node`; they are not recorded as setup choices.
+Creation-only options are ignored with warnings once their layer exists.
+The artifact daemon starts alongside the node where managed; its reported
+state is `ready` or `not_running`. Download readiness does not block registration.
+
+## Registration and completion
+
+Success is exit 0 once the registry reports the repository registered.
+An accepted add or a repository identity alone is insufficient. The registry
+registers only after seeding, fetching and verifying public access and the
+requester's delegate authority.
+
+Every run reads status: registered means done, pending means wait, and unknown
+means add. When an add is needed, the node connects to the seed and announces
+the repository, then the profile's key signs the request. Registration retries
+transient connections and polls within `--timeout`, three minutes by default.
+That budget does not limit tool installation or local setup.
+
+Text reports name the result in Git's terms:
+
+```text
+Initialized WeForge project in /home/alice/my-project (rad:z…)
+Reinitialized existing WeForge project in /home/alice/my-project (rad:z…)
+```
+
+A run is `incomplete` when, after finding the project root, it is interrupted
+or the timeout runs out before the registry reports registration, whatever
+`init` last observed. The registry may hold an add whose acknowledgement never
+arrived. Timeout exits 1; interruption writes the report and ends by the signal.
+Every other stop is `error`, without a resume command. See the
+[client contract](../../../contracts/weforge.md) for codes and exit statuses.
+
+The resume command is the invocation: its original working directory and
+arguments, including `DIRECTORY` and all options. It writes options first,
+valued options as `--option=VALUE`, and the directory last, after `--` when
+needed. A repairing run substitutes the document's name and description and
+omits `--existing`, so its command recreates the same repository after cleaning.
+A non-delegate's unanswered status read has the same timeout and resumption rule.
+
+There is no setup record. The state is what each layer created; rerunning
+observes it and supplies what is missing. Locks last only for the run.
+A completed rerun contacts the registry again, and an invocation after removal
+can register the repository again. Project work remains usable after a
+registration timeout.
 
 ## Platform targets
 
@@ -141,83 +320,52 @@ Support includes prerequisite installation and node lifecycle. Test WSL2 startup
 and shutdown explicitly. Minimum OS versions, Linux service environments, tool
 versions, and installation mechanisms remain to be selected and verified.
 
-## Completion and recovery
+## Observable acceptance conditions
 
-Private setup completes when the local repository is usable and its private
-visibility is verified. Public setup additionally waits for the WeForge seed to
-verify its copy against the recorded initial commit on the creator's branch. An
-accepted registry add or repository identity alone is insufficient.
-
-Report readiness, path, repository ID, visibility, and useful next steps. When
-setup remains incomplete, report that accurately, preserve completed work, and
-provide a concrete resume command. Local work remains usable after a seed timeout.
-
-Resume the same repository and registry target, retaining the setup's visibility,
-identity, scaffolding choices, initial commit, and repository ID. Preserve edits
-and commits made after interruption. Seed completion concerns the initial state
-selected for that setup operation. Check the registry's status before requesting
-remaining work, including after an accepted request's response is lost.
-
-Recognize interrupted work even before Git or Radicle initialization has finished.
-An existing directory is resumable by `new` only when it belongs to that interrupted
-setup. Conflicting explicit options explain the recorded choice and produce an
-error. Unexpected conflicting state must not be overwritten. A completed rerun
-reports the existing ready repository without duplicate setup work. For a
-completed public operation, it also reports the recorded confirmation and its
-date without contacting the seed.
-
-Allow three minutes per invocation for seed confirmation, retrying transient
-connections during that period. `--timeout <duration>` changes the seed waiting
-period, for example `--timeout 10m`. It does not limit prerequisite installation
-or local setup; retries may choose a new duration. Incomplete setup exits
-unsuccessfully and completed setup exits successfully. The full exit-code and
-interruption contract remains proposed below.
-
-### Compact walkthroughs
-
-Exact progress wording and prompt details are illustrative.
-
-| Starting point | Interaction and observable result |
-| --- | --- |
-| Newcomer without prerequisites | Run `weforge new my-project`; setup installs missing tools, creates an identity, supplies missing Git attribution, starts the node and configures login startup. Accept Public. Receive starter files, an initial commit, repository ID, and confirmation that the seed obtained the intended initial state. Next step: `cd my-project`. |
-| Existing project with documentation and dirty work | Run `weforge init`. Keep README, append collaboration guidance, and add missing integration paths. The setup commit includes only setup additions; existing history and application/instruction edits retain their staging state. The existing-files override preserves occupied paths and reports skipped integration. |
-| Private project | Run `weforge new my-project --private`. Reuse suitable tools and identity; create the same scaffold and a private repository. Report `Ready: my-project`, `Visibility: Private`, and its ID once local readiness is verified. The creator controls later sharing. |
-| Lost public connection | After local setup, report that seed confirmation could not be obtained within `3m`, that local work can continue, and that `weforge new my-project` resumes setup. A rerun or `weforge init` inside `my-project` reuses the same ID and registry target and reports readiness after confirming the recorded initial state. |
-
-### Observable acceptance conditions
-
-1. Exercise both commands at their valid starting points and verify errors for
-   `init` outside a Git repository, unrelated existing directories for `new`,
-   and pre-existing Radicle setup.
-   Distinguish these from interrupted WeForge operations.
-2. Verify reuse and missing-prerequisite defaults, each explicit override, native
-   identity protection, and independent preservation of Git attribution fields.
-3. Verify Public defaults in interactive and automated use, explicit visibility
-   selection, private visibility from creation, and creator-controlled access.
-4. Inspect commit contents, staged changes, and working changes before and after
-   `init`, including mixed staged/unstaged instruction edits and unrelated untracked
-   files. Check existing-file overrides, collisions, and duplicate-free reruns.
-5. Interrupt local setup and public setup, lose a seed acknowledgement, and resume
-   after subsequent user work. Verify the same intended repository and initial
-   state, preserved user work, and one registration. Conflicts identify recovery
-   actions without overwriting unexpected changes.
-6. Verify local private readiness and public initial-state confirmation separately.
-   Exercise timeout, transient retries, and a changed timeout on resumption.
-7. Verify setup and node lifecycle on each supported platform. Verify instruction
-   and skill discovery and relevant invocation in fresh Codex and Claude Code
-   sessions and fresh clones, including WSL2. Record tested versions and exercise
-   the collaboration scenarios in [testing](testing.md).
+1. Initialize a missing directory and one present without Git. Verify that Git
+   is created and Radicle waits for a first commit; after that commit the same
+   command continues without modifying project files or staged work.
+2. Initialize committed Git repositories and public Radicle repositories.
+   Verify Initialized on registration and Reinitialized on a registered rerun,
+   with registry status read each time.
+3. Attach a plain clone with `--existing`; verify reuse of the RID, matching
+   remote acceptance, differing remote rejection, and missing-storage recovery.
+   Without attachment, verify that a plain clone gets a new RID, or a
+   `state-conflict` naming attachment and a separate name if already signed.
+4. Verify delegate registration, non-delegate refusal without changes, and
+   non-delegate attachment and seeding of a registered repository. Require the
+   signing key only at creation or add, including protected-key cases.
+5. Refuse subdirectories, nested locations, bare repositories, detached `HEAD`
+   and private repositories. Accept linked worktrees, `.git` files and symlinks.
+6. Verify creation-only validation and ignored-option warnings for name,
+   description, alias and key protection. Check `--existing` and `--timeout`
+   on every run and preserve existing identity protection.
+7. Seed an unseeded repository with scope `all` before registration. Verify
+   prerequisite reuse, installation overrides, identity creation and managed
+   or external node behavior.
+8. Interrupt native creation at each reachable storage boundary and repair
+   with the same RID. Preserve signed damaged storage and another identity's
+   repository; stop before cleaning when the default branch differs.
+9. Exercise timeout, transient failures, lost add acknowledgements and signals.
+   Resume the reported invocation, including options and directory; verify the
+   repairing invocation retains name and description after document removal.
+10. Verify registration as the completion condition and repeat initialization
+    after removal. Verify that fatal failures have no resume command.
+11. Run the host checks and macOS compile check for every change; qualify
+    installation and node lifecycle on supported platform hosts, including
+    WSL2 shutdown and restart, as [testing](testing.md) describes.
 
 ## Seed integration dependency and growth
 
-Public setup uses the WeForge seed's registry, the defined interface for adding
+Registration uses the WeForge seed's registry, the defined interface for adding
 and removing individual repositories and reading their status. Its contract is
 this repository's [registry API contract](../../../contracts/registry-api.md).
-The seed verifies its copy against the recorded initial commit before the CLI
-reports public readiness. Radicle handles repository transfer and native
-authorization; the creator's node must be able to connect to the seed.
-Configurable alternative endpoints have not been established as an MVP
-requirement; `WEFORGE_REGISTRY_CONFIG` is a development and testing aid only.
+The seed registers a repository only after it has seeded and fetched it and
+verified that it is public and that the requester is a delegate.
+Radicle handles repository transfer and native authorization; the registering
+node must be able to connect to the seed. Configurable alternative endpoints
+have not been established as an MVP requirement; `WEFORGE_REGISTRY_CONFIG`
+is a development and testing aid only.
 
 Operate on individual repository records identified by repository ID with bounded
 processing and durable recovery. Adding one repository must not load or rewrite
@@ -236,17 +384,8 @@ growth expectations do not establish a numeric capacity promise for the MVP seed
 The following are inputs to later design, not an approved implementation contract:
 
 - **Automation:** settled in the [client contract](../../../contracts/weforge.md):
-  the report, its error codes, the exit statuses and what an interruption
-  does. Public remains the agreed default.
-- **Other inputs and defaults:** override capabilities are requirements; spellings
-  such as `--no-install`, `--no-commit`, `--no-startup`, `--external-node`, and
-  `--alias` remain proposals. Alias fallback, branch selection, exact prompts,
-  and nonstandard-installation handling remain open. The generated Git email
-  `<native-public-key>@users.weforge.invalid` is a candidate format.
-- **Local setup:** determine file-collision behavior, recovery representation,
-  concurrency handling, native initialization, and interaction with hooks, filters,
-  and signing while satisfying preservation and recovery requirements.
-- **Platforms:** tools are installed with WeForge and repaired by every setup
+  the report, its error codes, exit statuses and interruption behavior.
+- **Platforms:** tools are installed with WeForge and repaired by every `init`
   through one operation (`weforge tools`), and Radicle's artifact tools are
   verified by pinned digests checked against the upstream delegate's signed
   release. Distribution, platform minimums, service/startup mechanisms, and

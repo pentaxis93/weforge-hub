@@ -43,28 +43,29 @@ project on WeForge.
 
 ## Start a project
 
-The `weforge` command creates a project, or brings in an existing Git project
-with its files, history, branches and work in progress. On first use it sets up
-what is missing: it installs Radicle, generates an identity and starts a local
-node. It registers the project with WeForge unless you choose Private or pass
-`--private`. A private project is a
-Radicle repository that is not registered with WeForge, and Radicle replicates
-it only to the peers on its allow list. The command also adds collaboration
-guidance and a skill for working with issues, patches and reviews. With
-`--json` it runs without prompts.
+The `weforge init` command adds a Git project to WeForge as a public Radicle
+repository, with its files, history, branches and work in progress. Where
+there is no Git repository it creates one and waits for the first commit.
+On first use it installs Radicle, creates an identity and starts a local node
+where they are missing. With `--json` it runs without prompts.
 
 Until the command's first release, build it from this repository using the
-client README's [Install section](crates/weforge/README.md#install). Then:
+client README's [Install section](crates/weforge/README.md#install). In a new
+directory, the first run initializes Git and stops with `initial-commit-required`.
+Create a file and commit it before continuing:
 
 ```sh
-weforge new my-project
+weforge init my-project
+cd my-project
+echo "# my-project" > README.md
+git add README.md && git commit -m "First commit"
+weforge init
 ```
 
-or, in an existing project:
+In an existing Git project with a commit:
 
 ```sh
-cd existing-project
-weforge init
+cd existing-project && weforge init
 ```
 
 A coding tool can follow the setup instructions at
@@ -79,7 +80,7 @@ own interfaces and release boundaries. The command has not yet been released.
 
 | Package | Purpose |
 | --- | --- |
-| [`weforge`](crates/weforge/) | The `weforge` command, which sets up a project for WeForge and Radicle collaboration. |
+| [`weforge`](crates/weforge/) | The `weforge` command, which adds a project to WeForge through Git, Radicle and registration. |
 | [`seed-radicle`](crates/seed-radicle/) | Shared library for reading Radicle storage and policies, running native actions, and checking storage safety. |
 | [`registry-core`](crates/registry-core/) | The registry's domain library: the ledger, add and remove, reconciliation, and status verification. |
 | [`registry`](crates/registry/) | The `registry` program: admin commands with JSON envelopes, and `registry serve`, the HTTPS interface for delegates' signed add and remove requests. |

@@ -1,14 +1,27 @@
 # weforge
 
-`weforge` sets up a project on [WeForge](https://weforge.build), which runs
+`weforge init` adds a project to [WeForge](https://weforge.build), which runs
 services for projects on [Radicle](https://radicle.dev), a peer-to-peer forge
-built on Git. It creates a new project or brings in an existing Git project,
-sets up a Radicle identity and node where they are missing, and registers the
-project with WeForge unless it is private. It runs interactively in a terminal,
-or without prompts when given `--json`.
+built on Git. It runs `git init` and `rad init` where their layers are missing,
+then registers the repository with WeForge. The result is a public Radicle
+repository, seeded by the local node and by WeForge.
+
+A new directory becomes a Git repository and waits for its first commit.
+Create a file, commit it, and run `init` again to continue:
 
 ```sh
-weforge new my-project
+weforge init my-project
+cd my-project
+echo "# my-project" > README.md
+git add README.md && git commit -m "First commit"
+weforge init
+```
+
+The first run stops with `initial-commit-required`; it creates no project files.
+In an existing Git project with a commit:
+
+```sh
+cd existing-project && weforge init
 ```
 
 ## Install
@@ -40,164 +53,133 @@ for the other platforms.
 
 ## Use
 
-Install or repair the tools WeForge uses:
+Run `weforge init` at the project root, or give that root as `DIRECTORY`.
+It reuses existing Git and Radicle layers and completes registration. A public
+Radicle repository can join WeForge through its delegate's invocation; a
+non-delegate can attach a working copy when it is already registered.
+Project files, history and staged or unstaged work are preserved.
+
+To name a new Radicle repository or give it a description:
+
+```sh
+weforge init existing-project --name my-project --description "Project tools"
+```
+
+A Git clone without a `rad` remote gets a new Radicle repository. To attach
+to the original instead, first ensure it is in the profile's storage. Replace
+`rad:z…` with its repository ID:
+
+```sh
+weforge init clone --existing rad:z…
+```
+
+If the requested repository is absent from storage, `init` reports
+`missing-prerequisite` with `rad seed <rid>` as recovery guidance. If the
+predicted new RID is already signed by this identity, `init` reports
+`state-conflict`: use `--existing <rid>` to join it or `--name` to create a
+separate repository.
+
+`init` installs missing tools, creates a native Radicle identity when needed,
+and reuses or starts the local node. It registers startup at login by default.
+These choices are supplied on each run:
+
+| Option | Use |
+| --- | --- |
+| `--name`, `--description` | Set a new repository's name and description. |
+| `--existing RID` | Attach to a repository already in local Radicle storage. |
+| `--alias ALIAS` | Give a new identity its node alias; required without prompts when no identity exists. |
+| `--protect-key` | Protect a new identity's key with a passphrase. |
+| `--no-install` | Reuse tools without installing missing ones. |
+| `--no-startup` | Skip node startup registration. |
+| `--external-node` | Require a running node managed externally. |
+| `--timeout DURATION` | Change the registration waiting budget, default `3m`, for example `10m`. |
+| `--json` | Write JSON and never prompt. Non-terminal input or output also selects this mode. |
+
+Options for creating a layer are ignored with `re-init: ignored --<option>`
+warnings when it exists; its name or alias is not changed. Existing key
+protection is retained. A passphrase is supplied through native credential
+input or `RAD_PASSPHRASE`, never as a command-line argument. For example,
+noninteractive initialization with a new passphrase-free identity is:
+
+```sh
+weforge init existing-project --alias alice --json
+```
+
+Run `weforge init --help` for the options. Repair tools independently with:
 
 ```sh
 weforge tools --json
 ```
 
-Create a private project interactively. `my-project` is created in the
-current directory:
+### Completion and resumption
 
-```sh
-weforge new my-project --private
-```
+`init` succeeds once the registry reports the repository registered, and its
+report links to the repository's page on the WeForge Explorer. Registration
+means the seed has fetched it and verified public access and the requester's
+delegate authority.
+Text reports say `Initialized WeForge project in …` or, when already
+registered, `Reinitialized existing WeForge project in …`.
 
-For noninteractive use, provide an alias when no Radicle identity exists and
-request JSON output if useful:
+The default three-minute timeout covers registration, including retries,
+rather than installation or local setup. A timeout or interruption after the
+project root is found reports `incomplete` and a resume command. Run the
+reported command from its reported working directory. It includes the options
+and directory of the invocation; a native-creation repair also supplies the
+name and description needed to keep the RID. Local project work remains usable.
+Other failures report an error with recovery guidance where applicable.
 
-```sh
-weforge new my-project --private --alias alice --json
-```
+Every invocation observes current Git, Radicle and registry state. Rerunning
+resumes missing work and reads registry status again, including after a lost
+add response. After removal, a delegate's `init` can register the repository
+again.
 
-Resume the same setup either from its parent directory or from inside the
-created repository:
+### Removal
 
-```sh
-weforge new my-project
-cd my-project
-weforge init
-```
-
-Adopt an existing Git project while preserving its current files, history,
-branch, remotes, upstream, push defaults and staging.
-
-```sh
-cd existing-project
-weforge init --private --alias alice
-```
-
-Default adoption leaves README unchanged and adds the agreed Radicle guidance
-once to eligible `CONTRIBUTING.md`, `AGENTS.md`, and `CLAUDE.md` files. It keeps
-each HEAD, index, and working-tree view's original bytes as an exact prefix and
-retains its mode, so staged and unstaged document edits remain separate. Use
-`--no-update-existing` when you instead want all occupied setup paths skipped.
-
-Deleted, ignored, unusual, unsafe, oversized, non-UTF-8, or exceptionally
-flagged paths are preserved and reported as skipped. Ambiguous or inconsistent
-guidance, an occupied document without a committed baseline, or a changed
-recorded append stops safely with the affected path and recovery guidance.
-Review the preserved file, place the required section exactly once, and commit
-the intended resolution explicitly before rerunning `weforge init`; do not use
-`git add .` or reset unrelated work.
-
-Adoption adds only the `rad` remote entries required for local Radicle storage.
-It does not replace the existing upstream or push selection. To publish the
-recorded branch without relying on those settings, use the branch-explicit
-command reported by `weforge`, for example:
-
-```sh
-git push rad HEAD:'refs/heads/main'
-```
-
-Use `--no-commit` to leave the index and history untouched. Eligible guidance is
-appended only to working files for manual review. Existing history is selected
-immediately; an unborn worktree must first receive a user-created initial
-commit, after which `weforge init` resumes the recorded setup.
-
-### Public setup and removal
-
-To adopt publicly, use `--public` or accept the default Public choice. The
-production registry endpoint and seed node are built in:
-
-```sh
-cd existing-project
-weforge init --public --alias alice
-```
-
-Public adoption saves its setup record before it changes the checkout, then
-reuses the preservation rules above. If confirmation times out or connectivity
-is lost, local Radicle setup remains usable but the command is incomplete; rerun
-`weforge init` from the project (or any subdirectory). The recorded branch,
-initial commit and registry binding are retained. With `--no-commit`, the
-existing HEAD is the seed target; appended guidance remains uncommitted for
-review and is not part of that target. An unborn manual adoption still needs
-your first commit before native setup and seed confirmation can continue.
-
-After public setup, the CLI shows the repository's page on the WeForge
-Explorer, exactly as the seed's status links it, for example
-`https://weforge.build/nodes/seed.weforge.build/rad:z…`.
-
-To remove a repository from the seed, run `weforge remove` in its Radicle
-checkout, or pass its `rad:z…` ID from anywhere. If it is registered with the
-seed, or its registration or removal is in progress, a terminal run asks
-`[y/N]`; supply `--yes` for scripts and `--json` runs. Removal deletes only the
-seed's copy, leaving local and other nodes' copies alone. A completed public
-setup rerun still reports its earlier confirmation date; it does not register a
-repository again after removal.
+Run `weforge remove` in a Radicle checkout, or pass its `rad:z…` ID from
+anywhere. If it is registered with WeForge, or registration or removal is in
+progress, a terminal run asks `[y/N]`; supply `--yes` for scripts and `--json`
+runs. Removal deletes only the seed's copy, leaving local and other nodes'
+copies alone.
 
 For development and testing, `WEFORGE_REGISTRY_CONFIG` can point to an absolute
 JSON file with `version`, `url`, `seed_nid`, and `seed_address`. HTTP is allowed
-only for a registry URL with the literal `http://127.0.0.1` host. The effective
-registry binding is journaled so an unfinished setup cannot switch endpoints
-on resume. The [testing guide](https://weforge.build/nodes/seed.weforge.build/rad:zyT4ocmuv2yx1aT2B9CQVwtVoFzr/tree/main/crates/weforge/docs/testing.md)
-describes the loopback native setup.
-
-Run `weforge new --help` or `weforge init --help` for the supported
-overrides, including external prerequisite/node management, key protection,
-manual commits, startup registration, and occupied scaffold paths. Generated
-projects include `CONTRIBUTING.md` and the `weforge-radicle` workflow skill.
+only for a registry URL with the literal `http://127.0.0.1` host. The
+[testing guide](https://weforge.build/nodes/seed.weforge.build/rad:zyT4ocmuv2yx1aT2B9CQVwtVoFzr/tree/main/crates/weforge/docs/testing.md)
+describes the loopback registry.
 
 ## Current behaviour
 
-The command can create a project or adopt an existing Git worktree while
-preserving its history and in-progress work. It is not the complete MVP:
-
-- `weforge new <name> --private` creates the directory, Git repository,
-  collaboration scaffold, initial commit, private Radicle repository, identity,
-  node setup, and verified local-ready result.
-- `weforge init` adopts an ordinary worktree with its own `.git`
-  directory and named branch, including dirty or unborn projects. It preserves
-  README and appends missing collaboration guidance to eligible tracked text
-  files without folding the owner's staged or unstaged edits into the setup
-  commit. Safe missing collaboration files are added.
-- `--no-update-existing` keeps the earlier preservation policy: every occupied
-  setup path is left alone and reported, while safe missing paths are still
-  created. Recorded and completed setups retain the choices they started
-  with.
-- `weforge init` also resumes an interrupted or completed setup from any
-  subdirectory. Recorded choices, initial history and the selected commit are
-  retained across reruns.
-- Public is the default. Public creation and adoption use the WeForge seed's
-  registry at the built-in production endpoint. A public result is ready only
-  after the seed verifies its copy against the recorded initial commit. Setup
-  waits up to three minutes by default; `--timeout` changes that seed waiting
-  period. If confirmation is incomplete, rerun `init` in the project (or `new`
-  for a created project). A completed rerun reports the recorded confirmation
-  and its date without contacting the seed. An unsupported public request never
-  silently creates a private repository.
-- `weforge remove` takes the current Radicle checkout or an explicit `rad:z…`
-  repository ID off the seed. It asks `[y/N]` before deleting the seed's copy;
-  automation uses `--yes`. The local repository and copies on other Radicle
-  nodes are unchanged.
-- `weforge tools` installs or repairs the Radicle tools WeForge uses: Radicle,
-  Radicle's artifact tools (`rad-artifact` and `rad-artifact-node`, which
-  `rad artifact` runs) and the Git and OpenSSH prerequisites. It reuses
-  compatible tools, installs the rest from pinned, checksum-verified downloads
-  under `~/.local/share/weforge/toolchains/`, links them into `~/.local/bin`
-  without overwriting existing commands, and reports each tool as reused,
-  installed or blocked. The artifact tools are installed even beside your own
-  Radicle; another `rad-artifact` is left alone, and the report says when it
-  shadows WeForge's copy. `new` and `init` run the same step, and
-  `--no-install` limits them to reuse. Rerunning it is always safe.
-- Setup starts Radicle's artifact daemon alongside the node; the login runner
-  checks it at each start. Setup reports `Artifact downloads: ready`, or
-  `not running` with the step that starts it. With `--external-node` it only
-  reports; a protected profile needs `RAD_PASSPHRASE` for the daemon as for the
-  node. Downloads never hold setup back.
-  `rad artifact -r <rid> download --cid <cid>` needs the repository in local
-  storage first: `rad clone <rid>`, or
-  `rad seed <rid>` then `rad sync --fetch`.
+- `init` creates Git where missing, then waits for a commit if the current
+  branch has none. It creates a public Radicle repository with native
+  `rad init`, attaches with native `rad init --existing`, or reuses an existing
+  public repository. It never writes, edits or commits project files.
+- Initialization requires a project root and a named branch. Subdirectories,
+  nested locations, bare repositories, detached `HEAD` and private Radicle
+  repositories are refused. Linked worktrees, `.git` files and symlinks work.
+- Delegates can register repositories. A non-delegate can attach and seed an
+  already registered repository, but an unregistered one gives
+  `permission-denied` before local environment or Radicle changes.
+- Interrupted native creation is repaired from storage through
+  `rad clean <rid> --no-confirm` and another `rad init`, retaining its RID.
+  Signed damaged storage is preserved and reported for inspection.
+- Unseeded repositories are seeded with scope `all` before registration.
+  Registration reads status first and adds only when unknown. It is ready
+  when the registry reports registration, with no particular commit target.
+- `weforge tools` installs or repairs Radicle, its artifact tools and Git and
+  OpenSSH prerequisites. It reuses compatible tools, installs the rest from
+  pinned, checksum-verified downloads under `~/.local/share/weforge/toolchains/`,
+  and links them into `~/.local/bin` without overwriting existing commands.
+  Each tool is reported as reused, installed or blocked. Artifact tools are
+  installed even beside an existing Radicle; a shadowing `rad-artifact` stays
+  in place and is reported. `init` runs the same operation; `--no-install`
+  limits it to reuse.
+- The artifact daemon starts alongside the managed node, and the login runner
+  checks it at each start. Artifact downloads are reported as `ready` or
+  `not_running` with recovery guidance. With `--external-node` the command
+  only reports their state. A protected profile needs `RAD_PASSPHRASE` for
+  daemon and node startup. Downloads do not hold registration back.
+  `rad artifact -r <rid> download --cid <cid>` needs local storage first:
+  `rad clone <rid>`, or `rad seed <rid>` then `rad sync --fetch`.
 
 ## What has been verified
 
@@ -230,7 +212,7 @@ The executable is written to `target/debug/weforge`.
 - The [roadmap](https://weforge.build/nodes/seed.weforge.build/rad:zyT4ocmuv2yx1aT2B9CQVwtVoFzr/tree/main/crates/weforge/docs/roadmap.md)
   describes project direction and implemented outcomes.
 - The [testing guide](https://weforge.build/nodes/seed.weforge.build/rad:zyT4ocmuv2yx1aT2B9CQVwtVoFzr/tree/main/crates/weforge/docs/testing.md)
-  describes the native, agent and platform checks.
+  describes the native and platform checks.
 - The [changelog](https://weforge.build/nodes/seed.weforge.build/rad:zyT4ocmuv2yx1aT2B9CQVwtVoFzr/tree/main/crates/weforge/CHANGELOG.md)
   lists what each version changed.
 

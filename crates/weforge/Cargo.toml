@@ -1,7 +1,7 @@
 [package]
 name = "weforge"
 version = "0.1.0"
-description = "The weforge command: creates a project or adopts an existing Git project for WeForge and Radicle collaboration"
+description = "The weforge command: adds a Git project to WeForge, running git init and rad init where they are missing"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
