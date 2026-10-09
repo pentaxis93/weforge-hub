@@ -495,33 +495,7 @@ fn skipped_custom_guidance_is_preserved_and_warned() {
     let _ = run(r, &mut f.env());
     assert_eq!(git(&f, &p, &["rev-parse", "HEAD"]), head);
 }
-#[test]
-fn conflicting_attribution_environment_is_rejected_by_cli() {
-    let f = Fixture::new();
-    let out = f
-        .command()
-        .env("GIT_AUTHOR_NAME", "Imposter")
-        .args([
-            "new",
-            "my-project",
-            "--private",
-            "--alias",
-            "alice",
-            "--json",
-        ])
-        .output()
-        .unwrap();
-    let value: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(value["error"]["code"], "state-conflict");
-    assert!(
-        !f.git(
-            &f.parent.join("my-project"),
-            &["rev-parse", "--verify", "HEAD"]
-        )
-        .status
-        .success()
-    );
-}
+
 #[test]
 fn invalid_native_alias_is_rejected_before_git_attribution() {
     let f = Fixture::new();
@@ -553,16 +527,7 @@ fn index_lock_is_never_assumed_stale() {
         "other git process"
     );
 }
-#[test]
-fn setup_help_discloses_hooks_filters_and_signing_policy() {
-    let f = Fixture::new();
-    let out = f.cli(&["new", "--help"]);
-    let help = String::from_utf8(out.stdout).unwrap();
-    assert!(
-        help.contains("hooks") && help.contains("filters") && help.contains("signing"),
-        "{help}"
-    );
-}
+
 #[test]
 fn markdown_name_is_escaped_in_generated_readme() {
     let f = Fixture::new();

@@ -145,52 +145,7 @@ fn every_ownership_boundary_resumes_same_operation() {
         );
     }
 }
-#[test]
-fn branch_and_policy_are_retained_and_init_follows_pointer() {
-    let f = Fixture::new();
-    fs::write(
-        f.home.join(".gitconfig"),
-        "[init]\n defaultBranch = trunk\n",
-    )
-    .unwrap();
-    let mut req = request();
-    req.no_commit = Some(true);
-    req.external_node = Some(true);
-    assert_eq!(
-        run(req, &mut f.env()).unwrap_err().code,
-        "missing-prerequisite"
-    );
-    assert_eq!(f.state()["branch"], "trunk");
-    assert_eq!(f.state()["policy"]["no_commit"], true);
-    assert_eq!(f.state()["policy"]["no_startup"], true);
-    fs::write(
-        f.home.join(".gitconfig"),
-        "[init]\n defaultBranch = changed\n",
-    )
-    .unwrap();
-    let target = f.parent.join("my-project");
-    fs::create_dir(target.join("sub")).unwrap();
-    let out = f
-        .command()
-        .current_dir(target.join("sub"))
-        .args(["init", "--json"])
-        .output()
-        .unwrap();
-    json(&out, 1, "missing-prerequisite");
-    assert_eq!(f.state()["branch"], "trunk");
-    let mut conflict = request();
-    conflict.no_commit = Some(false);
-    assert_eq!(
-        run(conflict, &mut f.env()).unwrap_err().code,
-        "choice-conflict"
-    );
-    let mut conflict = request();
-    conflict.alias = Some("bob".into());
-    assert_eq!(
-        run(conflict, &mut f.env()).unwrap_err().code,
-        "choice-conflict"
-    );
-}
+
 #[test]
 fn malformed_or_unknown_journal_is_preserved() {
     for bytes in [b"broken".as_slice(), b"{\"schema_version\":999}"] {
@@ -1667,70 +1622,6 @@ fn changed_branch_reports_state_conflict_with_resume() {
 }
 
 #[test]
-fn signals_stop_children_emit_one_result_and_release_locks() {
-    use std::time::{Duration, Instant};
-    for signal in test_fixture::conformance::SIGNALS {
-        let f = Fixture::new();
-        let bin = f.temp.path().join("bin");
-        fs::create_dir(&bin).unwrap();
-        fs::write(bin.join("git"),"#!/bin/sh\nprintf '%s' \"$$\" > \"$HOME/git-started\"\nprintf '\\033[31mswordfish-secret\\033[0m'\nprintf 'swordfish-secret' >&2\nexec sleep 30\n").unwrap();
-        fs::set_permissions(bin.join("git"), fs::Permissions::from_mode(0o700)).unwrap();
-        let path = std::env::join_paths(
-            std::iter::once(bin).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
-        )
-        .unwrap();
-        let mut child = f
-            .command()
-            .env("PATH", path)
-            .args([
-                "new",
-                "my-project",
-                "--private",
-                "--alias",
-                "alice",
-                "--json",
-            ])
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .spawn()
-            .unwrap();
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while !f.home.join("git-started").exists() && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        assert!(
-            f.home.join("git-started").exists(),
-            "child must reach an owned native process"
-        );
-        let pid: i32 = fs::read_to_string(f.home.join("git-started"))
-            .unwrap()
-            .parse()
-            .unwrap();
-        rustix::process::kill_process(rustix::process::Pid::from_child(&child), signal).unwrap();
-        while child.try_wait().unwrap().is_none() && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        if child.try_wait().unwrap().is_none() {
-            let _ = child.kill();
-            panic!("signal must stop the process promptly");
-        }
-        let out = child.wait_with_output().unwrap();
-        let v = interrupted_json(&out, signal);
-        assert_eq!(v["status"], "incomplete");
-        assert!(!String::from_utf8_lossy(&out.stdout).contains("swordfish-secret"));
-        assert!(out.stderr.is_empty());
-        assert!(
-            rustix::process::test_kill_process(rustix::process::Pid::from_raw(pid).unwrap())
-                .is_err(),
-            "owned child must be reaped"
-        );
-        let id = f.state()["id"].clone();
-        assert_eq!(run(request(), &mut f.env()).unwrap().status, "ready");
-        assert_eq!(f.state()["id"], id);
-    }
-}
-
-#[test]
 fn native_processes_have_closed_stdin_and_bounded_runtime() {
     use std::time::{Duration, Instant};
     let f = Fixture::new();
@@ -1838,57 +1729,6 @@ fn completed_invocation_releases_locks_even_while_an_unrelated_child_runs() {
         let _ = child.wait();
     }
     assert_eq!(resumed.unwrap().status, "ready");
-}
-
-#[test]
-fn kill_releases_kernel_locks_and_resumes_published_operation() {
-    use std::time::{Duration, Instant};
-    let f = Fixture::new();
-    let bin = f.temp.path().join("bin");
-    fs::create_dir(&bin).unwrap();
-    fs::write(
-        bin.join("git"),
-        "#!/bin/sh\nprintf '%s' \"$$\" > \"$HOME/git-started\"\nexec sleep 30\n",
-    )
-    .unwrap();
-    fs::set_permissions(bin.join("git"), fs::Permissions::from_mode(0o700)).unwrap();
-    let path = std::env::join_paths(
-        std::iter::once(bin).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
-    )
-    .unwrap();
-    let mut child = f
-        .command()
-        .env("PATH", path)
-        .args([
-            "new",
-            "my-project",
-            "--private",
-            "--alias",
-            "alice",
-            "--json",
-        ])
-        .stdout(std::process::Stdio::null())
-        .spawn()
-        .unwrap();
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while !f.home.join("git-started").exists() && Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    assert!(f.home.join("git-started").exists());
-    let pid: i32 = fs::read_to_string(f.home.join("git-started"))
-        .unwrap()
-        .parse()
-        .unwrap();
-    let id = f.state()["id"].clone();
-    child.kill().unwrap();
-    child.wait().unwrap();
-    // SIGKILL cannot run cleanup. Stop the intentionally parked test tool ourselves.
-    let _ = rustix::process::kill_process_group(
-        rustix::process::Pid::from_raw(pid).unwrap(),
-        rustix::process::Signal::KILL,
-    );
-    assert_eq!(run(request(), &mut f.env()).unwrap().status, "ready");
-    assert_eq!(f.state()["id"], id);
 }
 
 #[test]

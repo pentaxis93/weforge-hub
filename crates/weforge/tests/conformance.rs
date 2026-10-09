@@ -12,6 +12,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
+use support::seed::{self, NativeControl, Seed};
 use support::*;
 use test_fixture::conformance::{
     SIGNALS, Signal, Stream, assert_ended_by, assert_help, assert_lost_help_is_silent,
@@ -62,7 +63,6 @@ fn help_and_version_go_to_stdout_and_exit_zero() {
     for arguments in [
         &["--help"][..],
         &["--version"],
-        &["new", "--help"],
         &["init", "--help"],
         &["remove", "--help"],
         &["tools", "--help"],
@@ -78,8 +78,7 @@ fn help_and_version_go_to_stdout_and_exit_zero() {
 fn a_usage_failure_exits_two_with_an_invalid_input_report() {
     let f = Fixture::new();
     for arguments in [
-        &["new", "--no-such-option"][..],
-        &["init", "--no-such-option"],
+        &["init", "--no-such-option"][..],
         &["remove", "--no-such-option"],
         &["tools", "--no-such-option"],
         &["node-runner"],
@@ -97,11 +96,11 @@ fn a_usage_failure_exits_two_with_an_invalid_input_report() {
 /// Each command, invoked so that it fails in its first checks: the signal
 /// finds it delivering its ordinary result, which is that failure.
 const FAILING_AT_ONCE: [(&[&str], &str); 4] = [
-    (&["new", "white space", "--json"], "invalid-input"),
     (
-        &["init", "--private", "--alias", "alice", "--json"],
-        "not-git",
+        &["init", "--existing", "not-a-rid", "--json"],
+        "invalid-input",
     ),
+    (&["remove", "--json"], "not-git"),
     (&["remove", "not-a-rid", "--json"], "invalid-input"),
     (&["tools", "--json"], "missing-prerequisite"),
 ];
@@ -133,8 +132,10 @@ fn a_command_blocked_on_its_report_delivers_it_and_ends_by_the_signal() {
 #[test]
 fn a_report_nobody_reads_does_not_outlast_the_budget() {
     let f = Fixture::new();
-    let (mut child, _unread) =
-        spawn_blocked(piped(&f, &["new", "white space", "--json"]), Stream::Stdout);
+    let (mut child, _unread) = spawn_blocked(
+        piped(&f, &["init", "--existing", "not-a-rid", "--json"]),
+        Stream::Stdout,
+    );
     std::thread::sleep(SETTLE);
 
     let sent = Instant::now();
@@ -152,19 +153,32 @@ fn a_report_nobody_reads_does_not_outlast_the_budget() {
 #[test]
 fn a_report_that_cannot_be_written_fails_a_command_that_succeeded() {
     let f = Fixture::new();
-    let arguments = [
-        "new",
-        "my-project",
-        "--private",
-        "--alias",
-        "alice",
-        "--json",
-    ];
-    assert_undelivered_result_fails(piped(&f, &arguments), "weforge");
+    let root = independent(&f, true);
+    let profile = f.home.join(".radicle");
+    let alice = create_profile(&profile, "alice", None);
+    let nid = alice.did.trim_start_matches("did:key:").to_owned();
+    let seed = Seed::start();
+    seed.script(seed::registering(&nid));
+    f.use_registry(&seed.config());
+    let _native = NativeControl::start(&profile, &nid);
+    let arguments = ["init", "--alias", "alice", "--json"];
+    assert_undelivered_result_fails(
+        {
+            let mut command = piped(&f, &arguments);
+            command.current_dir(&root);
+            command
+        },
+        "weforge",
+    );
 
     // Nothing is rolled back: the same command finds the setup complete.
     assert!(f.parent.join("my-project/.git").is_dir());
-    let again = f.cli(&arguments);
+    let again = f
+        .command()
+        .current_dir(&root)
+        .args(arguments)
+        .output()
+        .unwrap();
     assert_eq!(again.status.code(), Some(0), "{again:?}");
     assert_eq!(
         report(&String::from_utf8(again.stdout).unwrap())["status"],
@@ -176,8 +190,8 @@ fn a_report_that_cannot_be_written_fails_a_command_that_succeeded() {
 fn a_command_that_was_already_failing_keeps_its_status_when_its_report_is_lost() {
     let f = Fixture::new();
     for (arguments, code) in [
-        (&["new", "white space", "--json"][..], 2),
-        (&["init", "--private", "--alias", "alice", "--json"], 1),
+        (&["init", "--existing", "not-a-rid", "--json"][..], 2),
+        (&["remove", "--json"], 1),
     ] {
         let out = piped(&f, arguments).stdout(unwritable()).output().unwrap();
         assert_eq!(out.status.code(), Some(code), "{arguments:?}");

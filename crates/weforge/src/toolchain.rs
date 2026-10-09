@@ -71,7 +71,7 @@ pub fn run(request: &ToolsRequest, env: &mut Environment) -> Result<(Report, Exi
                 error: None,
                 resume: None,
                 next_steps: vec![
-                    "Run weforge new <name>, or weforge init in an existing Git project, to set up an identity and the background services.".into(),
+                    "Run weforge init in a Git project to set up an identity and the background services and add the project to WeForge.".into(),
                 ],
                 tools: toolchain.tools,
                 artifact_downloads: None,

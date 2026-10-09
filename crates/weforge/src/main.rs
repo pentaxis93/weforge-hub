@@ -68,7 +68,7 @@ fn main() -> Exit {
             }
             let error = Error::new(
                 ErrorCode::InvalidInput,
-                "Invalid or missing command arguments. Run weforge --help or weforge new --help for usage.",
+                "Invalid or missing command arguments. Run weforge --help or weforge init --help for usage.",
             );
             return deliver(&error.report(), json, error.exit());
         }
@@ -76,9 +76,6 @@ fn main() -> Exit {
     let mut invocation = cli.invocation();
     if let Invocation::NodeRunner(profile) = &invocation {
         return node_runner(profile);
-    }
-    if let Invocation::Setup(request) = &mut invocation {
-        request.json = json;
     }
     if let Invocation::Tools(request) = &mut invocation {
         request.json = json;
@@ -106,7 +103,9 @@ fn main() -> Exit {
             .map(Into::into);
         env.retired_seed_config = std::env::var_os(weforge::registry::config::RETIRED_CONFIG_ENV)
             .is_some_and(|v| !v.is_empty());
-        env.interactive = std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
+        env.interactive = std::io::stdin().is_terminal()
+            && std::io::stdout().is_terminal()
+            && std::io::stderr().is_terminal();
         env.passphrase_present = std::env::var_os("RAD_PASSPHRASE").is_some_and(|p| !p.is_empty());
         env.passphrase = std::env::var("RAD_PASSPHRASE")
             .ok()
@@ -136,8 +135,8 @@ fn main() -> Exit {
         }
         env.processes.stop = ending.stop().clone();
         match invocation {
-            Invocation::Setup(request) => {
-                weforge::setup::run(request, &mut env).map(|report| (report, Exit::Done))
+            Invocation::Init(request) => {
+                weforge::init::run(request, &mut env).map(|report| (report, Exit::Done))
             }
             Invocation::Remove(request) => weforge::remove::run(&request, &mut env)
                 .map(|removal| (removal.report, removal.exit)),

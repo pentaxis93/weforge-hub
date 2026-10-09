@@ -50,7 +50,7 @@ pub struct ToolsRequest {
     pub json: bool,
 }
 pub enum Invocation {
-    Setup(SetupRequest),
+    Init(InitRequest),
     Remove(RemoveRequest),
     Tools(ToolsRequest),
     NodeRunner(PathBuf),
@@ -59,7 +59,7 @@ pub enum Invocation {
 #[command(
     name = "weforge",
     version,
-    about = "Create or adopt a Radicle project and verify local readiness; public setup is confirmed by the WeForge seed"
+    about = "Add a project to WeForge, remove one from the WeForge seed, and keep the Radicle tools WeForge uses in order"
 )]
 pub struct Cli {
     #[command(subcommand)]
@@ -67,16 +67,18 @@ pub struct Cli {
 }
 #[derive(Subcommand)]
 enum Command {
-    /// Create a new project directory and public or private Radicle repository.
-    New {
-        name: String,
-        #[command(flatten)]
-        options: Options,
-    },
-    /// Resume setup, safely add collaboration guidance, or adopt the current Git worktree publicly or privately.
+    #[command(
+        about = "Add a project to WeForge: git init, rad init and registration, each where it is missing.",
+        long_about = "Add a project to WeForge. Runs git init where there is no Git repository and rad init where there is no Radicle repository, then registers the repository with WeForge. The result is a public Radicle repository, seeded by your node and by WeForge. A new directory stops after git init until its first commit; running weforge init again continues. Running it again also resumes an interrupted run, and an option whose layer already exists is ignored with a warning."
+    )]
     Init {
+        #[arg(
+            value_name = "DIRECTORY",
+            help = "The project root, created if it is missing, as git init creates it (default: the current directory)."
+        )]
+        directory: Option<PathBuf>,
         #[command(flatten)]
-        options: Options,
+        options: InitOptions,
     },
     /// Remove a repository from the WeForge seed. Your local repository and other nodes' copies are not changed.
     #[expect(
@@ -114,75 +116,82 @@ enum Command {
     clippy::struct_excessive_bools,
     reason = "independent yes-or-no choices, each its own flag"
 )]
-struct Options {
-    #[arg(long, conflicts_with = "public")]
-    private: bool,
-    #[arg(long, conflicts_with = "private")]
-    public: bool,
-    #[arg(long)]
-    json: bool,
-    #[arg(long)]
+struct InitOptions {
+    #[arg(
+        long,
+        value_name = "NAME",
+        help = "The repository's name, when init creates its Radicle identity document (default: the directory's name)."
+    )]
+    name: Option<String>,
+    #[arg(
+        long,
+        value_name = "TEXT",
+        help = "The repository's description, when init creates its Radicle identity document."
+    )]
+    description: Option<String>,
+    #[arg(
+        long,
+        value_name = "RID",
+        help = "Attach to this Radicle repository, already in your Radicle storage, as rad init --existing does."
+    )]
+    existing: Option<String>,
+    #[arg(
+        long,
+        value_name = "ALIAS",
+        help = "The node alias of a new Radicle identity."
+    )]
     alias: Option<String>,
-    #[arg(long)]
+    #[arg(long, help = "Protect a new Radicle identity's key with a passphrase.")]
     protect_key: bool,
-    #[arg(long)]
-    no_install: bool,
-    #[arg(long)]
-    no_startup: bool,
-    #[arg(long)]
-    external_node: bool,
-    /// Leave staging untouched; an initial manual commit is required before Radicle setup.
-    /// Setup commits bypass hooks and clean filters and respect configured signing.
-    #[arg(long)]
-    no_commit: bool,
-    /// Preserve every occupied setup path instead of appending guidance.
-    #[arg(long)]
-    no_update_existing: bool,
-    /// Seed waiting budget, using a positive integer with ms, s, m or h (default 3m).
-    #[arg(long)]
+    #[arg(
+        long,
+        value_name = "DURATION",
+        help = "How long to wait for registration: a positive integer with ms, s, m or h (default 3m)."
+    )]
     timeout: Option<String>,
+    #[arg(long, help = "Write the report as JSON and never prompt.")]
+    json: bool,
+    #[arg(long, help = "Do not install missing Radicle tools.")]
+    no_install: bool,
+    #[arg(long, help = "Do not register the node to start at login.")]
+    no_startup: bool,
+    #[arg(long, help = "Use a node that something else starts and manages.")]
+    external_node: bool,
 }
 impl Cli {
     #[must_use]
     pub fn invocation(self) -> Invocation {
-        let (name, o) = match self.command {
-            Command::New { name, options } => (Some(name), options),
-            Command::Init { options } => (None, options),
+        match self.command {
+            Command::Init {
+                directory,
+                options: o,
+            } => Invocation::Init(InitRequest {
+                directory,
+                name: o.name,
+                description: o.description,
+                existing: o.existing,
+                alias: o.alias,
+                protect_key: o.protect_key,
+                no_install: o.no_install,
+                no_startup: o.no_startup,
+                external_node: o.external_node,
+                json: o.json,
+                timeout: o.timeout,
+            }),
             Command::Remove {
                 rid,
                 yes,
                 json,
                 timeout,
-            } => {
-                return Invocation::Remove(RemoveRequest {
-                    rid,
-                    yes,
-                    json,
-                    timeout,
-                });
-            }
-            Command::Tools { json } => return Invocation::Tools(ToolsRequest { json }),
-            Command::NodeRunner { profile } => return Invocation::NodeRunner(profile),
-        };
-        Invocation::Setup(SetupRequest {
-            name,
-            private: if o.private {
-                Some(true)
-            } else if o.public {
-                Some(false)
-            } else {
-                None
-            },
-            alias: o.alias,
-            no_commit: o.no_commit.then_some(true),
-            no_install: o.no_install.then_some(true),
-            no_startup: o.no_startup.then_some(true),
-            external_node: o.external_node.then_some(true),
-            no_update_existing: o.no_update_existing.then_some(true),
-            protect_key: o.protect_key.then_some(true),
-            json: o.json,
-            timeout: o.timeout,
-        })
+            } => Invocation::Remove(RemoveRequest {
+                rid,
+                yes,
+                json,
+                timeout,
+            }),
+            Command::Tools { json } => Invocation::Tools(ToolsRequest { json }),
+            Command::NodeRunner { profile } => Invocation::NodeRunner(profile),
+        }
     }
 }
 pub(crate) fn validate_name(name: &str) -> Result<(), Error> {
