@@ -13,9 +13,9 @@ macro_rules! codes {
         /// `bad-signature` and `busy`. Each has the HTTP status and
         /// retryability the contract's table gives it.
         ///
-        /// A server builds error replies and target results only from these,
-        /// so it cannot emit an unlisted code. Reading one is strict; a
-        /// client reads [`ReceivedCode`] instead.
+        /// A server builds error replies only from these, so it cannot emit an
+        /// unlisted code. Reading one is strict; a client reads [`ReceivedCode`]
+        /// instead.
         #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
         pub enum ErrorCode {
             $($variant,)+
@@ -47,7 +47,6 @@ codes! {
     InvalidSchema => "invalid-schema",
     InvalidRid => "invalid-rid",
     InvalidNid => "invalid-nid",
-    InvalidTarget => "invalid-target",
     InvalidHost => "invalid-host",
     UnsupportedSchema => "unsupported-schema",
     CorruptState => "corrupt-state",
@@ -64,19 +63,11 @@ codes! {
     FetchIncomplete => "fetch-incomplete",
     RadicleCommandFailed => "radicle-command-failed",
     RadicleCommandTimeout => "radicle-command-timeout",
-    GitCommandFailed => "git-command-failed",
     Superseded => "superseded",
     UnsafeStorage => "unsafe-storage",
     StorageFailed => "storage-failed",
     OperationFailed => "operation-failed",
     Interrupted => "interrupted",
-    ContentUnavailable => "content-unavailable",
-    ContentInvalid => "content-invalid",
-    UnsupportedExternalObjects => "unsupported-external-objects",
-    IdentityMismatch => "identity-mismatch",
-    TargetNotInBranch => "target-not-in-branch",
-    NotPublic => "not-public",
-    Timeout => "timeout",
 }
 
 impl ErrorCode {
@@ -100,7 +91,6 @@ impl ErrorCode {
                 | Self::FetchIncomplete
                 | Self::RadicleCommandFailed
                 | Self::RadicleCommandTimeout
-                | Self::GitCommandFailed
                 | Self::Superseded
                 | Self::StorageFailed
                 | Self::OperationFailed
@@ -114,7 +104,7 @@ impl ErrorCode {
     #[must_use]
     pub const fn http_status(self) -> u16 {
         match self {
-            Self::InvalidRequest | Self::InvalidRid | Self::InvalidTarget => 400,
+            Self::InvalidRequest | Self::InvalidRid => 400,
             Self::InvalidChallenge | Self::BadSignature => 401,
             Self::NotDelegate => 403,
             Self::UnverifiedAdd | Self::ReconciliationPending => 409,
@@ -168,7 +158,7 @@ impl<'de> Deserialize<'de> for ErrorCode {
     }
 }
 
-/// A code as a client reads it, in `error.code` or `target.error_code`.
+/// A code as a client reads it, in `error.code`.
 /// Codes are open: a server may add one within `/registry/v1`, so a code
 /// this version does not know is kept, not refused.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -241,11 +231,7 @@ mod tests {
     #[test]
     fn every_code_has_the_contracts_status_and_retryability() {
         let rows: [(u16, bool, &[&str]); 7] = [
-            (
-                400,
-                false,
-                &["invalid-request", "invalid-rid", "invalid-target"],
-            ),
+            (400, false, &["invalid-request", "invalid-rid"]),
             (401, true, &["invalid-challenge"]),
             (401, false, &["bad-signature"]),
             (403, false, &["not-delegate"]),
@@ -265,7 +251,6 @@ mod tests {
                     "fetch-incomplete",
                     "radicle-command-failed",
                     "radicle-command-timeout",
-                    "git-command-failed",
                     "superseded",
                     "storage-failed",
                     "operation-failed",
@@ -285,13 +270,6 @@ mod tests {
                     "unsupported-schema",
                     "corrupt-state",
                     "unsafe-storage",
-                    "content-unavailable",
-                    "content-invalid",
-                    "unsupported-external-objects",
-                    "identity-mismatch",
-                    "target-not-in-branch",
-                    "not-public",
-                    "timeout",
                 ],
             ),
         ];

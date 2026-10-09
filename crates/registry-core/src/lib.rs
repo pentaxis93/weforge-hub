@@ -72,11 +72,6 @@ mod tests {
                 false,
             ),
             (Error::Interrupted("stop".to_owned()), "interrupted", true),
-            (
-                Error::ContentInvalid("bad object".to_owned()),
-                "content-invalid",
-                false,
-            ),
         ];
         for (error, code, retryable) in cases {
             assert_eq!(error.code().as_str(), code);

@@ -12,7 +12,6 @@ pub enum ErrorCode {
     InvalidSchema,
     InvalidRid,
     InvalidNid,
-    InvalidTarget,
     InvalidHost,
     UnsupportedSchema,
     CorruptState,
@@ -29,19 +28,11 @@ pub enum ErrorCode {
     FetchIncomplete,
     RadicleCommandFailed,
     RadicleCommandTimeout,
-    GitCommandFailed,
     Superseded,
     UnsafeStorage,
     StorageFailed,
     OperationFailed,
     Interrupted,
-    ContentUnavailable,
-    ContentInvalid,
-    UnsupportedExternalObjects,
-    IdentityMismatch,
-    TargetNotInBranch,
-    NotPublic,
-    Timeout,
 }
 
 impl ErrorCode {
@@ -54,7 +45,6 @@ impl ErrorCode {
             Self::InvalidSchema => "invalid-schema",
             Self::InvalidRid => "invalid-rid",
             Self::InvalidNid => "invalid-nid",
-            Self::InvalidTarget => "invalid-target",
             Self::InvalidHost => "invalid-host",
             Self::UnsupportedSchema => "unsupported-schema",
             Self::CorruptState => "corrupt-state",
@@ -71,19 +61,11 @@ impl ErrorCode {
             Self::FetchIncomplete => "fetch-incomplete",
             Self::RadicleCommandFailed => "radicle-command-failed",
             Self::RadicleCommandTimeout => "radicle-command-timeout",
-            Self::GitCommandFailed => "git-command-failed",
             Self::Superseded => "superseded",
             Self::UnsafeStorage => "unsafe-storage",
             Self::StorageFailed => "storage-failed",
             Self::OperationFailed => "operation-failed",
             Self::Interrupted => "interrupted",
-            Self::ContentUnavailable => "content-unavailable",
-            Self::ContentInvalid => "content-invalid",
-            Self::UnsupportedExternalObjects => "unsupported-external-objects",
-            Self::IdentityMismatch => "identity-mismatch",
-            Self::TargetNotInBranch => "target-not-in-branch",
-            Self::NotPublic => "not-public",
-            Self::Timeout => "timeout",
         }
     }
 }
@@ -127,7 +109,6 @@ errors! {
     InvalidSchema => InvalidSchema,
     InvalidRid => InvalidRid,
     InvalidNid => InvalidNid,
-    InvalidTarget => InvalidTarget,
     InvalidHost => InvalidHost,
     UnsupportedSchema => UnsupportedSchema,
     CorruptState => CorruptState,
@@ -144,19 +125,11 @@ errors! {
     FetchIncomplete => FetchIncomplete,
     RadicleCommandFailed => RadicleCommandFailed,
     RadicleCommandTimeout => RadicleCommandTimeout,
-    GitCommandFailed => GitCommandFailed,
     Superseded => Superseded,
     UnsafeStorage => UnsafeStorage,
     StorageFailed => StorageFailed,
     OperationFailed => OperationFailed,
     Interrupted => Interrupted,
-    ContentUnavailable => ContentUnavailable,
-    ContentInvalid => ContentInvalid,
-    UnsupportedExternalObjects => UnsupportedExternalObjects,
-    IdentityMismatch => IdentityMismatch,
-    TargetNotInBranch => TargetNotInBranch,
-    NotPublic => NotPublic,
-    Timeout => Timeout,
 }
 
 impl Error {
@@ -176,7 +149,6 @@ impl Error {
                 | ErrorCode::FetchIncomplete
                 | ErrorCode::RadicleCommandFailed
                 | ErrorCode::RadicleCommandTimeout
-                | ErrorCode::GitCommandFailed
                 | ErrorCode::Superseded
                 | ErrorCode::StorageFailed
                 | ErrorCode::OperationFailed

@@ -493,25 +493,20 @@ Outcome actions are `add`, `restore`, or `remove`. Results are `verified`,
 
 ## Closed errors
 
-No error code outside this table is emitted. Predicate failure codes in the
-last row occur only in `status.target.error_code`, not as the command error.
-That member also reports `unsafe-storage`, `identity-inspection-failed`,
-`git-command-failed`, and `operation-failed` from the predicate; an
-interruption stops the status command instead.
+No error code outside this table is emitted.
 
 | Code | Exit | Retryable | Meaning |
 | --- | ---: | :---: | --- |
-| `invalid-option`, `invalid-input`, `invalid-json`, `invalid-schema`, `invalid-rid`, `invalid-nid`, `invalid-target`, `invalid-host` | 2 | no | Caller input is malformed or inconsistent. |
+| `invalid-option`, `invalid-input`, `invalid-json`, `invalid-schema`, `invalid-rid`, `invalid-nid`, `invalid-host` | 2 | no | Caller input is malformed or inconsistent. |
 | `unsupported-schema`, `corrupt-state` | 1 | no | Ledger schema/version or stored content is unsupported or corrupt. |
 | `ledger-contention`, `ledger-failed`, `lock-failed` | 1 | yes | Ledger or reconcile lock storage could not be used safely. |
 | `unverified-add`, `reconciliation-pending` | 1 | yes | Remove must wait for a pending add's verification or another pending effect; an add must wait for another signer's pending add. |
 | `not-delegate` | 1 | no | The authenticated signer is not a current delegate. |
-| `inspection-unavailable`, `identity-inspection-failed`, `policy-read-failed`, `policy-apply-failed`, `fetch-incomplete`, `radicle-command-failed`, `radicle-command-timeout`, `git-command-failed` | 1 | yes | Native state or a bounded child command was unavailable; retry after correcting it. |
+| `inspection-unavailable`, `identity-inspection-failed`, `policy-read-failed`, `policy-apply-failed`, `fetch-incomplete`, `radicle-command-failed`, `radicle-command-timeout` | 1 | yes | Native state or a bounded child command was unavailable; retry after correcting it. |
 | `superseded` | 1 | yes | A newer request replaced the observed one; the next run handles it. |
 | `unsafe-storage` | 1 | no | Storage path safety checks refused deletion. |
 | `storage-failed`, `operation-failed` | 1 | yes | Safe local storage work or an otherwise unclassified operation failed. |
 | `interrupted` | signal | yes | SIGINT or SIGTERM interrupted the command, which the signal then ends; repeat the operation. |
-| `content-unavailable`, `content-invalid`, `unsupported-external-objects`, `identity-mismatch`, `target-not-in-branch`, `not-public`, `timeout` | n/a | n/a | Predicate result reported by status target verification. |
 
 The reconciler uses the same codes inside per-RID outcome errors. Such an error
 describes retained work and does not change the successful command exit. The

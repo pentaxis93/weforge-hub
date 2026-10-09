@@ -785,7 +785,6 @@ mod tests {
         use super::ApiError;
         for (error, status) in [
             (Error::InvalidRid(String::new()), StatusCode::BAD_REQUEST),
-            (Error::InvalidTarget(String::new()), StatusCode::BAD_REQUEST),
             (Error::NotDelegate(String::new()), StatusCode::FORBIDDEN),
             (Error::UnverifiedAdd(String::new()), StatusCode::CONFLICT),
             (

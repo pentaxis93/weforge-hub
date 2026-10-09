@@ -266,9 +266,7 @@ fn every_code_at_its_contract_status_maps_to_its_reply() {
         let reply = wire::classify_add(status, &error(code.as_str(), retryable), &rid(), &nid());
         let expected = match code {
             ErrorCode::InvalidChallenge => "rechallenge",
-            ErrorCode::InvalidRequest | ErrorCode::InvalidRid | ErrorCode::InvalidTarget => {
-                "broken"
-            }
+            ErrorCode::InvalidRequest | ErrorCode::InvalidRid => "broken",
             _ if retryable => "wait",
             _ => "refused",
         };
@@ -312,6 +310,25 @@ fn every_code_at_its_contract_status_maps_to_its_reply() {
             reply
         );
         assert_eq!(kind(&wire::classify_challenge(status, &body)), reply);
+    }
+}
+
+#[test]
+fn a_retired_code_is_an_unknown_code() {
+    for (status, text, retryable) in [
+        (400, "invalid-target", false),
+        (503, "git-command-failed", true),
+        (500, "content-unavailable", false),
+    ] {
+        let reply = wire::classify_add(status, &error(text, retryable), &rid(), &nid());
+        assert_eq!(
+            kind(&reply),
+            if retryable { "wait" } else { "refused" },
+            "{text}"
+        );
+        if let Reply::Wait { code } | Reply::Refused { code, .. } = reply {
+            assert_eq!(code, ReceivedCode::Unknown(text.into()));
+        }
     }
 }
 

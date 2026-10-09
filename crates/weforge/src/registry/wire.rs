@@ -147,7 +147,7 @@ fn classify_known<T>(
     }
     match known {
         ErrorCode::InvalidChallenge => Reply::Rechallenge,
-        ErrorCode::InvalidRequest | ErrorCode::InvalidRid | ErrorCode::InvalidTarget => {
+        ErrorCode::InvalidRequest | ErrorCode::InvalidRid => {
             broken("The registry rejected the request")
         }
         _ if retryable => Reply::Wait { code },

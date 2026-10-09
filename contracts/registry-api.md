@@ -189,7 +189,7 @@ on the HTTP status for a code they do not know, and on `retryable`.
 
 | HTTP | Codes | Retryable |
 | --- | --- | --- |
-| 400 | `invalid-request`, `invalid-rid`, `invalid-target` | no |
+| 400 | `invalid-request`, `invalid-rid` | no |
 | 401 | `invalid-challenge` | yes, with a new challenge |
 | 401 | `bad-signature` | no |
 | 403 | `not-delegate` | no |

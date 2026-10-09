@@ -380,7 +380,6 @@ fn exit_for(error: &Error) -> Exit {
         | ErrorCode::InvalidSchema
         | ErrorCode::InvalidRid
         | ErrorCode::InvalidNid
-        | ErrorCode::InvalidTarget
         | ErrorCode::InvalidHost => Exit::Usage,
         _ => Exit::Failed,
     }
