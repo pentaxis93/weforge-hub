@@ -12,7 +12,7 @@ use crate::{
         wire::{self, Reply, Status, TargetResult, Verification},
     },
     report::{Error, ErrorCode},
-    state::SeedTarget,
+    state::{self, SeedTarget},
 };
 
 pub const POLL_START: Duration = Duration::from_secs(1);
@@ -236,7 +236,8 @@ fn timeout_setup(last: Observed, detail: Option<&str>) -> Error {
         ),
     )
 }
-fn timeout_lookup(rid: &str, last: Observed) -> Error {
+fn timeout_lookup(timed_out: &std::cell::Cell<bool>, rid: &str, last: Observed) -> Error {
+    timed_out.set(true);
     Error::new(
         ErrorCode::ToolFailed,
         format!(
@@ -669,30 +670,286 @@ pub fn confirm_add<S: RequestSigner + ?Sized>(
     }
 }
 
-/// Read the repository status, retrying transient registry failures.
+/// The registry's answer once the repository is registered.
+#[derive(Debug)]
+pub struct Registered {
+    pub url: String,
+    /// Whether the first status read found the repository registered.
+    pub already: bool,
+}
+
+/// Why `register` stopped short of registered.
+#[derive(Debug)]
+pub enum Stop {
+    /// The deadline passed, or the run was cancelled. The seed may hold an
+    /// add whose acknowledgement never arrived, so rerunning continues from
+    /// the status rather than repeating anything.
+    Resumable(Error),
+    /// A refusal, a broken reply, a signing or announcement failure:
+    /// rerunning without a change repeats it.
+    Failed(Error),
+}
+
+impl Stop {
+    #[must_use]
+    pub fn into_error(self) -> Error {
+        match self {
+            Self::Resumable(error) | Self::Failed(error) => error,
+        }
+    }
+}
+
+/// Register `rid` with the `WeForge` registry and wait until the seed reports
+/// it registered. The status comes first: pending means keep waiting,
+/// registered means done, unknown means add. The registry is keyed by RID,
+/// so repeating the add is safe. `signer` is called at the first add and
+/// not before: a registered repository needs no key.
 ///
 /// # Errors
 ///
-/// Passes through registry reply errors (`public-unavailable`,
-/// `tool-verification-failed`), deadline errors (`tool-failed`) and cancellation
-/// (`interrupted`).
-pub fn lookup(
+/// `Stop::Resumable` carries `tool-failed` when the deadline passes and
+/// `interrupted` on cancellation. `Stop::Failed` carries
+/// `public-unavailable` when the seed did not keep the repository, registry
+/// reply errors (`public-unavailable`, `tool-verification-failed`), signer
+/// construction and signing errors, and fatal announcement errors.
+pub fn register<S: RequestSigner>(
     client: &Client,
+    signer: impl FnOnce() -> Result<S, Error>,
     rid: &str,
+    announcer: &mut dyn Announce,
     processes: &Processes,
     deadline: Instant,
-) -> Result<Status, Error> {
+) -> Result<Registered, Stop> {
+    let timed_out = std::cell::Cell::new(false);
+    attempt(
+        client, signer, rid, announcer, processes, deadline, &timed_out,
+    )
+    .map_err(|error| {
+        // `interrupted` is the one code only `Processes::check_cancelled`
+        // produces; the deadline is recorded where its error is made.
+        if timed_out.get() || error.code == ErrorCode::Interrupted {
+            Stop::Resumable(error)
+        } else {
+            Stop::Failed(error)
+        }
+    })
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "one recovery-sensitive flow, kept in one piece rather than split to meet a line count"
+)]
+fn attempt<S: RequestSigner>(
+    client: &Client,
+    make_signer: impl FnOnce() -> Result<S, Error>,
+    rid: &str,
+    announcer: &mut dyn Announce,
+    processes: &Processes,
+    deadline: Instant,
+    timed_out: &std::cell::Cell<bool>,
+) -> Result<Registered, Error> {
     let repository = repository(rid)?;
+    let mut make_signer = Some(make_signer);
+    let mut signer: Option<S> = None;
+    let mut accepted_add = false;
+    let mut announced_at = None;
     let mut last = Observed::Unreached;
+    let mut transport_detail = None;
+    let mut poll = POLL_START;
+    let mut previous = None;
     let mut errors = 0;
+    let mut failed_plain_status = false;
+    let mut rechallenges = 0;
+    let mut first = true;
     loop {
-        check(processes, deadline, || timeout_lookup(rid, last))?;
+        check(processes, deadline, || {
+            timeout(timed_out, rid, last, transport_detail.as_deref())
+        })?;
         let Some(reply) = request(
             client.status(&repository, None, processes, deadline),
             |s, b| wire::classify_status(s, b, false),
         )?
         else {
-            return Err(timeout_lookup(rid, last));
+            return Err(timeout(timed_out, rid, last, transport_detail.as_deref()));
+        };
+        let status = match reply {
+            Reply::Ok(status) => {
+                if failed_plain_status {
+                    errors = 0;
+                    failed_plain_status = false;
+                }
+                status
+            }
+            Reply::Transport { detail } => {
+                failed_plain_status = true;
+                last = Observed::Unreached;
+                transport_detail = Some(detail);
+                backoff(processes, deadline, &mut errors)?;
+                continue;
+            }
+            Reply::Wait { .. } => {
+                failed_plain_status = true;
+                last = Observed::Busy;
+                backoff(processes, deadline, &mut errors)?;
+                continue;
+            }
+            other => return Err(terminal(other, None)),
+        };
+        last = if status.pending.is_some() {
+            pending_add(&status)
+        } else {
+            Observed::NotFetched
+        };
+        let already = std::mem::replace(&mut first, false);
+        let changed = previous.replace(observation(&status)) != Some(observation(&status));
+        if changed {
+            errors = 0;
+        }
+        match add_step(&status, accepted_add) {
+            AddStep::TargetStatus => {
+                return Ok(Registered {
+                    url: status.url,
+                    already,
+                });
+            }
+            AddStep::Wait => {
+                last = pending_add(&status);
+                announce_if_due(announcer, processes, deadline, &mut announced_at)?;
+                poll = next_poll(poll, changed);
+                delay(processes, deadline, poll)?;
+            }
+            AddStep::Rejected => {
+                return Err(Error::new(
+                    ErrorCode::PublicUnavailable,
+                    format!(
+                        "The WeForge seed fetched {rid} and did not keep it. Only a delegate of the repository can add it, and the repository must be public."
+                    ),
+                ));
+            }
+            AddStep::Add => {
+                match announcer.announce(processes, deadline) {
+                    Ok(()) => announced_at = Some(Instant::now()),
+                    Err(AnnounceError::Retryable(_)) => {
+                        failed_plain_status = false;
+                        announced_at = Some(Instant::now());
+                        backoff(processes, deadline, &mut errors)?;
+                        continue;
+                    }
+                    Err(AnnounceError::Fatal(error)) => return Err(error),
+                }
+                if signer.is_none() {
+                    let make = make_signer.take().ok_or_else(|| {
+                        state::conflict("The registration signer was requested twice.")
+                    })?;
+                    signer = Some(make()?);
+                }
+                let Some(signer) = signer.as_ref() else {
+                    return Err(state::conflict("The registration signer is missing."));
+                };
+                match signed_mutation(
+                    MutationRequest {
+                        client,
+                        signer,
+                        action: Action::Add,
+                        rid: &repository,
+                        processes,
+                        deadline,
+                        rechallenges: &mut rechallenges,
+                    },
+                    || timeout(timed_out, rid, last, transport_detail.as_deref()),
+                )? {
+                    MutationAttempt::Acknowledged(added) => {
+                        accepted_add |= added;
+                        errors = 0;
+                    }
+                    MutationAttempt::Retry(reason) => {
+                        failed_plain_status = false;
+                        match reason {
+                            RetryReason::Transport(detail) => {
+                                last = Observed::Unreached;
+                                transport_detail = Some(detail);
+                            }
+                            RetryReason::Busy => last = Observed::Busy,
+                            RetryReason::RechallengeLimit => {}
+                        }
+                        backoff(processes, deadline, &mut errors)?;
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The deadline's error, recorded as such for `register`'s classification.
+fn timeout(
+    timed_out: &std::cell::Cell<bool>,
+    rid: &str,
+    last: Observed,
+    detail: Option<&str>,
+) -> Error {
+    timed_out.set(true);
+    timeout_register(rid, last, detail)
+}
+
+fn timeout_register(rid: &str, last: Observed, detail: Option<&str>) -> Error {
+    let suffix = if last == Observed::Unreached {
+        detail
+            .map(|value| format!(" ({value})"))
+            .unwrap_or_default()
+    } else {
+        String::new()
+    };
+    Error::new(
+        ErrorCode::ToolFailed,
+        format!(
+            "WeForge did not finish registering {rid} before the timeout: {}{suffix}.",
+            last.describe()
+        ),
+    )
+}
+
+/// Read the repository status, retrying transient registry failures.
+///
+/// # Errors
+///
+/// `Stop::Resumable` carries deadline errors (`tool-failed`) and cancellation
+/// (`interrupted`). `Stop::Failed` carries registry reply errors
+/// (`public-unavailable`, `tool-verification-failed`) and invalid repository IDs
+/// (`invalid-input`).
+pub fn lookup(
+    client: &Client,
+    rid: &str,
+    processes: &Processes,
+    deadline: Instant,
+) -> Result<Status, Stop> {
+    let timed_out = std::cell::Cell::new(false);
+    attempt_lookup(client, rid, processes, deadline, &timed_out).map_err(|error| {
+        if timed_out.get() || error.code == ErrorCode::Interrupted {
+            Stop::Resumable(error)
+        } else {
+            Stop::Failed(error)
+        }
+    })
+}
+
+fn attempt_lookup(
+    client: &Client,
+    rid: &str,
+    processes: &Processes,
+    deadline: Instant,
+    timed_out: &std::cell::Cell<bool>,
+) -> Result<Status, Error> {
+    let repository = repository(rid)?;
+    let mut last = Observed::Unreached;
+    let mut errors = 0;
+    loop {
+        check(processes, deadline, || timeout_lookup(timed_out, rid, last))?;
+        let Some(reply) = request(
+            client.status(&repository, None, processes, deadline),
+            |s, b| wire::classify_status(s, b, false),
+        )?
+        else {
+            return Err(timeout_lookup(timed_out, rid, last));
         };
         match reply {
             Reply::Ok(status) => return Ok(status),

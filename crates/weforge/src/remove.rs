@@ -51,7 +51,7 @@ pub fn run(request: &RemoveRequest, env: &mut Environment) -> Result<RemoveOutco
         &env.processes,
         Instant::now() + env.seed_timeout,
     )
-    .map_err(|error| removal_error(error, &rid, env, request.yes))?;
+    .map_err(|stop| removal_error(stop.into_error(), &rid, env, request.yes))?;
     if !status.registered && status.pending.is_none() {
         return Ok(not_registered(&rid, path));
     }

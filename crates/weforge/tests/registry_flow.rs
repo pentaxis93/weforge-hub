@@ -1173,7 +1173,8 @@ fn lookup_retries_transport_until_the_deadline() {
         &processes,
         Instant::now() + Duration::from_millis(300),
     )
-    .unwrap_err();
+    .unwrap_err()
+    .into_error();
     assert_eq!(error.code, ErrorCode::ToolFailed);
     assert!(error.message.contains(RID));
     assert!(error.message.contains("could not be reached"));
@@ -1185,7 +1186,9 @@ fn a_non_canonical_repository_id_is_refused_before_any_request() {
     let (client, _temp, processes) = fixture(&stub);
     for rid in [RID.trim_start_matches("rad:"), "rad:not-a-rid"] {
         let deadline = Instant::now() + Duration::from_secs(2);
-        let error = flow::lookup(&client, rid, &processes, deadline).unwrap_err();
+        let error = flow::lookup(&client, rid, &processes, deadline)
+            .unwrap_err()
+            .into_error();
         assert_eq!(error.code, ErrorCode::InvalidInput, "{rid}");
         let error =
             flow::remove(&client, &TestSigner::new(), rid, true, &processes, deadline).unwrap_err();
@@ -1250,4 +1253,252 @@ fn a_retryable_code_this_client_does_not_know_is_waited_out() {
     );
     assert_eq!(stub.count("POST"), 2);
     assert_eq!(stub.count("PUT"), 1);
+}
+
+fn register(
+    client: &Client,
+    processes: &Processes,
+    recorder: &mut Recorder,
+    seconds: u64,
+) -> Result<flow::Registered, flow::Stop> {
+    flow::register(
+        client,
+        || Ok(TestSigner::new()),
+        RID,
+        recorder,
+        processes,
+        Instant::now() + Duration::from_secs(seconds),
+    )
+}
+
+fn failed(stop: flow::Stop) -> Error {
+    match stop {
+        flow::Stop::Failed(error) => error,
+        flow::Stop::Resumable(error) => panic!("a terminal failure is not resumable: {error:?}"),
+    }
+}
+
+fn resumable(stop: flow::Stop) -> Error {
+    match stop {
+        flow::Stop::Resumable(error) => error,
+        flow::Stop::Failed(error) => panic!("an unknown remote outcome is resumable: {error:?}"),
+    }
+}
+
+fn no_target_query(stub: &StubRegistry) {
+    assert!(
+        stub.requests().iter().all(|r| r.query().is_none()),
+        "{:?}",
+        stub.requests()
+    );
+}
+
+#[test]
+fn a_registered_repository_is_already_registered_without_an_add() {
+    let stub = StubRegistry::start(|_| plain(true, None));
+    let (client, _temp, processes) = fixture(&stub);
+    let mut recorder = Recorder::new();
+    let registered = register(&client, &processes, &mut recorder, 3).unwrap();
+    assert_eq!(registered.url, URL);
+    assert!(registered.already);
+    assert_eq!(
+        (stub.count("POST"), stub.count("PUT"), recorder.calls),
+        (0, 0, 0)
+    );
+    no_target_query(&stub);
+}
+
+#[test]
+fn an_unregistered_repository_is_announced_added_once_and_registered() {
+    let signer = sign::signer_nid(&TestSigner::new());
+    let mut gets = 0;
+    let stub = StubRegistry::start(move |request| match request.method.as_str() {
+        "GET" => {
+            gets += 1;
+            match gets {
+                1 => plain(false, None),
+                2 | 3 => plain(false, Some(true)),
+                _ => plain(true, None),
+            }
+        }
+        "POST" => response(201, registry::challenge_body(1)),
+        "PUT" => response(200, registry::added_body(RID, &signer, true)),
+        _ => panic!("unexpected request"),
+    });
+    let (client, _temp, processes) = fixture(&stub);
+    let mut recorder = Recorder::new();
+    let registered = register(&client, &processes, &mut recorder, 10).unwrap();
+    assert!(!registered.already);
+    assert_eq!(stub.count("PUT"), 1);
+    assert!(recorder.calls >= 1);
+    no_target_query(&stub);
+}
+
+#[test]
+fn a_pending_registration_is_waited_out_without_an_add() {
+    let mut gets = 0;
+    let stub = StubRegistry::start(move |request| match request.method.as_str() {
+        "GET" => {
+            gets += 1;
+            if gets == 1 {
+                plain(false, Some(true))
+            } else {
+                plain(true, None)
+            }
+        }
+        _ => panic!("unexpected request"),
+    });
+    let (client, _temp, processes) = fixture(&stub);
+    let registered = register(&client, &processes, &mut Recorder::new(), 10).unwrap();
+    assert!(!registered.already);
+    assert_eq!(stub.count("PUT"), 0);
+}
+
+#[test]
+fn a_lost_registration_response_reads_status_before_any_second_add() {
+    let mut gets = 0;
+    let stub = StubRegistry::start(move |request| match request.method.as_str() {
+        "GET" => {
+            gets += 1;
+            match gets {
+                1 => plain(false, None),
+                2 => plain(false, Some(true)),
+                _ => plain(true, None),
+            }
+        }
+        "POST" => response(201, registry::challenge_body(1)),
+        "PUT" => Script::Close,
+        _ => panic!("unexpected request"),
+    });
+    let (client, _temp, processes) = fixture(&stub);
+    assert!(register(&client, &processes, &mut Recorder::new(), 10).is_ok());
+    assert_eq!(stub.count("PUT"), 1);
+}
+
+#[test]
+fn a_registration_the_seed_did_not_keep_is_public_unavailable() {
+    let signer = sign::signer_nid(&TestSigner::new());
+    let stub = StubRegistry::start(move |request| match request.method.as_str() {
+        "GET" => plain(false, None),
+        "POST" => response(201, registry::challenge_body(1)),
+        "PUT" => response(200, registry::added_body(RID, &signer, true)),
+        _ => panic!("unexpected request"),
+    });
+    let (client, _temp, processes) = fixture(&stub);
+    let error = failed(register(&client, &processes, &mut Recorder::new(), 10).unwrap_err());
+    assert_eq!(error.code, ErrorCode::PublicUnavailable);
+    assert!(
+        error.message.contains("did not keep it"),
+        "{}",
+        error.message
+    );
+}
+
+#[test]
+fn a_registration_timeout_names_the_repository_and_the_last_observation() {
+    let stub = StubRegistry::start(|_| plain(false, Some(true)));
+    let (client, _temp, processes) = fixture(&stub);
+    let error = resumable(register(&client, &processes, &mut Recorder::new(), 2).unwrap_err());
+    assert_eq!(error.code, ErrorCode::ToolFailed);
+    assert!(error.message.contains(RID), "{}", error.message);
+    assert!(
+        error.message.contains(Observed::NotFetched.describe()),
+        "{}",
+        error.message
+    );
+}
+
+#[test]
+fn a_challenge_timeout_names_the_last_successful_status_observation() {
+    let stub = StubRegistry::start(|request| match request.method.as_str() {
+        "GET" => plain(false, None),
+        "POST" => Script::Hang(Duration::from_secs(1)),
+        _ => panic!("unexpected request"),
+    });
+    let (client, _temp, processes) = fixture(&stub);
+    let error = resumable(
+        flow::register(
+            &client,
+            || Ok(TestSigner::new()),
+            RID,
+            &mut Recorder::new(),
+            &processes,
+            Instant::now() + Duration::from_millis(300),
+        )
+        .unwrap_err(),
+    );
+    assert_eq!(error.code, ErrorCode::ToolFailed);
+    assert!(
+        error.message.contains(Observed::NotFetched.describe()),
+        "{}",
+        error.message
+    );
+    assert_eq!(stub.count("GET"), 1);
+    assert_eq!(stub.count("POST"), 1);
+}
+
+#[test]
+fn an_unreachable_registry_until_the_deadline_is_a_resumable_stop() {
+    let stub = StubRegistry::start(|_| Script::Close);
+    let (client, _temp, processes) = fixture(&stub);
+    let error = resumable(register(&client, &processes, &mut Recorder::new(), 2).unwrap_err());
+    assert_eq!(error.code, ErrorCode::ToolFailed);
+    assert!(
+        error.message.contains(Observed::Unreached.describe()),
+        "{}",
+        error.message
+    );
+}
+
+#[test]
+fn a_cancelled_registration_is_a_resumable_stop() {
+    let stub = StubRegistry::start(|_| plain(false, Some(true)));
+    let (client, _temp, processes) = fixture(&stub);
+    processes.stop.request();
+    let error = resumable(register(&client, &processes, &mut Recorder::new(), 10).unwrap_err());
+    assert_eq!(error.code, ErrorCode::Interrupted);
+}
+
+#[test]
+fn a_lookup_unanswered_at_the_deadline_is_a_resumable_stop() {
+    let stub = StubRegistry::start(|_| Script::Close);
+    let (client, _temp, processes) = fixture(&stub);
+    let error = resumable(
+        flow::lookup(
+            &client,
+            RID,
+            &processes,
+            Instant::now() + Duration::from_secs(2),
+        )
+        .unwrap_err(),
+    );
+    assert_eq!(error.code, ErrorCode::ToolFailed);
+    let stub = StubRegistry::start(|_| plain(true, None));
+    let (client, _temp, processes) = fixture(&stub);
+    assert!(
+        flow::lookup(
+            &client,
+            RID,
+            &processes,
+            Instant::now() + Duration::from_secs(2)
+        )
+        .unwrap()
+        .registered
+    );
+}
+
+#[test]
+fn the_signer_is_made_only_when_an_add_is_sent() {
+    let stub = StubRegistry::start(|_| plain(true, None));
+    let (client, _temp, processes) = fixture(&stub);
+    let registered = flow::register(
+        &client,
+        || -> Result<TestSigner, Error> { panic!("a registered repository needs no signature") },
+        RID,
+        &mut Recorder::new(),
+        &processes,
+        Instant::now() + Duration::from_secs(3),
+    )
+    .unwrap();
+    assert!(registered.already);
 }
