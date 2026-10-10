@@ -3,7 +3,7 @@
 This repository holds the `weforge` command and the programs that run the
 WeForge seed. Contributions to the seed should make it reliable to operate while
 preserving the observable behavior in its contracts. Keep the registry library
-usable by in-process callers and the status bridge independently installable.
+usable by in-process callers.
 Contributions to the command should serve the intent in its
 [product specification](crates/weforge/docs/product-spec.md).
 
@@ -24,8 +24,8 @@ Contributions to the command should serve the intent in its
   registry's native suite, which mounts the seed profile read-only;
 - the pinned Radicle 1.10.3 CLI and sibling `radicle-node` for native tests;
 - radicle-httpd 0.28.0 for HTTP acceptance; and
-- a disposable x86_64 Linux VM with systemd as PID 1, root access, util-linux
-  `runuser`, and ACL tools for installation tests.
+- a disposable x86_64 Linux VM with systemd as PID 1, root access, and
+  util-linux `runuser` and `nsenter` for installation tests.
 
 [Compatibility and release qualification](docs/compatibility.md) gives the
 verified archive prerequisites and the supported VM matrix. Use temporary,
@@ -47,10 +47,10 @@ cargo xtask check-publish
 ```
 
 The default suite covers the seed's libraries, CLI envelopes, reconciliation
-with a scripted node, storage checks, bridge framing, and qualification
-helpers, and the `weforge` command's initialization, local environment, Radicle
-adapter and registry client against fake native commands and the `registry`
-program's own router, which catches drift between client and server. Native
+with a scripted node, storage checks and qualification helpers, and the
+`weforge` command's initialization, local environment, Radicle adapter and
+registry client against fake native commands and the `registry` program's own
+router, which catches drift between client and server. Native
 and installation suites are marked ignored so this run needs no live Radicle
 node or systemd installation.
 
@@ -94,7 +94,7 @@ packages except the separate installation test:
 WEFORGE_RAD_BIN=/opt/radicle/bin/rad \
 WEFORGE_HTTPD_BIN=/opt/radicle-httpd/bin/radicle-httpd \
   cargo test --workspace --exclude weforge \
-  -- --ignored --skip documented_installation_boundary
+  -- --ignored --skip documented_installation_runs_httpd_as_part_of_the_node
 ```
 
 Each variable names one executable file, and the programs released with it
@@ -102,9 +102,9 @@ are found beside it; the [conventions](contracts/conventions.md#test-environment
 list them all. The suites create disposable profiles and loopback nodes. They exercise the
 registry end to end against a read-only profile, the crate's reads of native
 storage and policies, the `registry` program's lifecycle and identity
-handling, and HTTPD's node outage and recovery. Missing or incompatible binaries fail an
-explicitly selected test; they do not silently skip it. `radicle-node` must be
-installed beside the selected `rad`.
+handling, and HTTPD serving what its node fetches. Missing or incompatible
+binaries fail an explicitly selected test; they do not silently skip it.
+`radicle-node` must be installed beside the selected `rad`.
 
 The unfiltered `cargo test -- --ignored` also selects the systemd installation
 test, which requires its prepared VM and opt-in environment below, and the
@@ -115,23 +115,24 @@ development tests nor the default suite establish release qualification.
 
 ## Installation test and qualification
 
-The installation test changes the example services and their state. Run it only
-as root in a disposable systemd VM without outbound network access. Follow the
-[bridge installation guide](docs/status-bridge.md), including its check that
-the test fails before installation and passes afterwards:
+The installation test checks the example node and HTTPD services on the host
+it runs on, and adds and removes a repository there. Run it only as root in a
+disposable systemd VM without outbound network access. Follow the
+[HTTPD installation guide](docs/httpd.md), including its check that the test
+fails before installation and passes afterwards:
 
 ```sh
 sudo env WEFORGE_INSTALL_TEST=1 \
   CARGO_NET_OFFLINE=true CARGO_BUILD_JOBS=2 \
   CARGO_HOME=/root/.cargo RUSTUP_HOME=/root/.rustup \
-  cargo test --locked --offline -p status-bridge --test installation \
-  -- --ignored --exact documented_installation_boundary
+  cargo test --locked --offline -p seed-httpd --test installation \
+  -- --ignored --exact documented_installation_runs_httpd_as_part_of_the_node
 ```
 
 Before release, prepare each VM in the
 [qualification matrix](docs/compatibility.md#release-qualification), build the
-release, install the documented bridge, and run the seed's complete suite
-through the qualifier from the clean checkout:
+release, install the node and HTTPD as documented, and run the seed's complete
+suite through the qualifier from the clean checkout:
 
 ```sh
 sudo env WEFORGE_INSTALL_TEST=1 CARGO_NET_OFFLINE=true \
@@ -144,7 +145,8 @@ sudo env WEFORGE_INSTALL_TEST=1 CARGO_NET_OFFLINE=true \
 The JSON result must contain `"ok": true` and `"skipped": 0`. Qualification
 builds the release from the clean tree, then records the tree ID, test totals,
 toolchain and host versions, supplied native binaries, the release binaries'
-digests, and the installed service boundary. A failure, ignored or filtered
+digests, and the installed node and HTTPD units, which must share the node's
+`User=`, `Group=` and `RAD_HOME`. A failure, ignored or filtered
 test, version mismatch, or dirty tree disqualifies that run. Preserve the output
 with the release evidence for that tree and VM.
 

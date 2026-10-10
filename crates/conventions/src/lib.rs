@@ -3,8 +3,7 @@
 //! what a signal does.
 //!
 //! The crate does not own `main`. Each program calls the parts its mode
-//! needs: a command installs an [`Ending`], a service observes a [`Stop`],
-//! and a responder uses neither.
+//! needs: a command installs an [`Ending`] and a service observes a [`Stop`].
 
 pub mod code;
 pub mod exit;

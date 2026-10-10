@@ -20,7 +20,6 @@ const EXPECTED_HTTPD: &str = "radicle-httpd 0.28.0 ";
 const EXPECTED_RUSTC: &str = "rustc 1.98.0 ";
 const INSTALLED_UNIT_DIR: &str = "/etc/systemd/system";
 const INSTALLED_RAD: &str = "/opt/radicle/bin/rad";
-const INSTALLED_STATUS_BRIDGE: &str = "/usr/local/libexec/weforge-seed/radicle-status-bridge";
 /// The packages qualification builds and tests: the seed's programs and the
 /// code they use. Qualification is a claim about the binaries installed on
 /// the seed; the `weforge` client has its own native suites and release.
@@ -100,6 +99,33 @@ fn unit_command(path: &Path) -> Result<Vec<String>, String> {
     }
     parse_exec_start(entries[0])
         .map_err(|error| format!("cannot parse ExecStart in {}: {error}", path.display()))
+}
+
+/// The settings that make a unit part of a Radicle node: the `User=` and
+/// `Group=` it runs as and the profile, `RAD_HOME`, it opens. A service that
+/// shares them reads what the node writes, whatever modes the node gives its
+/// files.
+fn unit_service(path: &Path) -> Result<Value, String> {
+    let contents = fs::read_to_string(path)
+        .map_err(|error| format!("cannot read installed unit {}: {error}", path.display()))?;
+    let single = |prefix: &str| -> Result<String, String> {
+        let entries: Vec<_> = contents
+            .lines()
+            .filter_map(|line| line.strip_prefix(prefix))
+            .collect();
+        match entries.as_slice() {
+            [value] => Ok((*value).to_owned()),
+            _ => Err(format!(
+                "installed unit {} must contain exactly one {prefix}",
+                path.display()
+            )),
+        }
+    };
+    Ok(json!({
+        "user": single("User=")?,
+        "group": single("Group=")?,
+        "rad_home": single("Environment=RAD_HOME=")?,
+    }))
 }
 
 fn sha256(path: &Path) -> Result<String, String> {
@@ -374,7 +400,6 @@ fn input_evidence(arguments: &QualificationArguments, root: &Path) -> Result<Val
             "qualification-input Radicle HTTPD",
             EXPECTED_HTTPD,
         )?,
-        "status_bridge": release_binary(root, "radicle-status-bridge", "release-built status bridge")?,
         "registry": release_binary(root, "registry", "release-built registry")?,
         "observatory": release_binary(root, "observatory", "release-built observatory")?,
     }))
@@ -382,28 +407,28 @@ fn input_evidence(arguments: &QualificationArguments, root: &Path) -> Result<Val
 
 fn installed_evidence() -> Result<Value, String> {
     let unit_dir = Path::new(INSTALLED_UNIT_DIR);
-    let node = unit_command(&unit_dir.join("radicle-node.service"))?;
-    let httpd = unit_command(&unit_dir.join("radicle-httpd.service"))?;
-    let status = unit_command(&unit_dir.join("radicle-status@.service"))?;
-    let status_path = Path::new(&status[0]);
-    if status_path != Path::new(INSTALLED_STATUS_BRIDGE) {
+    let node_unit = unit_dir.join("radicle-node.service");
+    let httpd_unit = unit_dir.join("radicle-httpd.service");
+    let node = unit_command(&node_unit)?;
+    let httpd = unit_command(&httpd_unit)?;
+    let node_service = unit_service(&node_unit)?;
+    let httpd_service = unit_service(&httpd_unit)?;
+    if httpd_service != node_service {
         return Err(format!(
-            "installed status unit must execute {INSTALLED_STATUS_BRIDGE}, found {}",
-            status_path.display()
+            "installed HTTPD must run as part of the node, with its User=, Group= and RAD_HOME: \
+             the node has {node_service}, HTTPD has {httpd_service}"
         ));
     }
-    let status_path = executable_path(status_path, "installed status bridge")?;
     Ok(json!({
         "radicle": version_record(Path::new(INSTALLED_RAD), "installed Radicle CLI", EXPECTED_RAD)?,
         "radicle_node": version_record(Path::new(&node[0]), "installed Radicle node", EXPECTED_NODE)?,
         "radicle_httpd": version_record(Path::new(&httpd[0]), "installed Radicle HTTPD", EXPECTED_HTTPD)?,
-        "status_bridge": {"path": status_path, "sha256": sha256(&status_path)?},
+        "node_service": node_service,
     }))
 }
 
 fn run_tests(
     arguments: &QualificationArguments,
-    release_bridge: &Path,
     root: &Path,
 ) -> Result<(TestTotals, Output), String> {
     let mut command = Command::new(cargo());
@@ -413,8 +438,7 @@ fn run_tests(
         .args(["--", "--include-ignored"])
         .current_dir(root)
         .env("WEFORGE_RAD_BIN", &arguments.rad_bin)
-        .env("WEFORGE_HTTPD_BIN", &arguments.httpd_bin)
-        .env("WEFORGE_STATUS_BRIDGE_RELEASE_BIN", release_bridge);
+        .env("WEFORGE_HTTPD_BIN", &arguments.httpd_bin);
     let output = command_output(&mut command, Duration::from_mins(30))?;
     eprint!("{}", String::from_utf8_lossy(&output.stderr));
     eprint!("{}", String::from_utf8_lossy(&output.stdout));
@@ -439,15 +463,10 @@ fn qualify(report: &mut Value) -> Result<(), String> {
         return Err("the qualification worktree is not clean".to_owned());
     }
     build_release(root)?;
-    let inputs = input_evidence(&arguments, root)?;
-    let built_bridge = inputs["status_bridge"]["path"]
-        .as_str()
-        .map(PathBuf::from)
-        .ok_or_else(|| "release status bridge path is not representable".to_owned())?;
-    report["versions"]["qualification_inputs"] = inputs;
+    report["versions"]["qualification_inputs"] = input_evidence(&arguments, root)?;
     report["versions"]["installed_boundary"] = installed_evidence()?;
 
-    let (totals, output) = run_tests(&arguments, &built_bridge, root)?;
+    let (totals, output) = run_tests(&arguments, root)?;
     report["tests"] = Value::from(totals.tests);
     report["skipped"] = Value::from(totals.ignored + totals.filtered);
     if !output.status.success() {
@@ -650,8 +669,9 @@ mod tests {
 
     use super::{
         QUALIFIED_PACKAGES, cargo, parse_arguments, parse_exec_start, parse_test_summaries,
-        select_version_line, sha256, unit_command,
+        select_version_line, sha256, unit_command, unit_service,
     };
+    use serde_json::json;
 
     #[test]
     fn qualification_selects_every_package_but_the_client() {
@@ -684,8 +704,8 @@ mod tests {
                 "observatory",
                 "registry",
                 "registry-core",
+                "seed-httpd",
                 "seed-radicle",
-                "status-bridge",
                 "test-fixture",
                 "weforge-conventions",
                 "weforge-registry-api",
@@ -695,17 +715,45 @@ mod tests {
     }
 
     #[test]
+    fn unit_service_reads_one_user_group_and_profile() {
+        let directory = std::env::temp_dir().join(format!("xtask-unit-{}", std::process::id()));
+        fs::create_dir_all(&directory).unwrap();
+        let unit = directory.join("radicle-httpd.service");
+        fs::write(
+            &unit,
+            "[Service]\nUser=seed\nGroup=seed\nEnvironment=RAD_HOME=/var/lib/radicle\n\
+             Environment=PATH=/usr/bin\n",
+        )
+        .unwrap();
+        assert_eq!(
+            unit_service(&unit).unwrap(),
+            json!({"user": "seed", "group": "seed", "rad_home": "/var/lib/radicle"})
+        );
+        fs::write(&unit, "[Service]\nUser=seed\nGroup=seed\n").unwrap();
+        assert!(unit_service(&unit).is_err());
+        fs::write(
+            &unit,
+            "[Service]\nUser=seed\nUser=other\nGroup=seed\nEnvironment=RAD_HOME=/var/lib/radicle\n",
+        )
+        .unwrap();
+        assert!(unit_service(&unit).is_err());
+        fs::remove_dir_all(&directory).unwrap();
+    }
+
+    #[test]
     fn exec_start_parser_preserves_quoted_arguments() {
         assert_eq!(
             parse_exec_start(
-                "/usr/local/libexec/weforge-seed/radicle-status-bridge --upstream \
-                 \"/srv/radicle example/node/control.sock\""
+                "/opt/radicle-httpd/bin/radicle-httpd --listen \
+                 \"127.0.0.1:8080\" --path '/srv/radicle example'"
             )
             .unwrap(),
             vec![
-                "/usr/local/libexec/weforge-seed/radicle-status-bridge",
-                "--upstream",
-                "/srv/radicle example/node/control.sock",
+                "/opt/radicle-httpd/bin/radicle-httpd",
+                "--listen",
+                "127.0.0.1:8080",
+                "--path",
+                "/srv/radicle example",
             ]
         );
         assert!(parse_exec_start("relative --flag").is_err());

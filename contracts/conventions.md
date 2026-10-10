@@ -5,13 +5,12 @@ where, how it names an error and what a signal does, so that an agent or
 operator who has learned one program can predict the others. Each program's
 own contract keeps what is particular to it, such as its codes and its
 documents, and refers here for the rest: [`weforge`](weforge.md),
-[`registry`](registry.md) and its [HTTP service](registry-api.md),
-[`observatory`](observatory.md) and
-[`radicle-status-bridge`](node-status-bridge.md).
+[`registry`](registry.md) and its [HTTP service](registry-api.md), and
+[`observatory`](observatory.md).
 
 The `weforge-conventions` crate (`crates/conventions`) holds the code these
-rules need. `xtask` and `status-bridge-test-probe` are development tools,
-and this contract does not bind them.
+rules need. `xtask` is a development tool, and this contract does not bind
+it.
 
 ## Modes
 
@@ -22,13 +21,12 @@ one program may hold commands of more than one mode.
 | --- | --- | --- |
 | Command | Runs to completion and yields a result. | `weforge init`, `remove` and `tools`; `registry add`, `remove`, `status`, `import`, `reconcile` and `restore`; `observatory stats` |
 | Service | Runs until it is stopped. | `registry serve`; `registry work`; `weforge node-runner` until it becomes the node |
-| Responder | Started by the service manager for one connection, and answers on that connection. | `radicle-status-bridge` |
 
 A **result document** is the one machine-readable document a command writes
 to stdout: an envelope for `registry`, the report for `weforge`.
-`observatory stats`, `registry serve`, the node runner and the responder
-have none. `registry work` is the one service that writes results: a stream
-of outcome lines on stdout, one for each request it processes.
+`observatory stats`, `registry serve` and the node runner have none.
+`registry work` is the one service that writes results: a stream of outcome
+lines on stdout, one for each request it processes.
 
 ## How a program ends
 
@@ -92,7 +90,6 @@ Where a failure is reported follows from what the program has.
 | --- | --- |
 | is a command with a result document | in that document, with an error code |
 | is a service | as a JSON event on stderr, `{"event":"<name>-failed", ...}`, where `<name>` is the service's name in its contract |
-| is a responder | on stderr as `<program>: <reason>`; its own contract says which failures, if any, it also answers on the connection |
 | is anything else | on stderr as a diagnostic, `<program>: <reason>` |
 
 Every result document of one program carries failure in the same members,
@@ -186,10 +183,6 @@ down and exits 0 when the shutdown succeeds. A signal does not hide a
 failure: a service whose shutdown fails, or which had already failed when
 the signal arrived, reports that failure and exits 1.
 
-**A responder** keeps the default dispositions. A signal ends it by that
-signal, with nothing written and no reply sent. It lives for one request,
-and its timeouts bound that.
-
 ## Test environment variables
 
 A native suite finds an external program through a variable that holds the
@@ -202,7 +195,6 @@ it. These are all of them:
 | `WEFORGE_RAD_ARTIFACT_BIN` | `rad-artifact` | `rad-artifact-node` |
 | `WEFORGE_HTTPD_BIN` | `radicle-httpd` | |
 | `WEFORGE_REGISTRY_BIN` | `registry` | |
-| `WEFORGE_STATUS_BRIDGE_RELEASE_BIN` | the release build of `radicle-status-bridge` | |
 
 `WEFORGE_INSTALL_TEST=1` opts in to the installation test, which changes
 the host it runs on. `WEFORGE_REGISTRY_CONFIG` is the client's own

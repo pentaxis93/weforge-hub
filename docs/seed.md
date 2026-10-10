@@ -11,14 +11,16 @@ This repository holds the software that runs this on the Radicle seed at
 `seed.weforge.build`:
 
 - the **registry**, which records which repositories belong to WeForge and has
-  the seed carry out the result;
+  the seed carry out the result; and
 - the **observatory**, which publishes usage statistics computed from the
-  registry and the seed's storage; and
-- a read-only **status bridge**, which lets radicle-httpd request node status
-  and configuration without access to the node's administrative socket.
+  registry and the seed's storage.
 
-It is written for operators of a seed like WeForge's. A repository is named by
-its RID, its Radicle repository ID.
+The seed also serves Radicle's read-only HTTP API, radicle-httpd, as part of
+the seed node. HTTPD is Radicle's; this repository documents and tests how the
+seed runs it.
+
+This guide is written for operators of a seed like WeForge's. A repository is
+named by its RID, its Radicle repository ID.
 
 ## Contracts and guides
 
@@ -30,7 +32,7 @@ installing and operating it. The packages that build them are listed in the
 | --- | --- | --- |
 | Registry | [Registry contract](../contracts/registry.md) and [Registry API contract](../contracts/registry-api.md) | [Registry operations](registry.md) |
 | Observatory | [Observatory contract](../contracts/observatory.md) | [Observatory operations](observatory.md) |
-| Read-only status bridge | [Bridge contract](../contracts/node-status-bridge.md) | [Bridge installation](status-bridge.md) |
+| radicle-httpd | None: HTTPD is Radicle's | [HTTPD on the seed node](httpd.md) |
 
 ## Quick start
 
@@ -40,16 +42,13 @@ from the repository root:
 ```sh
 export CARGO_BUILD_JOBS=2
 cargo build --release --workspace --exclude weforge
-target/release/radicle-status-bridge --help
 ```
 
-The build produces `target/release/registry`, `target/release/observatory`
-and `target/release/radicle-status-bridge`. Install each under
-`/usr/local/libexec/weforge-seed` using its matching guide. The registry
-requires an explicit ledger outside a dedicated Radicle profile. `registry
-serve` authenticates delegates' signed requests; the program's admin commands
-do not authenticate their callers. Normal bridge operation requires a
-connected UNIX socket on stdin, supplied by socket activation.
+The build produces `target/release/registry` and `target/release/observatory`.
+Install each under `/usr/local/libexec/weforge-seed` using its matching guide.
+The registry requires an explicit ledger outside a dedicated Radicle profile.
+`registry serve` authenticates delegates' signed requests; the program's admin
+commands do not authenticate their callers.
 
 To run the registry, continue with [Install](registry.md#install) in the
 registry operations guide.
@@ -75,7 +74,7 @@ sudo env WEFORGE_INSTALL_TEST=1 CARGO_NET_OFFLINE=true \
   --httpd-bin /opt/radicle-httpd/bin/radicle-httpd
 ```
 
-Run it only after preparing and installing the bridge in a clean, disposable
+Run it only after installing the node and HTTPD in a clean, disposable
 systemd VM as described in [Compatibility and release qualification](compatibility.md).
 Qualification applies to the clean Git tree and environment recorded in its
 JSON evidence; a build alone makes no release claim.

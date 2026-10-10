@@ -86,7 +86,7 @@ own interfaces and release boundaries. The command has not yet been released.
 | [`registry`](crates/registry/) | The `registry` program: admin commands with JSON envelopes, and `registry serve`, the HTTPS interface for delegates' signed add and remove requests. |
 | [`weforge-registry-api`](crates/registry-api/) | The registry API contract in Rust: its wire types, signed requests and evolution rules, shared by `registry serve` and the `weforge` client. |
 | [`observatory`](crates/observatory/) | The `observatory` binary: publishes WeForge's public read models, starting with `stats.json`. |
-| [`status-bridge`](crates/status-bridge/) | The independently installable `radicle-status-bridge` binary. Its `status-bridge-test-probe` binary supports installation tests. |
+| [`seed-httpd`](crates/seed-httpd/) | Native and installation tests for radicle-httpd running as part of the seed node. |
 | [`test-fixture`](crates/test-fixture/) | Fixtures shared by the native and HTTP test suites. |
 | [`xtask`](xtask/) | Release qualification of the seed's programs through `cargo xtask qualify`, the `weforge` command's macOS check through `cargo xtask check-macos`, the publish check through `cargo xtask check-publish`, and its native registry suite against this tree's `registry` through `cargo xtask registry-native`. |
 

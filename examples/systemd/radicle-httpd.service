@@ -1,16 +1,15 @@
 [Unit]
-Description=Example read-only Radicle HTTP API
-After=network.target radicle-node.service radicle-status.socket
-Wants=radicle-status.socket
+Description=Example read-only Radicle HTTP API of the example node
+After=network.target radicle-node.service
 
 [Service]
-User=radicle-http-example
-Group=radicle-http-example
+# HTTPD is part of the node: it runs as the node runs and opens the node's
+# profile, so it reads everything the node stores, including the packs a fetch
+# writes readable only by their owner. The sandbox keeps it read-only.
+User=radicle-node-example
+Group=radicle-node-example
 Environment=RAD_HOME=/srv/radicle-example
-Environment=RAD_SOCKET=/run/radicle-status-example/control.sock
 Environment=PATH=/usr/bin
-Environment=HOME=/var/lib/radicle-http-example
-Environment=GIT_CONFIG_GLOBAL=/var/lib/radicle-http-example/.gitconfig
 ExecStart=/opt/radicle-httpd/bin/radicle-httpd --listen 127.0.0.1:8080
 Restart=on-failure
 RestartSec=5
@@ -22,7 +21,6 @@ ProtectSystem=strict
 ProtectHome=true
 ReadOnlyPaths=/srv/radicle-example
 InaccessiblePaths=/srv/radicle-example/keys/radicle
-# The native control socket denies this account write/connect permission.
 ProtectKernelTunables=true
 ProtectKernelModules=true
 ProtectControlGroups=true

@@ -27,8 +27,11 @@ ledger and the command line, and the
 ## Install
 
 Use the [supported environment](compatibility.md#supported-environment),
-including the reviewed Radicle 1.10.3 CLI/node pair. From the checkout, build and
-install the `registry` binary at its stable entry point:
+including the reviewed Radicle 1.10.3 CLI/node pair. The registry runs as the
+node does, so the host must keep it out of the running node's memory with
+`kernel.yama.ptrace_scope` of at least 1, as the
+[HTTPD guide](httpd.md#installation) sets. From the checkout, build and install
+the `registry` binary at its stable entry point:
 
 ```sh
 CARGO_BUILD_JOBS=2 cargo build --locked --release --bin registry
@@ -38,9 +41,8 @@ sudo install -o root -g root -m 0755 target/release/registry \
 ```
 
 Both services execute `/usr/local/libexec/weforge-seed/registry`. The same
-directory holds the seed's other operator binaries, `radicle-status-bridge`
-and `observatory`, which the [bridge guide](status-bridge.md) and the
-[observatory guide](observatory.md) install.
+directory holds the seed's other operator binary, `observatory`, which the
+[observatory guide](observatory.md) installs.
 
 Reserve one initialized Radicle profile for the registry. Configure and start
 its node with the peers it needs before reconciling. The commands and units in

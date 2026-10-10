@@ -14,11 +14,10 @@ that boundary.
 - OpenSSH `ssh-keygen` for the registry's signature tests; and
 - Rust 1.98.0 with rustfmt and clippy to build and check the workspace.
 
-The three installed operator binaries are `registry`, `observatory` and
-`radicle-status-bridge`, under `/usr/local/libexec/weforge-seed`. The bridge
-serves only the node's `status` and `config` RPCs; its isolation depends on the
-accounts, permissions, ACLs, and systemd units in the
-[installation guide](status-bridge.md).
+The installed operator binaries are `registry` and `observatory`, under
+`/usr/local/libexec/weforge-seed`. radicle-httpd runs as part of the node, with
+its `User=`, `Group=` and profile, isolated by the systemd sandbox in the
+[HTTPD guide](httpd.md).
 
 ## Registry native boundary
 
@@ -97,9 +96,9 @@ platform in this matrix:
 | Fedora 44 | 259 |
 | Debian 12 | 252 |
 
-The VM must begin without the example accounts, profile, installed units, or
+The VM must begin without the example node, profile, installed units, or
 service binaries. While it still has network access, install the distribution's
-compiler/build tools, Git, curl, OpenSSH client, ACL tools, and util-linux. Then
+compiler/build tools, Git, curl, OpenSSH client, and util-linux. Then
 install the Rust 1.98.0 toolchain with rustfmt and clippy. For a rustup
 installation, review the downloaded installer before executing it, let rustup
 verify the toolchain artifacts against the release manifest, and verify the
@@ -122,7 +121,7 @@ test "$(rustc --version | cut -d' ' -f1-2)" = 'rustc 1.98.0'
 
 Download and verify the pinned Radicle and HTTPD archives using the table and
 signature procedure above. Install their executables at
-`/opt/radicle/bin/{rad,radicle-node}` and
+`/opt/radicle/bin/{rad,radicle-node,git-remote-rad}` and
 `/opt/radicle-httpd/bin/radicle-httpd`. Use a root-owned checkout in the
 disposable VM because the qualification command runs Cargo and Git as root.
 From that clean checkout, fetch every locked Cargo dependency and build the
@@ -153,12 +152,9 @@ fi
 export CARGO_NET_OFFLINE=true
 ```
 
-Carry out the target-system installation in
-[`status-bridge.md`](status-bridge.md) verbatim, including the account, ACL,
-unit-verification, and service-start blocks. Its build command reuses the
-already fetched lockfile under `CARGO_NET_OFFLINE=true`, and its install command
-copies `target/release/radicle-status-bridge` to the stable entry point. Then
-run the complete qualifier from the clean checkout:
+Carry out the installation in [`httpd.md`](httpd.md) verbatim, including the
+unit-verification and service-start blocks. Then run the complete qualifier from
+the clean checkout:
 
 ```sh
 sudo env WEFORGE_INSTALL_TEST=1 CARGO_NET_OFFLINE=true \
@@ -186,17 +182,17 @@ total, the clean `HEAD^{tree}` ID, and distinct evidence for the qualification
 runner, supplied binaries, and installed boundary. That evidence includes the
 Rust toolchain, operating system, architecture, systemd, resolved Radicle and
 HTTPD paths and versions, the paths and SHA-256 digests of the release-built
-`radicle-status-bridge`, `registry` and `observatory`, and the
-path and digest of the installed status bridge. Any failed release build, failed test,
-ignored test that did not run, filtered test, dirty worktree, missing installed
-boundary, or version mismatch makes qualification fail.
+`registry` and `observatory`, and the `User=`, `Group=` and `RAD_HOME` the
+installed node runs with, which the installed HTTPD unit must share. Any failed
+release build, failed test, ignored test that did not run, filtered test, dirty
+worktree, missing or divergent installed unit, or version mismatch makes
+qualification fail.
 
 Run the procedure independently on both matrix rows. Together those runs
 establish the workspace behavior against the pinned native binaries and the
-installed account boundary on both supported service-manager versions: the
-HTTP account can read the permitted configuration, repository data, and node
-status through the bridge, but cannot read the node key, write configuration or
-storage, replace the bridge socket, or connect to the native control socket.
-They also establish the live helper limits and HTTPD's `/api/v1/node` HTTP 500
-during node outage. This clean-VM result is the status bridge's isolation
-evidence; a developer test run is not a substitute.
+installed HTTPD on both supported service-manager versions: HTTPD runs as part
+of the node, reports it, and serves what the node fetches while HTTPD runs;
+its sandbox keeps it from reading the key file or writing the profile; and the
+host keeps it from reading the running node's memory. This
+clean-VM result is the installation's evidence; a developer test run is not a
+substitute.
