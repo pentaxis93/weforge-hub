@@ -89,12 +89,13 @@ are expected: they name the targets left out of the package. So is
 | --- | --- | --- |
 | `cargo xtask check-publish` | The everyday form. Takes about ten seconds. | Network access to `index.crates.io`. |
 | `cargo xtask check-publish --offline` | Packages without Cargo's dry run, from Cargo's local copy of the index. | No network. The dependencies must already be in Cargo's cache, as they are after any build. |
-| `cargo xtask check-publish --build` | Also builds each package from its packaged files, which catches a source file that reaches outside its crate. | The network, about three minutes at two build jobs from an empty target directory without debug information and longer with it, and about 0.8 GB there without debug information or 2 GB with it. |
+| `cargo xtask check-publish --build` | Also builds each package from its packaged files, which catches a source file that reaches outside its crate, and checks that the packaged `weforge --version` names the commit Cargo recorded in the package. | The network, about three minutes at two build jobs from an empty target directory without debug information and longer with it, and about 0.8 GB there without debug information or 2 GB with it. |
 
 Without network access the everyday form fails after three attempts with
 `failed to update registry crates-io`. The `--build` form writes the command
 it built to `debug/weforge` in the target directory, replacing the one an
-ordinary build wrote there.
+ordinary build wrote there, after removing that file so that only the
+packaged build can satisfy the check.
 
 ## Before the first release
 

@@ -7,7 +7,9 @@
 //! both itself before it runs Cargo.
 
 use std::ffi::OsString;
-use std::path::Path;
+use std::fs;
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, ExitStatus};
 use std::time::Duration;
 
@@ -103,16 +105,40 @@ fn run(arguments: impl Iterator<Item = OsString>) -> Result<ExitStatus, String> 
     if !defects.is_empty() {
         return Err(defects.join("\npublish check failed: "));
     }
-    Command::new(super::cargo())
+    let target = metadata["target_directory"]
+        .as_str()
+        .map(PathBuf::from)
+        .ok_or_else(|| "cargo metadata names no target directory".to_owned())?;
+    let packaged = target.join("debug").join("weforge");
+    if options.build {
+        // Cargo's verification writes the packaged command where an
+        // ordinary build writes it. Without this, a verification that
+        // built nothing would leave an earlier build to be checked.
+        match fs::remove_file(&packaged) {
+            Ok(()) => {}
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(format!("cannot remove {}: {error}", packaged.display()));
+            }
+        }
+    }
+    let status = Command::new(super::cargo())
         .args(cargo_arguments(&options))
         .args(
             PUBLISHED
                 .iter()
                 .flat_map(|published| ["-p", published.name]),
         )
+        // The packaged build takes its commit from Cargo's record of the
+        // package, not from the caller's environment.
+        .env_remove("WEFORGE_COMMIT")
         .current_dir(root)
         .status()
-        .map_err(|error| format!("cannot run cargo: {error}"))
+        .map_err(|error| format!("cannot run cargo: {error}"))?;
+    if options.build && status.success() {
+        check_packaged_version(&target, &metadata)?;
+    }
+    Ok(status)
 }
 
 fn parse(arguments: impl Iterator<Item = OsString>) -> Result<Options, String> {
@@ -252,6 +278,64 @@ fn file_defects(published: &Published, files: &[&str]) -> Vec<String> {
     defects
 }
 
+/// The version line the command built from its package prints: its version
+/// and the commit in Cargo's record of the package, with `-dirty` when the
+/// record says so, or no commit without a record.
+fn version_line(version: &str, record: Option<&Value>) -> String {
+    let git = record.map(|record| &record["git"]);
+    match git.and_then(|git| git["sha1"].as_str()) {
+        Some(sha1) => {
+            let dirty = if git.is_some_and(|git| git["dirty"] == true) {
+                "-dirty"
+            } else {
+                ""
+            };
+            format!("weforge {version} ({sha1}{dirty})\n")
+        }
+        None => format!("weforge {version}\n"),
+    }
+}
+
+/// Check that the command Cargo built from its package names the commit
+/// Cargo recorded in the package, which is the tree's HEAD.
+fn check_packaged_version(target: &Path, metadata: &Value) -> Result<(), String> {
+    let version = package(metadata, "weforge")
+        .and_then(|package| package["version"].as_str())
+        .ok_or_else(|| "cargo metadata lists no weforge version".to_owned())?;
+    let path = target
+        .join("package")
+        .join(format!("weforge-{version}"))
+        .join(".cargo_vcs_info.json");
+    let record = match fs::read(&path) {
+        Ok(bytes) => Some(
+            serde_json::from_slice::<Value>(&bytes)
+                .map_err(|error| format!("cannot parse {}: {error}", path.display()))?,
+        ),
+        Err(error) if error.kind() == ErrorKind::NotFound => None,
+        Err(error) => return Err(format!("cannot read {}: {error}", path.display())),
+    };
+    let expected = version_line(version, record.as_ref());
+    let command = target.join("debug").join("weforge");
+    if !command.exists() {
+        return Err(format!(
+            "the packaged build left no command at {}",
+            command.display()
+        ));
+    }
+    let output = super::command_output(
+        Command::new(&command).arg("--version"),
+        Duration::from_secs(10),
+    )?;
+    let printed = String::from_utf8_lossy(&output.stdout);
+    if output.status.success() && printed == expected {
+        Ok(())
+    } else {
+        Err(format!(
+            "the packaged weforge printed {printed:?} for --version, not {expected:?}"
+        ))
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
@@ -261,6 +345,7 @@ mod tests {
 
     use super::{
         Options, PUBLISHED, cargo_arguments, file_defects, metadata_defects, names, parse,
+        version_line,
     };
 
     fn workspace_packages() -> Vec<Value> {
@@ -503,5 +588,33 @@ mod tests {
                 "{arguments:?}"
             );
         }
+    }
+
+    #[test]
+    fn the_packaged_command_names_the_commit_cargo_recorded() {
+        const SHA1: &str = "1b7605c69ec770223971786978f7e85225016da1";
+        assert_eq!(
+            version_line(
+                "0.1.0",
+                Some(&json!({"git": {"sha1": SHA1}, "path_in_vcs": "crates/weforge"}))
+            ),
+            format!("weforge 0.1.0 ({SHA1})\n")
+        );
+        assert_eq!(
+            version_line(
+                "0.1.0",
+                Some(&json!({"git": {"sha1": SHA1, "dirty": true}}))
+            ),
+            format!("weforge 0.1.0 ({SHA1}-dirty)\n")
+        );
+        assert_eq!(
+            version_line(
+                "0.1.0",
+                Some(&json!({"git": {"sha1": SHA1, "dirty": false}}))
+            ),
+            format!("weforge 0.1.0 ({SHA1})\n")
+        );
+        // A tree that is not a Git checkout gives no record.
+        assert_eq!(version_line("0.1.0", None), "weforge 0.1.0\n");
     }
 }
