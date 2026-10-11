@@ -12,8 +12,8 @@ use rustix::process::{Pid, test_kill_process};
 use serde_json::Value;
 use test_fixture::conformance::{
     SIGNALS, Signal, Stream, assert_ended_by, assert_help, assert_lost_help_is_silent,
-    assert_undelivered_result_fails, assert_usage_diagnostic, send, spawn_blocked, unwritable,
-    wait_within,
+    assert_undelivered_result_fails, assert_usage_diagnostic, assert_version, send, spawn_blocked,
+    unwritable, wait_within,
 };
 use test_fixture::{identity_storage, write_executable};
 
@@ -197,6 +197,33 @@ fn help_goes_to_stdout_and_exits_zero() {
     assert_lost_help_is_silent(site.command(&["--help"]));
     assert_lost_help_is_silent(site.command(&["status", "--help"]));
     assert!(!site.ledger.exists());
+}
+
+#[test]
+fn version_goes_to_stdout_without_the_other_options() {
+    let bare = Command::new(env!("CARGO_BIN_EXE_registry"))
+        .arg("--version")
+        .output()
+        .expect("run registry");
+    let commit = assert_version(&bare, "registry");
+    assert!(
+        commit.is_some(),
+        "a build from this checkout names its commit"
+    );
+
+    // An operator who appends --version to a full command line gets the
+    // same line, and nothing is touched.
+    let site = Site::new("version");
+    site.rad_hangs();
+    let given = site.command(&["--version"]).output().expect("run registry");
+    assert_version(&given, "registry");
+    assert_eq!(given.stdout, bare.stdout);
+    assert!(!site.ledger.exists());
+    assert!(!site.rad.with_file_name("rad.pid").exists(), "rad was run");
+
+    let mut lost = Command::new(env!("CARGO_BIN_EXE_registry"));
+    lost.arg("--version");
+    assert_lost_help_is_silent(lost);
 }
 
 #[test]

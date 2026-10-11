@@ -31,6 +31,9 @@ test-fixture = { workspace = true, optional = true }
 thiserror.workspace = true
 tokio.workspace = true
 
+[build-dependencies]
+conventions.workspace = true
+
 [dev-dependencies]
 rustix.workspace = true
 sqlite.workspace = true

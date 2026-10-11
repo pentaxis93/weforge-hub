@@ -179,14 +179,18 @@ exits 0 when SIGINT or SIGTERM stops it.
 
 `--help` or `-h`, before or after the command name, prints usage to stdout and
 exits 0 without a JSON envelope or journal line, and without requiring the
-other options. There is no `--version` option and no `help` command; like every
-other parse failure, they are `invalid-option` with exit 2. A parse failure
-uses the envelope of the command named in the arguments, with a null `rid`, or
-the reconcile envelope when no command is recognizable. The command named is
-the first command word that is neither an option nor the value of an option
-that takes one, so a ledger file called `add` does not turn a malformed
-`status` into an add. A command line that names `serve` instead writes a plain
-`error: ` message to stderr and exits 2, without an envelope.
+other options. `--version` before the command name writes the
+[version line](conventions.md#the-version-line) to stdout and exits 0, also
+without a JSON envelope or journal line and without requiring the other
+options. There is no `help` command, and `--version` after a command name is
+not an option; like every other parse failure, they are `invalid-option` with
+exit 2. A parse failure uses the envelope of the command named in the
+arguments, with a null `rid`, or the reconcile envelope when no command is
+recognizable. The command named is the first command word that is neither an
+option nor the value of an option that takes one, so a ledger file called
+`add` does not turn a malformed `status` into an add. A command line that
+names `serve` instead writes a plain `error: ` message to stderr and exits 2,
+without an envelope.
 
 ## Ledger
 

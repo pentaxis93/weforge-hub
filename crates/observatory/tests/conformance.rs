@@ -14,7 +14,7 @@ use registry_core::Registry;
 use rustix::process::{Pid, test_kill_process};
 use test_fixture::conformance::{
     SIGNALS, assert_ended_by, assert_help, assert_lost_help_is_silent, assert_usage_diagnostic,
-    send, unwritable, wait_within,
+    assert_version, send, unwritable, wait_within,
 };
 use test_fixture::{TempDir, git, identity_storage, write_executable};
 
@@ -110,6 +110,19 @@ fn help_goes_to_stdout_and_exits_zero() {
     let mut help = observatory();
     help.arg("--help");
     assert_lost_help_is_silent(help);
+}
+
+#[test]
+fn version_goes_to_stdout_and_exits_zero() {
+    let output = observatory().arg("--version").output().unwrap();
+    let commit = assert_version(&output, "observatory");
+    assert!(
+        commit.is_some(),
+        "a build from this checkout names its commit"
+    );
+    let mut lost = observatory();
+    lost.arg("--version");
+    assert_lost_help_is_silent(lost);
 }
 
 #[test]

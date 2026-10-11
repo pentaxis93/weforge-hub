@@ -19,6 +19,7 @@ use serde::Serialize;
 #[derive(Parser)]
 #[command(
     name = "registry",
+    version = conventions::version!().to_string(),
     about = "Record which repositories belong to WeForge, have the seed carry out the result, and serve the registry.",
     disable_help_subcommand = true
 )]
@@ -864,7 +865,14 @@ fn main() -> Exit {
     let arguments = std::env::args().collect::<Vec<_>>();
     let cli = match Cli::try_parse_from(&arguments) {
         Ok(cli) => cli,
-        Err(error) if error.kind() == clap::error::ErrorKind::DisplayHelp => error.exit(),
+        Err(error)
+            if matches!(
+                error.kind(),
+                clap::error::ErrorKind::DisplayHelp | clap::error::ErrorKind::DisplayVersion
+            ) =>
+        {
+            error.exit()
+        }
         Err(error) if detected_command(&arguments[1..]) == "serve" => error.exit(),
         Err(error) => {
             return deliver(parse_failure(

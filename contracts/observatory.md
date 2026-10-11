@@ -29,9 +29,11 @@ existing `FILE` unchanged. A failure includes a missing ledger, a registered
 repository whose storage or COB cache entry cannot be read, and a commit count
 that takes longer than 60 seconds. A run never publishes a count that omits a
 repository it could not read. Invalid arguments or an unknown command exit 2
-with usage on stderr and nothing on stdout. `stats` is a command in the
-[program conventions](conventions.md)' sense, without a result document: it
-never writes to stdout, and succeeds whether or not stdout can be written.
+with usage on stderr and nothing on stdout. `observatory --version` writes the
+[version line](conventions.md#the-version-line) to stdout and exits 0. `stats`
+is a command in the [program conventions](conventions.md)' sense, without a
+result document: it never writes to stdout, and succeeds whether or not stdout
+can be written.
 
 SIGINT and SIGTERM interrupt a run alike. The rename that publishes `FILE`
 is the run's commit point, in the conventions' sense: its success makes the

@@ -21,6 +21,9 @@ serde_json.workspace = true
 thiserror.workspace = true
 time.workspace = true
 
+[build-dependencies]
+conventions.workspace = true
+
 [dev-dependencies]
 radicle.workspace = true
 rustix.workspace = true

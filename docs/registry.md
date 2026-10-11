@@ -44,6 +44,11 @@ Both services execute `/usr/local/libexec/weforge-seed/registry`. The same
 directory holds the seed's other operator binary, `observatory`, which the
 [observatory guide](observatory.md) installs.
 
+`/usr/local/libexec/weforge-seed/registry --version` names the commit the
+installed binary was built from. To name it in a build from a source without
+`.git`, set `WEFORGE_COMMIT` as the [seed guide](seed.md#quick-start)
+describes.
+
 Reserve one initialized Radicle profile for the registry. Configure and start
 its node with the peers it needs before reconciling. The commands and units in
 this guide use this layout:

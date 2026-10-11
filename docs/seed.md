@@ -45,6 +45,19 @@ cargo build --release --workspace --exclude weforge
 ```
 
 The build produces `target/release/registry` and `target/release/observatory`.
+Each program names the commit it was built from:
+`target/release/registry --version` prints `registry 0.1.0 (<commit>)`,
+with `-dirty` when the checkout had uncommitted changes to tracked files.
+A build from a source without `.git`, such as a Git archive or a Nix
+source, names no commit unless `WEFORGE_COMMIT` gives it the full 40-digit
+commit ID of that source. The variable takes precedence over Git even in a
+checkout, and the build records it as given, without `-dirty`, so set it only
+for a source without `.git`:
+
+```sh
+WEFORGE_COMMIT=<commit> cargo build --release --workspace --exclude weforge
+```
+
 Install each under `/usr/local/libexec/weforge-seed` using its matching guide.
 The registry requires an explicit ledger outside a dedicated Radicle profile.
 `registry serve` authenticates delegates' signed requests; the program's admin

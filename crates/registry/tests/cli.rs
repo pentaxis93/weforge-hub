@@ -1123,7 +1123,7 @@ fn help_prints_usage_without_an_envelope_or_journal() {
     assert_eq!(output.status.code(), Some(0));
     assert!(output.stderr.is_empty());
 
-    for arguments in [&["--version"][..], &["help"], &["reconcile", "--version"]] {
+    for arguments in [&["help"][..], &["reconcile", "--version"]] {
         let failed = site.run(arguments);
         assert_eq!(failed.code, Some(2), "{arguments:?}: {}", failed.stdout);
         assert_eq!(failed.envelope["command"], "reconcile");

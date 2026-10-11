@@ -11,6 +11,7 @@ use time::OffsetDateTime;
 #[derive(Parser)]
 #[command(
     name = "observatory",
+    version = conventions::version!().to_string(),
     about = "Publish WeForge's public read models, one command per view."
 )]
 struct Cli {
