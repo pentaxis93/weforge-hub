@@ -295,7 +295,10 @@ members:
 - `ok` and `error_code`: the request's result;
 - `client`: the address in the `X-Forwarded-For` header the proxy set, when
   that header holds exactly one IP address, and otherwise null; always null
-  for `via` `cli`.
+  for `via` `cli`;
+- `user_agent`: the request's `User-Agent` header when it is one header of
+  1 to 128 bytes of printable ASCII, and otherwise null, so a client cannot
+  make the line large; always null for `via` `cli`.
 
 Both paths write these members in this order, so one journal query finds every
 request and `via` says which path it came through.

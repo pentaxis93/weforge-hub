@@ -65,7 +65,7 @@ fn invalid_add_has_closed_envelope_journal_and_exit_two() {
     assert_eq!(
         String::from_utf8(output.stderr).expect("UTF-8 stderr"),
         format!(
-            "{{\"event\":\"registry-request\",\"via\":\"cli\",\"action\":\"add\",\"rid\":\"not-a-rid\",\"signer_nid\":\"{NID}\",\"ok\":false,\"error_code\":\"invalid-rid\",\"client\":null}}\n"
+            "{{\"event\":\"registry-request\",\"via\":\"cli\",\"action\":\"add\",\"rid\":\"not-a-rid\",\"signer_nid\":\"{NID}\",\"ok\":false,\"error_code\":\"invalid-rid\",\"client\":null,\"user_agent\":null}}\n"
         )
     );
     assert!(!ledger.exists());
@@ -376,7 +376,7 @@ fn add_success_envelope_and_journal_are_exact_and_repeat_is_idempotent() {
     assert_eq!(
         first.stderr,
         format!(
-            "{{\"event\":\"registry-request\",\"via\":\"cli\",\"action\":\"add\",\"rid\":\"{RID}\",\"signer_nid\":\"{NID}\",\"ok\":true,\"error_code\":null,\"client\":null}}\n"
+            "{{\"event\":\"registry-request\",\"via\":\"cli\",\"action\":\"add\",\"rid\":\"{RID}\",\"signer_nid\":\"{NID}\",\"ok\":true,\"error_code\":null,\"client\":null,\"user_agent\":null}}\n"
         )
     );
     let (recorded, pending) = site.rows();
@@ -413,7 +413,7 @@ fn add_during_another_signers_unverified_add_fails_retryably_without_reconciling
     assert_eq!(
         refused.stderr,
         format!(
-            "{{\"event\":\"registry-request\",\"via\":\"cli\",\"action\":\"add\",\"rid\":\"{RID}\",\"signer_nid\":\"{OTHER_NID}\",\"ok\":false,\"error_code\":\"unverified-add\",\"client\":null}}\n"
+            "{{\"event\":\"registry-request\",\"via\":\"cli\",\"action\":\"add\",\"rid\":\"{RID}\",\"signer_nid\":\"{OTHER_NID}\",\"ok\":false,\"error_code\":\"unverified-add\",\"client\":null,\"user_agent\":null}}\n"
         )
     );
     assert_eq!(site.rows(), before);
@@ -678,7 +678,7 @@ fn remove_by_a_delegate_marks_pending_removal() {
     assert_eq!(
         removed.stderr,
         format!(
-            "{{\"event\":\"registry-request\",\"via\":\"cli\",\"action\":\"remove\",\"rid\":\"{RID}\",\"signer_nid\":\"{NID}\",\"ok\":true,\"error_code\":null,\"client\":null}}\n"
+            "{{\"event\":\"registry-request\",\"via\":\"cli\",\"action\":\"remove\",\"rid\":\"{RID}\",\"signer_nid\":\"{NID}\",\"ok\":true,\"error_code\":null,\"client\":null,\"user_agent\":null}}\n"
         )
     );
     let (recorded, pending) = site.rows();

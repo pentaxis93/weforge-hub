@@ -341,11 +341,11 @@ one against a delegate's branch tip from the status, run
 Every add or remove request writes one `registry-request` line: a signed
 request to the registry service's journal, and an operator's `registry add`
 or `registry remove` to that command's stderr. Each line has its action, RID,
-verified signer, result and client address, and `via` says which path it
-came through, `http` or `cli`. The service writes its line once the request
-has finished, including a request whose client disconnected before the
-response could reach it, so the audit trail is complete even for connections
-that dropped:
+verified signer, result, client address and the client's `User-Agent`, such as
+`weforge/0.2.0-dev.1`, and `via` says which path it came through, `http` or
+`cli`. The service writes its line once the request has finished, including a
+request whose client disconnected before the response could reach it, so the
+audit trail is complete even for connections that dropped:
 
 ```sh
 journalctl -u weforge-seed-registry.service --since today | grep registry-request
@@ -353,8 +353,8 @@ journalctl -u weforge-seed-registry.service --since today | grep registry-reques
 
 Lines written before the rename to `registry` differ. The service's lines
 have the same event without `via`. The admin program's lines have the event
-`seed-list-request`, without `via` or `client`. Search for both when you read
-history from before the upgrade:
+`seed-list-request`, without `via`, `client` or `user_agent`. Search for both
+when you read history from before the upgrade:
 
 ```sh
 journalctl --since YYYY-MM-DD | grep -E 'registry-request|seed-list-request'

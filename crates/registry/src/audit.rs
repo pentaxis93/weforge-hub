@@ -23,6 +23,7 @@ pub struct Request<'a> {
     pub ok: bool,
     pub error_code: Option<&'a str>,
     pub client: Option<&'a str>,
+    pub user_agent: Option<&'a str>,
 }
 
 #[derive(Serialize)]
@@ -35,6 +36,7 @@ struct Line<'a> {
     ok: bool,
     error_code: Option<&'a str>,
     client: Option<&'a str>,
+    user_agent: Option<&'a str>,
 }
 
 impl Request<'_> {
@@ -50,6 +52,7 @@ impl Request<'_> {
             ok: self.ok,
             error_code: self.error_code,
             client: self.client,
+            user_agent: self.user_agent,
         })
         .unwrap_or_default()
     }
@@ -69,10 +72,11 @@ mod tests {
             ok: false,
             error_code: Some("bad-signature"),
             client: None,
+            user_agent: None,
         };
         let expected = |via: &str| {
             format!(
-                "{{\"event\":\"registry-request\",\"via\":\"{via}\",\"action\":\"add\",\"rid\":\"rad:z6k5SHCkrAeE5ZMJiURaLvBkEN3c\",\"signer_nid\":null,\"ok\":false,\"error_code\":\"bad-signature\",\"client\":null}}"
+                "{{\"event\":\"registry-request\",\"via\":\"{via}\",\"action\":\"add\",\"rid\":\"rad:z6k5SHCkrAeE5ZMJiURaLvBkEN3c\",\"signer_nid\":null,\"ok\":false,\"error_code\":\"bad-signature\",\"client\":null,\"user_agent\":null}}"
             )
         };
         assert_eq!(request(Via::Cli).line(), expected("cli"));

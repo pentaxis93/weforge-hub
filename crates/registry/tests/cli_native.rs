@@ -291,7 +291,7 @@ fn delegate_lifecycle_verifies_status_restores_and_removes() {
     assert_eq!(
         String::from_utf8(added_output.stderr).expect("UTF-8 journal"),
         format!(
-            "{{\"event\":\"registry-request\",\"via\":\"cli\",\"action\":\"add\",\"rid\":\"{rid}\",\"signer_nid\":\"{creator_nid}\",\"ok\":true,\"error_code\":null,\"client\":null}}\n"
+            "{{\"event\":\"registry-request\",\"via\":\"cli\",\"action\":\"add\",\"rid\":\"{rid}\",\"signer_nid\":\"{creator_nid}\",\"ok\":true,\"error_code\":null,\"client\":null,\"user_agent\":null}}\n"
         )
     );
     assert_eq!(ledger_rows(&ledger), (vec![rid.clone()], Vec::new()));

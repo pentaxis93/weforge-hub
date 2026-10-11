@@ -17,5 +17,6 @@ Not yet released.
   reverse proxy.
 - `GET /registry`: the discovery document, which names the build and every
   wire contract the service serves.
-- An audit line for every add and remove, whichever path it came through.
+- An audit line for every add and remove, whichever path it came through,
+  naming the client's address and `User-Agent`.
 - `--version`: the version line, with the commit the build came from.

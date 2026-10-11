@@ -409,6 +409,7 @@ fn journal(
         ok,
         error_code: error_code.map(ErrorCode::as_str),
         client: None,
+        user_agent: None,
     }
     .line()
 }

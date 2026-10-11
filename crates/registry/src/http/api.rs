@@ -9,7 +9,7 @@ use std::time::Duration;
 use axum::body::Bytes;
 use axum::extract::rejection::{BytesRejection, PathRejection};
 use axum::extract::{DefaultBodyLimit, Path, RawQuery, State};
-use axum::http::header::{AUTHORIZATION, CACHE_CONTROL, WWW_AUTHENTICATE};
+use axum::http::header::{AUTHORIZATION, CACHE_CONTROL, USER_AGENT, WWW_AUTHENTICATE};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -30,6 +30,10 @@ use crate::translate::{self, StatusParts};
 /// The longest path RID an audit line records as given, in bytes; a longer
 /// one is recorded as null, so a client cannot make audit lines large.
 pub const MAX_AUDIT_RID_BYTES: usize = 128;
+
+/// The longest `User-Agent` an audit line records, in bytes; a longer one
+/// is recorded as null, as a long RID is.
+pub const MAX_AUDIT_USER_AGENT_BYTES: usize = 128;
 
 /// The service never runs `rad`: status and remove only read the profile, and
 /// an action against this path would fail.
@@ -337,6 +341,20 @@ pub(crate) fn forwarded_client(headers: &HeaderMap) -> Option<String> {
         .map(|address| address.to_string())
 }
 
+/// The request's `User-Agent` when it is one header of 1 to 128 bytes of
+/// printable ASCII, so the journal shows which client release made the
+/// request and a client cannot make the line large.
+pub(crate) fn user_agent(headers: &HeaderMap) -> Option<String> {
+    let mut values = headers.get_all(USER_AGENT).iter();
+    let (Some(value), None) = (values.next(), values.next()) else {
+        return None;
+    };
+    let bytes = value.as_bytes();
+    let printable = bytes.iter().all(|byte| (0x20..=0x7e).contains(byte));
+    ((1..=MAX_AUDIT_USER_AGENT_BYTES).contains(&bytes.len()) && printable)
+        .then(|| String::from_utf8_lossy(bytes).into_owned())
+}
+
 fn authorization(headers: &HeaderMap) -> Result<Authorization, ApiError> {
     let mut values = headers.get_all(AUTHORIZATION).iter();
     let (Some(value), None) = (values.next(), values.next()) else {
@@ -403,6 +421,7 @@ async fn signed(
     let result = apply(shared, action, rid, headers, body, &mut signer).await;
     let signer_nid = signer.map(|nid: Nid| nid.to_string());
     let client = forwarded_client(headers);
+    let agent = user_agent(headers);
     let line = Request {
         via: Via::Http,
         action: action.as_str(),
@@ -411,6 +430,7 @@ async fn signed(
         ok: result.is_ok(),
         error_code: result.as_ref().err().map(|error| error.code().as_str()),
         client: client.as_deref(),
+        user_agent: agent.as_deref(),
     }
     .line();
     shared.audit.record(&line);
@@ -481,7 +501,7 @@ mod tests {
 
     use axum::Router;
     use axum::body::Body;
-    use axum::http::{HeaderMap, Method, Request, StatusCode};
+    use axum::http::{HeaderMap, HeaderValue, Method, Request, StatusCode};
     use registry_api::{Action, Authorization, Challenge, signed_text};
     use registry_core::{ExplorerUrl, Host, Registry};
     use seed_radicle::{CancellationToken, Nid, Rid};
@@ -489,7 +509,7 @@ mod tests {
     use ssh_key::PrivateKey;
     use tower::ServiceExt as _;
 
-    use super::{AuditSink, Config, Limits, router};
+    use super::{AuditSink, Config, Limits, router, user_agent};
     use crate::testing::{Site, key, nid, sign};
 
     pub(super) const HOST: &str = "seed.example.com";
@@ -995,7 +1015,14 @@ mod tests {
         let header = harness.header(&signer, Action::Add, RID).await;
 
         let (status, headers, body) = harness
-            .signed(Method::PUT, &header, &[("x-forwarded-for", "203.0.113.9")])
+            .signed(
+                Method::PUT,
+                &header,
+                &[
+                    ("x-forwarded-for", "203.0.113.9"),
+                    ("user-agent", "weforge/0.1.0-dev"),
+                ],
+            )
             .await;
 
         assert_eq!(status, StatusCode::OK, "{body}");
@@ -1009,7 +1036,7 @@ mod tests {
         assert_eq!(
             lines,
             [format!(
-                "{{\"event\":\"registry-request\",\"via\":\"http\",\"action\":\"add\",\"rid\":\"{RID}\",\"signer_nid\":\"{signer_nid}\",\"ok\":true,\"error_code\":null,\"client\":\"203.0.113.9\"}}"
+                "{{\"event\":\"registry-request\",\"via\":\"http\",\"action\":\"add\",\"rid\":\"{RID}\",\"signer_nid\":\"{signer_nid}\",\"ok\":true,\"error_code\":null,\"client\":\"203.0.113.9\",\"user_agent\":\"weforge/0.1.0-dev\"}}"
             )]
         );
         let (_, _, status) = send(&harness.router, Method::GET, &status_uri(""), &[], "").await;
@@ -1103,6 +1130,7 @@ mod tests {
         assert_eq!(audit[0]["signer_nid"], Value::Null);
         assert_eq!(audit[0]["error_code"], "bad-signature");
         assert_eq!(audit[0]["client"], Value::Null);
+        assert_eq!(audit[0]["user_agent"], Value::Null);
     }
 
     const OTHER_RID: &str = "rad:z3gqcJUoA1n9HaHKufZs5FCSGazv5";
@@ -1463,8 +1491,6 @@ mod tests {
 
     #[test]
     fn only_a_single_valid_forwarded_address_is_recorded() {
-        use axum::http::HeaderValue;
-
         use super::forwarded_client;
         let mut headers = HeaderMap::new();
         assert_eq!(forwarded_client(&headers), None);
@@ -1480,6 +1506,37 @@ mod tests {
             HeaderValue::from_static("not-an-address"),
         );
         assert_eq!(forwarded_client(&headers), None);
+    }
+
+    #[test]
+    fn the_user_agent_is_recorded_only_when_short_and_printable() {
+        // `from_bytes` admits what `from_str` refuses, such as non-ASCII.
+        let headers = |values: &[&str]| {
+            let mut headers = HeaderMap::new();
+            for value in values {
+                headers.append(
+                    axum::http::header::USER_AGENT,
+                    HeaderValue::from_bytes(value.as_bytes()).expect("header value"),
+                );
+            }
+            headers
+        };
+        let (longest, longer) = ("a".repeat(128), "a".repeat(129));
+        assert_eq!(
+            user_agent(&headers(&["weforge/0.1.0-dev"])).as_deref(),
+            Some("weforge/0.1.0-dev")
+        );
+        assert_eq!(user_agent(&headers(&["a"])).as_deref(), Some("a"));
+        assert_eq!(
+            user_agent(&headers(&[longest.as_str()])),
+            Some(longest.clone())
+        );
+        assert_eq!(user_agent(&headers(&[longer.as_str()])), None);
+        assert_eq!(user_agent(&headers(&[])), None);
+        assert_eq!(user_agent(&headers(&[""])), None);
+        assert_eq!(user_agent(&headers(&["weforge/é"])), None);
+        assert_eq!(user_agent(&headers(&["weforge\t1"])), None);
+        assert_eq!(user_agent(&headers(&["a", "b"])), None);
     }
 
     #[tokio::test]

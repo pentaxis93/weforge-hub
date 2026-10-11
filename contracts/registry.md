@@ -286,8 +286,9 @@ The CLI writes exactly one additional compact JSON line to stderr for every add
 or remove request, including one the parser rejects after recognizing the
 command. It is the registry's audit line, as the
 [registry API contract](registry-api.md#audit-line) defines it, with `via`
-`cli` and `client` null; a parser rejection has null `rid` and `signer_nid`.
-This is the operation's audit record and contains no signature claim.
+`cli` and `client` and `user_agent` null; a parser rejection has null `rid` and
+`signer_nid`. This is the operation's audit record and contains no signature
+claim.
 
 ## Reconciliation and restore
 
