@@ -1,0 +1,89 @@
+//! Git, run in one repository with a bound on each command.
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+use std::time::Duration;
+
+/// How long one Git command may run. Fetching reaches a remote.
+const TIMEOUT: Duration = Duration::from_mins(2);
+
+pub(crate) struct Git {
+    root: PathBuf,
+}
+
+impl Git {
+    pub(crate) fn new(root: &Path) -> Self {
+        Self {
+            root: root.to_path_buf(),
+        }
+    }
+
+    pub(crate) fn root(&self) -> &Path {
+        &self.root
+    }
+
+    /// Run `git` with `arguments` in the repository, whatever its status.
+    pub(crate) fn output(&self, arguments: &[&str]) -> Result<Output, String> {
+        super::command_output(
+            Command::new("git")
+                .args(arguments)
+                .current_dir(&self.root)
+                .env("GIT_TERMINAL_PROMPT", "0")
+                .env("LC_ALL", "C"),
+            TIMEOUT,
+        )
+    }
+
+    /// The standard output of a command that must succeed, without its
+    /// final newline.
+    pub(crate) fn text(&self, arguments: &[&str]) -> Result<String, String> {
+        let output = self.output(arguments)?;
+        if !output.status.success() {
+            return Err(format!(
+                "git {} failed with {}: {}",
+                arguments.join(" "),
+                output.status,
+                String::from_utf8_lossy(&output.stderr).trim()
+            ));
+        }
+        let mut text = String::from_utf8(output.stdout)
+            .map_err(|_| format!("git {} wrote output that is not UTF-8", arguments.join(" ")))?;
+        if text.ends_with('\n') {
+            text.pop();
+        }
+        Ok(text)
+    }
+
+    /// The answer of a command that answers by its exit status: 0 is yes,
+    /// 1 is no, and anything else is an error.
+    pub(crate) fn test(&self, arguments: &[&str]) -> Result<bool, String> {
+        let output = self.output(arguments)?;
+        match output.status.code() {
+            Some(0) => Ok(true),
+            Some(1) => Ok(false),
+            _ => Err(format!(
+                "git {} failed with {}: {}",
+                arguments.join(" "),
+                output.status,
+                String::from_utf8_lossy(&output.stderr).trim()
+            )),
+        }
+    }
+
+    /// The bytes of `path` at `commit`, or `None` when the commit has no
+    /// such file.
+    pub(crate) fn file_at(&self, commit: &str, path: &str) -> Result<Option<Vec<u8>>, String> {
+        let object = format!("{commit}:{path}");
+        if !self.test(&["rev-parse", "--verify", "--quiet", &object])? {
+            return Ok(None);
+        }
+        let output = self.output(&["cat-file", "blob", &object])?;
+        if !output.status.success() {
+            return Err(format!(
+                "cannot read {object}: {}",
+                String::from_utf8_lossy(&output.stderr).trim()
+            ));
+        }
+        Ok(Some(output.stdout))
+    }
+}

@@ -10,10 +10,17 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 
+// `file_at`, `test` and `root` have no caller before the release checks.
+#[allow(dead_code)]
+mod git;
 mod macos;
 mod native;
 mod publish;
 mod stamp;
+#[cfg_attr(not(test), allow(dead_code))]
+mod tags;
+#[cfg(test)]
+mod testing;
 #[cfg_attr(not(test), allow(dead_code))]
 mod versions;
 
