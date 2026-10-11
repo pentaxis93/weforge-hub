@@ -15,5 +15,7 @@ Not yet released.
   `import`.
 - `serve`: the registry API, `weforge-registry-v1`, for the seed host's
   reverse proxy.
+- `GET /registry`: the discovery document, which names the build and every
+  wire contract the service serves.
 - An audit line for every add and remove, whichever path it came through.
 - `--version`: the version line, with the commit the build came from.

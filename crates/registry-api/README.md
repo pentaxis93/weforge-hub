@@ -16,6 +16,9 @@ been released yet: version 0.1.0 is not on crates.io.
 
 ## What the crate holds
 
+- `CONTRACT`, the wire contract this crate speaks, and `DISCOVERY_PATH`
+  and `Discovery`, the document at `GET /registry` in which a server names
+  the contracts it serves; a client reads it before its first request;
 - the constants and paths of `/registry/v1`;
 - `signed_text`, the exact bytes a client signs;
 - `sign` and `verify`, for the SSHSIG signature in the registry's namespace;

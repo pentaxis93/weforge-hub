@@ -108,7 +108,8 @@ impl<'de> Deserialize<'de> for Challenge {
 #[must_use]
 pub fn signed_text(host: &str, action: Action, rid: &RepoId, challenge: &Challenge) -> Vec<u8> {
     format!(
-        "weforge-registry-v1\nhost {host}\naction {}\nrid {rid}\nchallenge {challenge}\n",
+        "{}\nhost {host}\naction {}\nrid {rid}\nchallenge {challenge}\n",
+        crate::CONTRACT,
         action.as_str()
     )
     .into_bytes()

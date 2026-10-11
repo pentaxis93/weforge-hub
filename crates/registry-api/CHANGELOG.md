@@ -18,5 +18,7 @@ Not yet released. Speaks `weforge-registry-v1`.
   tolerantly.
 - `ErrorCode`, the closed set a server emits, and `ReceivedCode`, which keeps
   a code the client does not know.
-- `Service`: the reply to `GET /registry/v1`, which names the service, its
-  version and the commit it was built from.
+- `CONTRACT`, `DISCOVERY_PATH` and `Discovery`: the discovery document,
+  `GET /registry`, which names the service, its build and every wire
+  contract it serves. It replaces `Service`, the reply to `GET /registry/v1`,
+  which was never released.

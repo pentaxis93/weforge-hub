@@ -27,15 +27,22 @@ pub use radicle_core::{NodeId, RepoId};
 pub use authorization::{Authorization, InvalidAuthorization};
 pub use code::{ErrorCode, ReceivedCode, UnknownCode};
 pub use reply::{
-    Added, ChallengeReply, Delegate, ErrorDetail, ErrorReply, Pending, Policy, Removed, Scope,
-    Seeding, Service, Status,
+    Added, ChallengeReply, Delegate, Discovery, ErrorDetail, ErrorReply, Pending, Policy, Removed,
+    Scope, Seeding, Status,
 };
 pub use request::{Action, Challenge, InvalidChallenge, signed_text};
 pub use signature::{BadSignature, SignError, sign, verify};
 
-/// Every registry path starts with this prefix. `GET` on the prefix itself
-/// answers [`Service`].
+/// Every path of `weforge-registry-v1` starts with this prefix.
 pub const PREFIX: &str = "/registry/v1";
+
+/// The wire contract this crate speaks: the first line of the signed text,
+/// and the name a discovery document lists.
+pub const CONTRACT: &str = "weforge-registry-v1";
+
+/// Where a registry answers its discovery document, [`Discovery`]: outside
+/// [`PREFIX`], so that it outlives v1.
+pub const DISCOVERY_PATH: &str = "/registry";
 
 /// The SSHSIG namespace every registry signature uses.
 pub const NAMESPACE: &str = "registry-v1@weforge.build";

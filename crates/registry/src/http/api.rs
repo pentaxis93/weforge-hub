@@ -15,7 +15,8 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use registry_api::{
-    Action, Authorization, ChallengeReply, ErrorCode, ErrorReply, PREFIX, Service, signed_text,
+    Action, Authorization, CONTRACT, ChallengeReply, DISCOVERY_PATH, Discovery, ErrorCode,
+    ErrorReply, PREFIX, signed_text,
 };
 use registry_core::{Error, ExplorerUrl, Host, PublicUrl, Registry, parse_rid};
 use seed_radicle::{CancellationToken, Nid, Profile, Rid};
@@ -90,9 +91,9 @@ pub(crate) struct Shared {
     pub(crate) audit: Arc<dyn AuditSink>,
 }
 
-/// The registry's routes under [`PREFIX`] and the prefix itself, with every
-/// other path answering `404` and every other method `405`, both as
-/// `invalid-request`.
+/// The registry's routes: the discovery document and the routes under
+/// [`PREFIX`], with every other path answering `404` and every other method
+/// `405`, both as `invalid-request`.
 pub fn router(config: Config, limits: Limits, audit: Arc<dyn AuditSink>) -> Router {
     let shared = Arc::new(Shared {
         config,
@@ -102,7 +103,7 @@ pub fn router(config: Config, limits: Limits, audit: Arc<dyn AuditSink>) -> Rout
         audit,
     });
     Router::new()
-        .route(PREFIX, get(service))
+        .route(DISCOVERY_PATH, get(discovery))
         .route(&registry_api::challenges_path(), post(issue_challenge))
         .route(
             &format!("{PREFIX}/repositories/{{rid}}"),
@@ -258,29 +259,33 @@ async fn issue_challenge(
     }
 }
 
-/// `GET /registry/v1`: which service answers, and the build it runs. It
-/// reads nothing, so it answers while the ledger or profile cannot be read.
+/// `GET /registry`: the service, its build and the wire contracts it
+/// serves. It reads nothing, so it answers while the ledger or profile
+/// cannot be read.
 #[allow(clippy::unused_async, reason = "axum handlers are async functions")]
-async fn service(body: Result<Bytes, BytesRejection>) -> Response {
-    if let Err(error) = empty_body(body) {
+async fn discovery(RawQuery(query): RawQuery, body: Result<Bytes, BytesRejection>) -> Response {
+    let valid = no_query(query.as_deref(), "the discovery document takes no query")
+        .and_then(|()| empty_body(body));
+    if let Err(error) = valid {
         return error.into_response();
     }
     let version = conventions::version!();
     ok(
         StatusCode::OK,
-        Service {
+        Discovery {
             service: "registry".to_owned(),
             version: version.version().to_owned(),
             commit: version.commit(),
+            contracts: vec![CONTRACT.to_owned()],
         },
     )
 }
 
-/// Status takes no query; a non-empty one is refused.
-fn no_query(query: Option<&str>) -> Result<(), ApiError> {
+/// A request that takes no query refuses a non-empty one with `message`.
+fn no_query(query: Option<&str>, message: &'static str) -> Result<(), ApiError> {
     match query {
         None | Some("") => Ok(()),
-        Some(_) => Err(ApiError::InvalidRequest("status takes no query".to_owned())),
+        Some(_) => Err(ApiError::InvalidRequest(message.to_owned())),
     }
 }
 
@@ -304,7 +309,7 @@ async fn status_response(
     let config = shared.config.clone();
     let url =
         PublicUrl::new(config.public_host.clone(), config.explorer_url.clone()).repository(&rid);
-    no_query(query.as_deref())?;
+    no_query(query.as_deref(), "status takes no query")?;
     let permit = acquire(&shared.statuses, "too many status requests are running")?;
     let status = blocking(permit, move |cancellation| {
         let registry = Registry::open_existing(&config.ledger)?;
@@ -1478,33 +1483,53 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_root_names_the_service_and_its_build() {
+    async fn discovery_names_the_service_its_build_and_its_contract() {
         let harness = harness(Limits::default());
         let (status, headers, body) =
-            send(&harness.router, Method::GET, "/registry/v1", &[], "").await;
+            send(&harness.router, Method::GET, "/registry", &[], "").await;
         let version = conventions::version!();
         assert_eq!(status, StatusCode::OK, "{body}");
         assert_eq!(headers["cache-control"], "no-store");
         assert_eq!(
             body,
-            json!({"service": "registry", "version": version.version(), "commit": version.commit()})
+            json!({"service": "registry", "version": version.version(),
+                   "commit": version.commit(), "contracts": ["weforge-registry-v1"]})
         );
         assert!(harness.audit.0.lock().expect("audit lock").is_empty());
     }
 
     #[tokio::test]
-    async fn the_root_answers_while_the_ledger_cannot_be_read() {
+    async fn discovery_answers_while_the_ledger_cannot_be_read() {
         let harness = harness(Limits::default());
         std::fs::remove_file(&harness.site.ledger).expect("remove the ledger");
-        let (status, _, body) = send(&harness.router, Method::GET, "/registry/v1", &[], "").await;
+        let (status, _, body) = send(&harness.router, Method::GET, "/registry", &[], "").await;
         assert_eq!(status, StatusCode::OK, "{body}");
-        assert_eq!(body["service"], "registry");
+        assert_eq!(body["contracts"], json!(["weforge-registry-v1"]));
     }
 
     #[tokio::test]
-    async fn only_the_exact_root_answers_and_it_takes_no_body() {
+    async fn only_the_exact_discovery_path_answers_without_a_query_or_body() {
         let harness = harness(Limits::default());
-        let (status, _, body) = send(&harness.router, Method::GET, "/registry/v1/", &[], "").await;
+        for (method, uri, body, expected) in [
+            (Method::GET, "/registry/", "", StatusCode::NOT_FOUND),
+            (
+                Method::POST,
+                "/registry",
+                "",
+                StatusCode::METHOD_NOT_ALLOWED,
+            ),
+            (Method::GET, "/registry?x=1", "", StatusCode::BAD_REQUEST),
+            (Method::GET, "/registry", "x", StatusCode::BAD_REQUEST),
+        ] {
+            let (status, _, reply) = send(&harness.router, method, uri, &[], body).await;
+            assert_error(status, &reply, expected, "invalid-request", false);
+        }
+    }
+
+    #[tokio::test]
+    async fn the_v1_prefix_itself_is_not_an_endpoint() {
+        let harness = harness(Limits::default());
+        let (status, _, body) = send(&harness.router, Method::GET, "/registry/v1", &[], "").await;
         assert_error(
             status,
             &body,
@@ -1512,21 +1537,22 @@ mod tests {
             "invalid-request",
             false,
         );
-        let (status, _, body) = send(&harness.router, Method::POST, "/registry/v1", &[], "").await;
-        assert_error(
-            status,
-            &body,
-            StatusCode::METHOD_NOT_ALLOWED,
-            "invalid-request",
-            false,
-        );
-        let (status, _, body) = send(&harness.router, Method::GET, "/registry/v1", &[], "x").await;
-        assert_error(
-            status,
-            &body,
-            StatusCode::BAD_REQUEST,
-            "invalid-request",
-            false,
-        );
+    }
+
+    /// The contract's "Every response has … `Cache-Control: no-store`",
+    /// which no test held for refusals.
+    #[tokio::test]
+    async fn every_refusal_is_never_cached() {
+        let harness = harness(Limits::default());
+        let repository = format!("/registry/v1/repositories/{RID}");
+        for (method, uri) in [
+            (Method::GET, "/elsewhere"),
+            (Method::PATCH, "/registry/v1/challenges"),
+            (Method::PUT, repository.as_str()),
+        ] {
+            let (status, headers, body) = send(&harness.router, method, uri, &[], "").await;
+            assert!(status.is_client_error(), "{uri}: {status} {body}");
+            assert_eq!(headers["cache-control"], "no-store", "{uri}");
+        }
     }
 }

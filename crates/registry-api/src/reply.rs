@@ -102,16 +102,28 @@ pub struct Delegate {
     pub branches: BTreeMap<String, String>,
 }
 
-/// The reply to `GET /registry/v1`: the service that answers, its version
-/// and the commit it was built from, as its version line gives them.
-/// `commit` ends in `-dirty` for a build with uncommitted changes, and is
-/// null for a build that knows no commit.
+/// The reply to `GET /registry`, the discovery document: the service that
+/// answers, its version and commit as its version line gives them, and
+/// every wire contract it serves. `commit` ends in `-dirty` for a build with
+/// uncommitted changes and is null for a build that knows no commit. Its
+/// four members are never renamed, removed or retyped. A client ignores
+/// members it does not know and decides nothing from `service`, `version`
+/// or `commit`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Service {
+pub struct Discovery {
     pub service: String,
     pub version: String,
     #[serde(deserialize_with = "nullable")]
     pub commit: Option<String>,
+    pub contracts: Vec<String>,
+}
+
+impl Discovery {
+    /// Whether the server serves `contract`, compared by exact string.
+    #[must_use]
+    pub fn serves(&self, contract: &str) -> bool {
+        self.contracts.iter().any(|served| served == contract)
+    }
 }
 
 /// The reply to any request that failed.
@@ -196,8 +208,8 @@ mod tests {
     use std::collections::BTreeMap;
 
     use super::{
-        Added, ChallengeReply, Delegate, ErrorReply, Pending, Policy, Removed, Scope, Seeding,
-        Status,
+        Added, ChallengeReply, Delegate, Discovery, ErrorReply, Pending, Policy, Removed, Scope,
+        Seeding, Status,
     };
     use crate::code::ErrorCode;
     use crate::{canonical_nid, canonical_rid};
@@ -289,6 +301,16 @@ mod tests {
         assert_eq!(
             json(&ErrorReply::new(ErrorCode::Busy, "full".to_owned())),
             "{\"error\":{\"code\":\"busy\",\"message\":\"full\",\"retryable\":true}}"
+        );
+        assert_eq!(
+            json(&Discovery {
+                service: "registry".to_owned(),
+                version: "0.1.0-dev".to_owned(),
+                commit: None,
+                contracts: vec!["weforge-registry-v1".to_owned()],
+            }),
+            "{\"service\":\"registry\",\"version\":\"0.1.0-dev\",\"commit\":null,\
+             \"contracts\":[\"weforge-registry-v1\"]}"
         );
     }
 

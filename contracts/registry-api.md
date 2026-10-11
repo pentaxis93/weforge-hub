@@ -17,20 +17,46 @@ serve` and the `weforge` client alike.
 ## Transport
 
 Clients use `https://<host>/registry/v1`, where `<host>` is the seed's public
-host; WeForge's is `seed.weforge.build`. TLS ends at the host's reverse proxy,
-which holds a publicly trusted certificate, so clients use their system trust
-roots. `registry serve` speaks plain HTTP/1.1 on a loopback address. Requests
-from the internet must reach it only through that proxy. Any local process can
-connect to the loopback address and set `X-Forwarded-For` itself, so the
-listener must never be exposed beyond the host, and local users are trusted.
+host; WeForge's is `seed.weforge.build`. A registry also answers its
+discovery document at `https://<host>/registry`, outside the versioned prefix.
+TLS ends at the host's reverse proxy, which holds a publicly trusted
+certificate, so clients use their system trust roots. `registry serve` speaks
+plain HTTP/1.1 on a loopback address. Requests from the internet must reach it
+only through that proxy. Any local process can connect to the loopback address
+and set `X-Forwarded-For` itself, so the listener must never be exposed beyond
+the host, and local users are trusted.
 
 Every response has a JSON object body and `Cache-Control: no-store`.
+
+## Discovery
+
+`GET /registry` answers `200` with the discovery document:
+
+```json
+{"service":"registry","version":"0.1.0-dev","commit":"1b7605c69ec770223971786978f7e85225016da1","contracts":["weforge-registry-v1"]}
+```
+
+- `service`, `version` and `commit` are those of the service's
+  [version line](conventions.md#the-version-line). `commit` carries
+  `-dirty` when the build did, and is null when the build knows no
+  commit. They are for people and operators; a client decides nothing
+  from them.
+- `contracts` lists every wire contract the server serves, in no
+  meaningful order. A client looks for its own by exact string.
+
+The document lives outside `/registry/v1` so that it outlives v1, and it
+has its own evolution rule, stricter than v1's: every client of every
+future contract reads it, so these four members are never renamed,
+removed or retyped. Members may be added, and a client ignores members it
+does not know. Only the exact path answers: `/registry/` is `404
+invalid-request`, any other method `405 invalid-request`, and a query or
+a non-empty body `invalid-request`. It reads neither the ledger nor the
+profile, so it answers while they cannot be read.
 
 ## Endpoints
 
 | Request | Authentication | Purpose |
 | --- | --- | --- |
-| `GET /registry/v1` | none | Name the service and the build it runs. Added within `/registry/v1`. |
 | `POST /registry/v1/challenges` | none | Issue a challenge. |
 | `PUT /registry/v1/repositories/{rid}` | signed | Add the repository. |
 | `DELETE /registry/v1/repositories/{rid}` | signed | Remove the repository. |
@@ -40,22 +66,6 @@ Every response has a JSON object body and `Cache-Control: no-store`.
 first. Every other path answers `404` and every other method `405`, both with
 `invalid-request`. Requests other than status have no body; a non-empty body
 is `invalid-request`.
-
-### The service
-
-`GET /registry/v1` answers `200`:
-
-```json
-{"service": "registry", "version": "0.1.0", "commit": "1b7605c69ec770223971786978f7e85225016da1"}
-```
-
-`version` and `commit` are those of the service's
-[version line](conventions.md#the-version-line): the package version, and
-the commit its build came from, followed by `-dirty` when the build's tree
-had uncommitted changes to tracked files, or null when the build knows no
-commit. Only the exact path answers; `/registry/v1/` is `404`. The endpoint
-reads neither the ledger nor the profile, so it answers while they cannot be
-read.
 
 ### Issue a challenge
 
@@ -238,7 +248,7 @@ so the contract evolves within `/registry/v1` only in ways that break neither:
 - **Added endpoints.** An endpoint added within `/registry/v1` is marked as
   added in the endpoint table. A server that predates it answers `404`, and a
   client that requests it accepts that. Its reply's members arrived with it
-  and are its baseline. `GET /registry/v1` is the one added so far.
+  and are its baseline. None has been added so far.
 - **Codes are open.** `error.code` is an open value space, and a server may
   add codes within `/registry/v1`. A client acts on an unknown error code by
   its HTTP status and `retryable`.
@@ -247,6 +257,26 @@ so the contract evolves within `/registry/v1` only in ways that break neither:
 - **Breaking changes.** Renaming or removing a member, changing its type or
   meaning, or making an added member required needs a new version.
 - **Unknown members.** A client ignores members it does not know.
+
+The v1 baseline is fixed as literal replies in
+[`crates/registry-api/tests/v1/`](../crates/registry-api/tests/v1/), one
+reply per file, which `tests/v1.rs` holds the server's and the client's
+types to. `cargo xtask check-versions` fails a patch that edits or deletes
+a file already on `main`; a new file is how an addition fixes its own
+baseline. The rest of the contract is held by these tests:
+
+| Part of the contract | Tests |
+| --- | --- |
+| The signed text, byte for byte | `request.rs`: `signed_text_matches_the_contract_example_byte_for_byte` |
+| The signature and its interoperation with `ssh-keygen` | `signature.rs`'s tests; `tests/ssh_keygen.rs` |
+| The `Authorization` header's grammar and limit | `authorization.rs`'s tests |
+| Each code's HTTP status and retryability, and unknown codes | `code.rs`'s tests; `v1.rs`'s `an_unknown_error_code_is_kept` |
+| Each reply's members and their order | `reply.rs`: `every_reply_serializes_exactly_the_contracts_members_in_order` |
+| Paths, methods, statuses, bodies and `Cache-Control` as served | the registry's `src/http/api.rs` tests and `tests/http.rs` |
+| The client against the server's own router | `crates/weforge/tests/registry_contract.rs` |
+
+A breaking change these cannot see, a change of meaning with the same
+shape, is caught only in review.
 
 ## Audit line
 
@@ -293,7 +323,7 @@ or URL that fails validation and an address it cannot bind, writes
 `{"event":"registry-failed","error":"<message>"}` to stderr and exits 1. Once
 listening, the service writes
 `{"event":"registry-listening","address":"<addr>","version":"<version>","commit":"<commit>"|null}`
-to stderr, with the version and commit `GET /registry/v1` reports. SIGTERM or
+to stderr, with the version and commit `GET /registry` reports. SIGTERM or
 SIGINT ends it with exit status 0. It is a service in the
 [program conventions](conventions.md)' sense: it handles both signals before
 anything can fail, so a signal that follows a failure does not replace the

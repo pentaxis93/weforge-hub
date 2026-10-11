@@ -180,13 +180,15 @@ fn serves_on_the_reported_address_until_sigterm() {
         status.json()["url"],
         format!("https://explorer.example.com/nodes/seed.example.com/{RID}")
     );
-    let root = http(address, "GET", "/registry/v1", &[]);
-    assert_eq!(root.status, 200, "{}", root.body);
-    assert_eq!(root.header("cache-control"), Some("no-store"));
+    let discovery = http(address, "GET", "/registry", &[]);
+    assert_eq!(discovery.status, 200, "{}", discovery.body);
+    assert_eq!(discovery.header("cache-control"), Some("no-store"));
     assert_eq!(
-        root.json(),
-        serde_json::json!({"service": "registry", "version": version, "commit": commit})
+        discovery.json(),
+        serde_json::json!({"service": "registry", "version": version, "commit": commit,
+                           "contracts": ["weforge-registry-v1"]})
     );
+    assert_eq!(http(address, "GET", "/registry/v1", &[]).status, 404);
 
     let killed = Command::new("kill")
         .args(["-TERM", &child.id().to_string()])

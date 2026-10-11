@@ -1,20 +1,24 @@
 //! The v1 baseline and how clients read it.
 //!
-//! The fixtures below are the replies a `/registry/v1` server sent when the
-//! baseline was fixed, kept as literal JSON. Never edit them: every client
-//! must keep reading them, which stops a member added within v1 from becoming
-//! required. A member added within v1 is listed in `ADDED` instead, and the
-//! server may send it; a fixture without it still has to read. An endpoint
-//! added within v1 fixes its reply's baseline when it is added, as `SERVICE`
-//! did.
+//! The files in `tests/v1/` are the replies a `/registry/v1` server sent
+//! when the baseline was fixed, one reply per file. Never edit or delete one.
+//! Every client must keep reading them, which stops a member added within
+//! v1 from becoming required, and `cargo xtask check-versions` fails a patch
+//! that changes a fixture already on `main`. A member added within v1 is
+//! listed in `ADDED` instead, and the server may send it; a fixture without
+//! it still has to read. An endpoint added within v1 fixes its reply's
+//! baseline in new files when it is added. The discovery document,
+//! `GET /registry`, is held to the same files and never adds a breaking
+//! change.
 
 use std::collections::BTreeMap;
+use std::path::Path;
 
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use weforge_registry_api::{
-    Added, ChallengeReply, Delegate, ErrorCode, ErrorReply, Pending, Policy, ReceivedCode, Removed,
-    Scope, Seeding, Service, Status, canonical_nid, canonical_rid,
+    Added, CONTRACT, ChallengeReply, Delegate, Discovery, ErrorCode, ErrorReply, Pending, Policy,
+    ReceivedCode, Removed, Scope, Seeding, Status, canonical_nid, canonical_rid,
 };
 
 const RID: &str = "rad:z6k5SHCkrAeE5ZMJiURaLvBkEN3c";
@@ -23,17 +27,26 @@ const OID: &str = "0123456789abcdef0123456789abcdef01234567";
 const HEX: &str = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08";
 const URL: &str = "https://weforge.build/nodes/seed.weforge.build/rad:z6k5SHCkrAeE5ZMJiURaLvBkEN3c";
 
-const CHALLENGE: &str = r#"{"challenge":"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08","expires_in":60}"#;
-const ADDED_NEW: &str = r#"{"rid":"rad:z6k5SHCkrAeE5ZMJiURaLvBkEN3c","signer":"z6MkiTDW6PdrfSXBWtaCfC6aPt7FrmW1xv8GtYRqGbZ83TWj","registered":false,"added":true}"#;
-const ADDED_REPEATED: &str = r#"{"rid":"rad:z6k5SHCkrAeE5ZMJiURaLvBkEN3c","signer":"z6MkiTDW6PdrfSXBWtaCfC6aPt7FrmW1xv8GtYRqGbZ83TWj","registered":true,"added":false}"#;
-const REMOVED: &str = r#"{"rid":"rad:z6k5SHCkrAeE5ZMJiURaLvBkEN3c","signer":"z6MkiTDW6PdrfSXBWtaCfC6aPt7FrmW1xv8GtYRqGbZ83TWj","registered":false,"removed":true}"#;
-const REMOVED_NOTHING: &str = r#"{"rid":"rad:z6k5SHCkrAeE5ZMJiURaLvBkEN3c","signer":"z6MkiTDW6PdrfSXBWtaCfC6aPt7FrmW1xv8GtYRqGbZ83TWj","registered":false,"removed":false}"#;
-const STATUS_UNREGISTERED: &str = r#"{"registered":false,"added_at":null,"pending":null,"seeding":null,"delegates":[],"url":"https://weforge.build/nodes/seed.weforge.build/rad:z6k5SHCkrAeE5ZMJiURaLvBkEN3c"}"#;
-const STATUS_PENDING: &str = r#"{"registered":false,"added_at":"2026-09-26T00:00:00Z","pending":{"requested_at":"2026-09-26T00:00:00Z","unverified":true},"seeding":{"policy":"allow","scope":"all"},"delegates":[],"url":"https://weforge.build/nodes/seed.weforge.build/rad:z6k5SHCkrAeE5ZMJiURaLvBkEN3c"}"#;
-const STATUS_REGISTERED: &str = r#"{"registered":true,"added_at":"2026-09-26T00:00:00Z","pending":null,"seeding":{"policy":"allow","scope":"all"},"delegates":[{"nid":"z6MkiTDW6PdrfSXBWtaCfC6aPt7FrmW1xv8GtYRqGbZ83TWj","branches":{"refs/heads/main":"0123456789abcdef0123456789abcdef01234567"}}],"url":"https://weforge.build/nodes/seed.weforge.build/rad:z6k5SHCkrAeE5ZMJiURaLvBkEN3c"}"#;
-const ERROR: &str = r#"{"error":{"code":"not-delegate","message":"z6MkiTDW6PdrfSXBWtaCfC6aPt7FrmW1xv8GtYRqGbZ83TWj is not a delegate of rad:z6k5SHCkrAeE5ZMJiURaLvBkEN3c","retryable":false}}"#;
-const SERVICE: &str = r#"{"service":"registry","version":"0.1.0","commit":"0123456789abcdef0123456789abcdef01234567"}"#;
-const SERVICE_UNSTAMPED: &str = r#"{"service":"registry","version":"0.1.0","commit":null}"#;
+const CHALLENGE: &str = "challenge.json";
+const ADDED_NEW: &str = "added-new.json";
+const ADDED_REPEATED: &str = "added-repeated.json";
+const REMOVED: &str = "removed.json";
+const REMOVED_NOTHING: &str = "removed-nothing.json";
+const STATUS_UNREGISTERED: &str = "status-unregistered.json";
+const STATUS_PENDING: &str = "status-pending.json";
+const STATUS_REGISTERED: &str = "status-registered.json";
+const ERROR: &str = "error.json";
+const DISCOVERY: &str = "discovery.json";
+const DISCOVERY_UNSTAMPED: &str = "discovery-unstamped.json";
+
+/// The text of the fixture file `name`.
+fn fixture(name: &str) -> String {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/v1")
+        .join(name);
+    std::fs::read_to_string(&path)
+        .unwrap_or_else(|error| panic!("read {}: {error}", path.display()))
+}
 
 /// Members added within v1, by reply, as JSON pointers. A server may send
 /// them; a client must accept their absence.
@@ -42,7 +55,7 @@ const ADDED: &[(&str, &[&str])] = &[
     ("added", &[]),
     ("removed", &[]),
     ("status", &[]),
-    ("service", &[]),
+    ("discovery", &[]),
     ("error", &[]),
 ];
 
@@ -54,8 +67,8 @@ fn added(reply: &str) -> &'static [&'static str] {
         .expect("every reply is listed")
 }
 
-fn value(fixture: &str) -> Value {
-    serde_json::from_str(fixture).expect("fixture JSON")
+fn value(name: &str) -> Value {
+    serde_json::from_str(&fixture(name)).expect("fixture JSON")
 }
 
 /// Whether a client type reads a reply.
@@ -75,8 +88,8 @@ fn readers() -> Vec<(&'static str, &'static str, Reads)> {
         ("status", STATUS_UNREGISTERED, reads::<Status>),
         ("status", STATUS_PENDING, reads::<Status>),
         ("status", STATUS_REGISTERED, reads::<Status>),
-        ("service", SERVICE, reads::<Service>),
-        ("service", SERVICE_UNSTAMPED, reads::<Service>),
+        ("discovery", DISCOVERY, reads::<Discovery>),
+        ("discovery", DISCOVERY_UNSTAMPED, reads::<Discovery>),
         ("error", ERROR, reads::<ErrorReply<ReceivedCode>>),
     ]
 }
@@ -115,11 +128,11 @@ fn remove(value: &mut Value, pointer: &str) {
 fn the_client_types_read_every_fixture() {
     let rid = canonical_rid(RID).expect("RID");
     let nid = canonical_nid(NID).expect("NID");
-    let challenge: ChallengeReply = serde_json::from_str(CHALLENGE).expect("challenge");
+    let challenge: ChallengeReply = serde_json::from_str(&fixture(CHALLENGE)).expect("challenge");
     assert_eq!(challenge.challenge.to_string(), HEX);
     assert_eq!(challenge.expires_in, 60);
     assert_eq!(
-        serde_json::from_str::<Added>(ADDED_NEW).expect("new add"),
+        serde_json::from_str::<Added>(&fixture(ADDED_NEW)).expect("new add"),
         Added {
             rid,
             signer: nid,
@@ -127,19 +140,20 @@ fn the_client_types_read_every_fixture() {
             added: true,
         }
     );
-    let repeated: Added = serde_json::from_str(ADDED_REPEATED).expect("repeated add");
+    let repeated: Added = serde_json::from_str(&fixture(ADDED_REPEATED)).expect("repeated add");
     assert!(repeated.registered && !repeated.added);
-    let removed: Removed = serde_json::from_str(REMOVED).expect("remove");
+    let removed: Removed = serde_json::from_str(&fixture(REMOVED)).expect("remove");
     assert!(removed.removed && !removed.registered);
     assert!(
-        !serde_json::from_str::<Removed>(REMOVED_NOTHING)
+        !serde_json::from_str::<Removed>(&fixture(REMOVED_NOTHING))
             .expect("no-op")
             .removed
     );
-    let unregistered: Status = serde_json::from_str(STATUS_UNREGISTERED).expect("unregistered");
+    let unregistered: Status =
+        serde_json::from_str(&fixture(STATUS_UNREGISTERED)).expect("unregistered");
     assert!(!unregistered.registered);
     assert_eq!(unregistered.added_at, None);
-    let pending: Status = serde_json::from_str(STATUS_PENDING).expect("pending");
+    let pending: Status = serde_json::from_str(&fixture(STATUS_PENDING)).expect("pending");
     assert!(!pending.registered);
     assert_eq!(pending.added_at.as_deref(), Some("2026-09-26T00:00:00Z"));
     assert_eq!(
@@ -149,7 +163,7 @@ fn the_client_types_read_every_fixture() {
             unverified: true,
         })
     );
-    let registered: Status = serde_json::from_str(STATUS_REGISTERED).expect("registered");
+    let registered: Status = serde_json::from_str(&fixture(STATUS_REGISTERED)).expect("registered");
     assert_eq!(
         registered,
         Status {
@@ -167,19 +181,23 @@ fn the_client_types_read_every_fixture() {
             url: URL.to_owned(),
         }
     );
-    let error: ErrorReply<ReceivedCode> = serde_json::from_str(ERROR).expect("error");
+    let error: ErrorReply<ReceivedCode> = serde_json::from_str(&fixture(ERROR)).expect("error");
     assert_eq!(error.error.code, ErrorCode::NotDelegate);
     assert!(!error.error.retryable);
     assert_eq!(
-        serde_json::from_str::<Service>(SERVICE).expect("service"),
-        Service {
+        serde_json::from_str::<Discovery>(&fixture(DISCOVERY)).expect("discovery"),
+        Discovery {
             service: "registry".to_owned(),
             version: "0.1.0".to_owned(),
             commit: Some(OID.to_owned()),
+            contracts: vec![CONTRACT.to_owned()],
         }
     );
-    let unstamped: Service = serde_json::from_str(SERVICE_UNSTAMPED).expect("unstamped");
+    let unstamped: Discovery =
+        serde_json::from_str(&fixture(DISCOVERY_UNSTAMPED)).expect("unstamped");
     assert_eq!(unstamped.commit, None);
+    assert!(unstamped.serves(CONTRACT));
+    assert!(!unstamped.serves("weforge-registry-v2"));
 }
 
 #[test]
@@ -252,12 +270,13 @@ fn a_server_sends_the_baseline_and_only_declared_additions() {
             }),
         ),
         (
-            "service",
-            SERVICE,
-            serde_json::to_value(Service {
+            "discovery",
+            DISCOVERY,
+            serde_json::to_value(Discovery {
                 service: "registry".to_owned(),
                 version: "0.1.0".to_owned(),
                 commit: Some(OID.to_owned()),
+                contracts: vec![CONTRACT.to_owned()],
             }),
         ),
         (
@@ -270,15 +289,11 @@ fn a_server_sends_the_baseline_and_only_declared_additions() {
         ),
     ]
     .map(|(reply, fixture, sent)| (reply, fixture, sent.expect("serialize")));
-    for (reply, fixture, mut sent) in sent {
+    for (reply, name, mut sent) in sent {
         for pointer in added(reply) {
             remove(&mut sent, pointer);
         }
-        assert_eq!(
-            sent,
-            value(fixture),
-            "{reply}: an undeclared member changed"
-        );
+        assert_eq!(sent, value(name), "{reply}: an undeclared member changed");
     }
 }
 
@@ -359,13 +374,13 @@ fn closed_enumerations_and_member_types_are_enforced() {
         json!("z6Mk")
     ));
     assert!(refused(STATUS_REGISTERED, "/url", Value::Null));
-    let duplicate = STATUS_UNREGISTERED.replacen('{', "{\"registered\":true,", 1);
+    let duplicate = fixture(STATUS_UNREGISTERED).replacen('{', "{\"registered\":true,", 1);
     assert!(serde_json::from_str::<Status>(&duplicate).is_err());
 }
 
 #[test]
 fn a_status_with_a_target_member_reads_as_the_same_status() {
-    let plain: Status = serde_json::from_str(STATUS_REGISTERED).expect("status");
+    let plain: Status = serde_json::from_str(&fixture(STATUS_REGISTERED)).expect("status");
     for target in [
         Value::Null,
         json!({"verification": "verified", "error_code": null}),
@@ -378,4 +393,39 @@ fn a_status_with_a_target_member_reads_as_the_same_status() {
             plain
         );
     }
+}
+
+#[test]
+fn every_fixture_file_is_read() {
+    let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/v1");
+    let mut files: Vec<String> = std::fs::read_dir(&directory)
+        .expect("read tests/v1")
+        .map(|entry| {
+            entry
+                .expect("entry")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    files.sort_unstable();
+    let mut read: Vec<String> = readers()
+        .into_iter()
+        .map(|(_, name, _)| name.to_owned())
+        .collect();
+    read.push(CHALLENGE.to_owned());
+    read.sort_unstable();
+    read.dedup();
+    assert_eq!(files, read, "a fixture file is not read by readers()");
+}
+
+#[test]
+fn the_discovery_document_names_contracts_by_exact_string() {
+    let mut document = value(DISCOVERY);
+    document["contracts"] = json!(["weforge-registry-v2", "Weforge-Registry-V1"]);
+    let read: Discovery = serde_json::from_value(document).expect("discovery");
+    assert!(!read.serves(CONTRACT));
+    let mut document = value(DISCOVERY);
+    document["contracts"] = json!("weforge-registry-v1");
+    assert!(serde_json::from_value::<Discovery>(document).is_err());
 }
