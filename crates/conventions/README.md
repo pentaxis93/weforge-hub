@@ -39,6 +39,7 @@ is the authority. In short:
 | `Stop` | Observes a stop request. A service polls it. |
 | `Ending` | A command's ending policy: it ends the command by the signal that interrupted it. |
 | `Version` and `version!` | A program's version and the commit its build came from. Its `Display` is the version line after the program's name. |
+| `build::stamp` | Called from a program's `build.rs`: records the commit `version!` reads, from `WEFORGE_COMMIT`, the package's `.cargo_vcs_info.json` or Git, and tells Cargo when to record it again. |
 
 The crate does not own `main` and does not parse arguments.
 

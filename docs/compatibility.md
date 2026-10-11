@@ -10,7 +10,8 @@ that boundary.
 - x86_64 Linux with systemd as PID 1;
 - Radicle CLI and node 1.10.3, with `radicle-node` installed beside `rad`;
 - radicle-httpd 0.28.0;
-- Git for the observatory's commit counts and test fixtures;
+- Git for the observatory's commit counts, the commit a build from a checkout
+  names, and test fixtures;
 - OpenSSH `ssh-keygen` for the registry's signature tests; and
 - Rust 1.98.0 with rustfmt and clippy to build and check the workspace.
 

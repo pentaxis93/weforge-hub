@@ -18,3 +18,5 @@ Not yet released.
   five-second budget.
 - `Version` and `version!`: a program's version and the commit its build
   came from, read in the program's own package.
+- `build::stamp`: records, from a program's build script, the commit its
+  build came from and whether its tree was dirty.

@@ -5,6 +5,7 @@
 //! The crate does not own `main`. Each program calls the parts its mode
 //! needs: a command installs an [`Ending`] and a service observes a [`Stop`].
 
+pub mod build;
 pub mod code;
 pub mod exit;
 pub mod output;
