@@ -42,6 +42,7 @@ export CARGO_BUILD_JOBS=2
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
 cargo test
+cargo xtask check-versions
 cargo xtask check-macos
 cargo xtask check-publish
 ```
@@ -70,6 +71,14 @@ version, `rustc --version` line and SHA-256 together, taking the line from the
 official release's `rustc --version` and the SHA-256 from the archive's
 published `.sha256` file; `xtask`'s tests fail until the pin matches the
 toolchain.
+
+`cargo xtask check-versions` checks each versioned package's version
+against its release tags and `rad/main`, which it needs fetched: a
+released version must be tagged once it reaches `main`, and a tagged
+package must not change while it keeps that version. It also holds the
+registry API's v1 fixtures, `crates/registry-api/tests/v1/`, append-only.
+The [release guide](docs/release.md#versions) gives the rules, and each
+failure names its fix. Pass `--main <ref>` to check against another line.
 
 `cargo xtask check-publish` answers whether `cargo publish` would succeed for
 the three packages this repository publishes to crates.io:

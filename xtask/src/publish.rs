@@ -165,7 +165,8 @@ fn parse(arguments: impl Iterator<Item = OsString>) -> Result<Options, String> {
     Ok(options)
 }
 
-fn names() -> Vec<&'static str> {
+/// The names of the published packages, in the order of the uploads.
+pub(crate) fn names() -> Vec<&'static str> {
     PUBLISHED.iter().map(|published| published.name).collect()
 }
 

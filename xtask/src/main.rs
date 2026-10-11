@@ -10,20 +10,16 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 
-// `file_at`, `test` and `root` have no caller before the release checks.
-#[allow(dead_code)]
+mod check_versions;
 mod git;
-#[cfg_attr(not(test), allow(dead_code))]
 mod inputs;
 mod macos;
 mod native;
 mod publish;
 mod stamp;
-#[cfg_attr(not(test), allow(dead_code))]
 mod tags;
 #[cfg(test)]
 mod testing;
-#[cfg_attr(not(test), allow(dead_code))]
 mod versions;
 
 const EXPECTED_RAD: &str = "rad 1.10.3 ";
@@ -53,6 +49,7 @@ where
         return Err(concat!(
             "usage: cargo xtask qualify --rad-bin PATH --httpd-bin PATH, ",
             "cargo xtask check-macos, cargo xtask check-publish [--build] [--offline], ",
+            "cargo xtask check-versions [--main REF], ",
             "or cargo xtask registry-native [TEST ARGUMENTS]"
         )
         .to_owned());
@@ -633,6 +630,9 @@ fn main() -> ExitCode {
         Some(command) if command == OsStr::new("check-macos") => return macos::check(arguments),
         Some(command) if command == OsStr::new("check-publish") => {
             return publish::check(arguments);
+        }
+        Some(command) if command == OsStr::new("check-versions") => {
+            return check_versions::check(arguments);
         }
         Some(command) if command == OsStr::new("registry-native") => {
             return native::registry(arguments);

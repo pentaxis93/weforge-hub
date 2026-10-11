@@ -7,11 +7,13 @@
 //!   declares;
 //! - the `Cargo.lock` entries it reaches through the lock's own dependency
 //!   lists, which record every dependency whatever its target or kind but
-//!   no feature;
-//! - for a package built together with others, the tables in which those
-//!   others select features: a build of several packages unifies each shared
-//!   dependency's features across all of them, so a feature another member
-//!   adds changes this package's program and appears nowhere else;
+//!   no feature, short of a workspace member it does not build from;
+//! - for a package built together with others, as the seed's programs are,
+//!   the tables in which those others select features: a build of several
+//!   packages unifies each shared dependency's features across all of them,
+//!   so a feature another member adds changes this package's program and
+//!   appears nowhere else. A package published to crates.io, the client or
+//!   a library, is built alone;
 //! - the root `Cargo.toml`, except the `[workspace.dependencies]` entries
 //!   none of those packages inherit; and
 //! - `.cargo/` and the toolchain file.
@@ -34,7 +36,8 @@ const BUILD_FILES: [&str; 3] = [".cargo", "rust-toolchain.toml", "rust-toolchain
 /// `siblings` are the directories of the other workspace members the build
 /// that ships this package selects alongside it, which unify their
 /// dependencies' features with its own. It is empty for a package built
-/// alone, as `cargo install` builds the `weforge` client.
+/// alone, as every package published to crates.io is: `cargo install`
+/// builds the `weforge` client, and a dependent builds a library.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Package {
     pub(crate) name: String,
@@ -110,8 +113,28 @@ pub(crate) fn changed(
     let read = |side: Side<'_>, path: &str| -> Result<toml::Table, String> {
         parse(side, path)?.ok_or_else(|| format!("{path} is missing at {}", side.name()))
     };
-    let before = lock_closure(&read(Side::Commit(from), "Cargo.lock")?, &package.name)?;
-    let after = lock_closure(&read(to, "Cargo.lock")?, &package.name)?;
+    // The input directories are unchanged by now, so their manifests are
+    // the same on both sides.
+    let manifests = package
+        .inputs
+        .iter()
+        .map(|dir| read(to, &format!("{dir}/Cargo.toml")))
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut members = BTreeSet::new();
+    for (dir, manifest) in package.inputs.iter().zip(&manifests) {
+        let name = manifest
+            .get("package")
+            .and_then(|table| table.get("name"))
+            .and_then(toml::Value::as_str)
+            .ok_or_else(|| format!("{dir}/Cargo.toml names no package"))?;
+        members.insert(name.to_owned());
+    }
+    let before = lock_closure(
+        &read(Side::Commit(from), "Cargo.lock")?,
+        &package.name,
+        &members,
+    )?;
+    let after = lock_closure(&read(to, "Cargo.lock")?, &package.name, &members)?;
     let keys: BTreeSet<&String> = before.keys().chain(after.keys()).collect();
     if let Some(key) = keys
         .into_iter()
@@ -134,11 +157,11 @@ pub(crate) fn changed(
         }
         selected.extend(after.map(|tables| inherited_in(&tables, &FEATURE_TABLES)));
     }
-    // The input directories are unchanged by now, and so are the siblings'
-    // feature tables, so what they inherit is the same on both sides.
+    // The siblings' feature tables are unchanged by now too, so what they
+    // and the inputs inherit is the same on both sides.
     let mut inherited = selected.into_iter().flatten().collect::<BTreeSet<_>>();
-    for dir in &package.inputs {
-        inherited.extend(inherited_keys(&read(to, &format!("{dir}/Cargo.toml"))?));
+    for manifest in &manifests {
+        inherited.extend(inherited_keys(manifest));
     }
     let root = |side| read(side, "Cargo.toml").map(|root| root_manifest(&root, &inherited));
     Ok((root(Side::Commit(from))? != root(to)?).then(|| "Cargo.toml".to_owned()))
@@ -198,12 +221,15 @@ impl Entry {
 }
 
 /// The entries of `lock` that `package`, a workspace member, reaches
-/// through the lock's own dependency lists, by key, each with its value.
-/// Everything in the lock besides the entries, its `version` and any
-/// `[[patch.unused]]` included, is kept under the key `""`.
+/// through the lock's own dependency lists, by key, each with its value,
+/// entering no entry without a source, a workspace or other path package,
+/// that is not among `members`, the packages it builds from. Everything in
+/// the lock besides the entries, its `version` and any `[[patch.unused]]`
+/// included, is kept under the key `""`.
 fn lock_closure(
     lock: &toml::Table,
     package: &str,
+    members: &BTreeSet<String>,
 ) -> Result<BTreeMap<String, toml::Value>, String> {
     let mut header = lock.clone();
     let entries = match header.remove("package") {
@@ -223,6 +249,15 @@ fn lock_closure(
     let mut pending = vec![start];
     while let Some(index) = pending.pop() {
         let entry = &entries[index];
+        // A path package the package does not build from is reached only as
+        // a development dependency, of it or of what it builds from, such as
+        // the registry the client's contract test runs, and cannot change
+        // the shipped program; neither can what only it reaches. A
+        // third-party development dependency stays: the lock does not say
+        // which kind reached it.
+        if entry.source.is_none() && index != start && !members.contains(&entry.name) {
+            continue;
+        }
         if closure.insert(entry.key(), entry.value.clone()).is_some() {
             continue;
         }
@@ -455,13 +490,65 @@ mod tests {
     }
 
     #[test]
+    fn a_member_reached_only_as_a_dev_dependency_does_not_count() {
+        // `app` with `dependency`, its lock entry `name`, among its
+        // development dependencies: what `edit` changes for it.
+        let after_dev = |dependency: &str, name: &str, edit: &dyn Fn(&Repo)| {
+            let repo = Repo::new();
+            repo.workspace();
+            repo.replace(
+                "crates/app/Cargo.toml",
+                "serde.workspace = true\n",
+                &format!("serde.workspace = true\n\n[dev-dependencies]\n{dependency}\n"),
+            );
+            repo.replace(
+                "Cargo.lock",
+                " \"lib\",\n",
+                &format!(" \"lib\",\n \"{name}\",\n"),
+            );
+            let base = repo.commit("a development dependency");
+            edit(&repo);
+            changed(&repo.handle(), &app(), &base, Side::WorkingTree).unwrap()
+        };
+        let member = "other = { path = \"../other\" }";
+        let raise_other = |repo: &Repo| {
+            repo.set_version("crates/other", "0.1.1-dev");
+            repo.replace(
+                "Cargo.lock",
+                "name = \"other\"\nversion = \"0.1.0-dev\"",
+                "name = \"other\"\nversion = \"0.1.1-dev\"",
+            );
+        };
+        let change_rand =
+            |repo: &Repo| repo.replace("Cargo.lock", "checksum = \"1111", "checksum = \"3333");
+        assert_eq!(after_dev(member, "other", &raise_other), None);
+        // `rand` is reached only through `other`.
+        assert_eq!(after_dev(member, "other", &change_rand), None);
+        // A third-party development dependency still counts.
+        assert_eq!(
+            after_dev("rand.workspace = true", "rand", &change_rand).as_deref(),
+            Some("Cargo.lock (rand 0.9.0 (registry+https://github.com/rust-lang/crates.io-index))")
+        );
+        // A member it builds from counts in the lock as in its directory.
+        assert_eq!(
+            after(|repo| repo.replace(
+                "Cargo.lock",
+                "name = \"lib\"\nversion = \"0.1.0-dev\"",
+                "name = \"lib\"\nversion = \"0.1.1-dev\"",
+            ))
+            .as_deref(),
+            Some("Cargo.lock (lib 0.1.0-dev)")
+        );
+    }
+
+    #[test]
     fn the_root_manifest_counts_except_entries_nothing_it_builds_from_inherits() {
         for edit in [
             ("resolver = \"3\"", "resolver = \"2\""),
             ("debug = 0", "debug = 1"),
             (
                 "[profile.dev]",
-                "[patch.crates-io]\nserde = { path = \"../serde\" }\n\n[profile.dev]",
+                "[patch.crates-io]\nserde = { git = \"https://example.invalid/serde\" }\n\n[profile.dev]",
             ),
             (
                 "serde = { version = \"1.0\"",
@@ -564,7 +651,8 @@ mod tests {
                 Some("crates/other/Cargo.toml"),
                 "{edit:?}"
             );
-            // Built alone, as the client is, a sibling's manifest is not an input.
+            // Built alone, as a published package is, a sibling's manifest
+            // is not an input.
             assert_eq!(
                 after(|repo| repo.replace("crates/other/Cargo.toml", edit.0, edit.1)),
                 None,

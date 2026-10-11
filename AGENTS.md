@@ -12,6 +12,7 @@ Checks, from the repository root:
     cargo fmt --check
     cargo clippy --all-targets -- -D warnings
     cargo test
+    cargo xtask check-versions
     cargo xtask check-macos
     cargo xtask check-publish
 
