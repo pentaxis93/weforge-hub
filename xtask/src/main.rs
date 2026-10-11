@@ -17,6 +17,7 @@ mod macos;
 mod native;
 mod publish;
 mod stamp;
+mod tag;
 mod tags;
 #[cfg(test)]
 mod testing;
@@ -50,6 +51,7 @@ where
             "usage: cargo xtask qualify --rad-bin PATH --httpd-bin PATH, ",
             "cargo xtask check-macos, cargo xtask check-publish [--build] [--offline], ",
             "cargo xtask check-versions [--main REF], ",
+            "cargo xtask tag [--commit COMMIT] [--main REF], ",
             "or cargo xtask registry-native [TEST ARGUMENTS]"
         )
         .to_owned());
@@ -634,6 +636,7 @@ fn main() -> ExitCode {
         Some(command) if command == OsStr::new("check-versions") => {
             return check_versions::check(arguments);
         }
+        Some(command) if command == OsStr::new("tag") => return tag::tag(arguments),
         Some(command) if command == OsStr::new("registry-native") => {
             return native::registry(arguments);
         }

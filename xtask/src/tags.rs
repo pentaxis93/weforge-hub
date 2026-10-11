@@ -17,6 +17,35 @@ pub(crate) struct Tag {
     pub(crate) commit: String,
 }
 
+/// The tag of `package` at `version`: `registry-0.1.0`.
+pub(crate) fn tag_name(package: &str, version: Version) -> String {
+    format!("{package}-{version}")
+}
+
+/// Fetch `remote`'s branches and tags into `refs/remotes/<remote>/` and
+/// `refs/remotes/<remote>/tags/`, pruning what it no longer has, whatever
+/// the remote's configured refspecs. A remote that cannot be read is an
+/// error, so a missing tag never reads as permission to create one.
+pub(crate) fn fetch(git: &Git, remote: &str) -> Result<(), String> {
+    let output = git.output(&[
+        "fetch",
+        "--quiet",
+        "--prune",
+        "--no-tags",
+        remote,
+        &format!("+refs/heads/*:refs/remotes/{remote}/*"),
+        &format!("+refs/tags/*:refs/remotes/{remote}/tags/*"),
+    ])?;
+    if output.status.success() {
+        Ok(())
+    } else {
+        Err(format!(
+            "cannot read the tags of {remote}: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ))
+    }
+}
+
 /// The remote whose tags go with a branch of it: `rad` for `rad/main` or
 /// `refs/remotes/rad/main`, and `None` for a local branch.
 pub(crate) fn remote_of(main: &str) -> Option<&str> {
@@ -34,7 +63,8 @@ pub(crate) fn remote_of(main: &str) -> Option<&str> {
 /// fetched from it to `refs/remotes/<remote>/tags/`, in version order.
 /// A name whose rest is not a released form belongs to another package,
 /// such as `weforge-conventions-0.1.0` beside `weforge`, or is no release.
-/// A local and a fetched tag of one name must resolve to one commit.
+/// A local and a fetched tag of one name must resolve to one commit and be
+/// of one kind.
 pub(crate) fn package_tags(
     git: &Git,
     remote: Option<&str>,
@@ -92,6 +122,25 @@ pub(crate) fn package_tags(
                 return Err(format!(
                     "the local tag {name} resolves to {local} and the one fetched from {} to \
                      {fetched_commit}; one of them is wrong: delete it before releasing",
+                    remote.unwrap_or("the remote")
+                ));
+            }
+            Some((existing, existing_fetched)) if existing.annotated != tag.annotated => {
+                let kind = |annotated: bool| {
+                    if annotated {
+                        "annotated"
+                    } else {
+                        "lightweight"
+                    }
+                };
+                let (local, fetched_kind) = if *existing_fetched {
+                    (kind(tag.annotated), kind(existing.annotated))
+                } else {
+                    (kind(existing.annotated), kind(tag.annotated))
+                };
+                return Err(format!(
+                    "the local tag {name} is {local} and the one fetched from {} is \
+                     {fetched_kind}; one of them is wrong: delete it before releasing",
                     remote.unwrap_or("the remote")
                 ));
             }
@@ -179,7 +228,7 @@ pub(crate) fn order_defect(package: &str, version: Version, tags: &[Tag]) -> Opt
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
-    use super::{Tag, order_defect, package_tags, remote_of};
+    use super::{Tag, order_defect, package_tags, remote_of, tag_name};
     use crate::testing::Repo;
     use crate::versions::Version;
 
@@ -189,7 +238,7 @@ mod tests {
             .map(|text| {
                 let version = Version::parse(text).unwrap();
                 Tag {
-                    name: format!("registry-{version}"),
+                    name: tag_name("registry", version),
                     version,
                     annotated: true,
                     commit: "0".repeat(40),
@@ -308,6 +357,24 @@ mod tests {
         let error = package_tags(&repo.handle(), Some("rad"), "registry").unwrap_err();
         assert!(
             error.contains("registry-0.1.0") && error.contains(&first) && error.contains(&second),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn a_local_lightweight_tag_does_not_hide_behind_an_annotated_remote_one() {
+        let repo = Repo::new();
+        let first = repo.workspace();
+        repo.tag("registry-0.1.0", &first);
+        repo.push_tag("registry-0.1.0");
+        repo.git(&["tag", "--delete", "registry-0.1.0"]);
+        repo.lightweight_tag("registry-0.1.0", &first);
+        let error = package_tags(&repo.handle(), Some("rad"), "registry").unwrap_err();
+        assert!(
+            error.contains("registry-0.1.0")
+                && error.contains("lightweight")
+                && error.contains("annotated")
+                && error.contains("one of them is wrong"),
             "{error}"
         );
     }
