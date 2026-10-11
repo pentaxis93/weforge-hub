@@ -147,6 +147,19 @@ fn serves_on_the_reported_address_until_sigterm() {
         .expect("read startup line");
     let line: Value = serde_json::from_str(&first).expect("startup JSON");
     assert_eq!(line["event"], "registry-listening");
+    let version = line["version"].as_str().expect("version");
+    assert_eq!(version, env!("CARGO_PKG_VERSION"));
+    let commit = line["commit"]
+        .as_str()
+        .expect("a build from this checkout names its commit");
+    let listening = line["address"].as_str().expect("address");
+    assert_eq!(
+        first,
+        format!(
+            "{{\"event\":\"registry-listening\",\"address\":\"{listening}\",\
+             \"version\":\"{version}\",\"commit\":\"{commit}\"}}\n"
+        )
+    );
     let address: SocketAddr = line["address"]
         .as_str()
         .expect("address")
@@ -166,6 +179,13 @@ fn serves_on_the_reported_address_until_sigterm() {
     assert_eq!(
         status.json()["url"],
         format!("https://explorer.example.com/nodes/seed.example.com/{RID}")
+    );
+    let root = http(address, "GET", "/registry/v1", &[]);
+    assert_eq!(root.status, 200, "{}", root.body);
+    assert_eq!(root.header("cache-control"), Some("no-store"));
+    assert_eq!(
+        root.json(),
+        serde_json::json!({"service": "registry", "version": version, "commit": commit})
     );
 
     let killed = Command::new("kill")

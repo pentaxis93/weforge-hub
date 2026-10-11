@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use conventions::{Exit, Stop, output};
 use registry_core::{ExplorerUrl, Host, Registry};
+use serde::Serialize;
 use serde_json::json;
 use tokio::signal::unix::{Signal, SignalKind, signal};
 
@@ -61,6 +62,15 @@ async fn shutdown(startup: Stop, mut interrupt: Signal, mut terminate: Signal) {
     }
 }
 
+/// The event a service writes once it listens: where, and the build it runs.
+#[derive(Serialize)]
+struct Listening {
+    event: &'static str,
+    address: String,
+    version: &'static str,
+    commit: Option<String>,
+}
+
 /// Serve until a signal asks the service to stop. From here the runtime
 /// owns the shutdown; `startup` holds a stop requested before it could.
 async fn run(options: Options, startup: Stop) -> Exit {
@@ -80,9 +90,13 @@ async fn run(options: Options, startup: Stop) -> Exit {
     };
     match listener.local_addr() {
         Ok(address) => {
-            let _ = output::event(
-                &json!({"event": "registry-listening", "address": address.to_string()}),
-            );
+            let version = conventions::version!();
+            let _ = output::event(&Listening {
+                event: "registry-listening",
+                address: address.to_string(),
+                version: version.version(),
+                commit: version.commit(),
+            });
         }
         Err(error) => return failed(&format!("cannot read the listening address: {error}")),
     }

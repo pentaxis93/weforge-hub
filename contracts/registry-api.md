@@ -30,6 +30,7 @@ Every response has a JSON object body and `Cache-Control: no-store`.
 
 | Request | Authentication | Purpose |
 | --- | --- | --- |
+| `GET /registry/v1` | none | Name the service and the build it runs. Added within `/registry/v1`. |
 | `POST /registry/v1/challenges` | none | Issue a challenge. |
 | `PUT /registry/v1/repositories/{rid}` | signed | Add the repository. |
 | `DELETE /registry/v1/repositories/{rid}` | signed | Remove the repository. |
@@ -39,6 +40,22 @@ Every response has a JSON object body and `Cache-Control: no-store`.
 first. Every other path answers `404` and every other method `405`, both with
 `invalid-request`. Requests other than status have no body; a non-empty body
 is `invalid-request`.
+
+### The service
+
+`GET /registry/v1` answers `200`:
+
+```json
+{"service": "registry", "version": "0.1.0", "commit": "1b7605c69ec770223971786978f7e85225016da1"}
+```
+
+`version` and `commit` are those of the service's
+[version line](conventions.md#the-version-line): the package version, and
+the commit its build came from, followed by `-dirty` when the build's tree
+had uncommitted changes to tracked files, or null when the build knows no
+commit. Only the exact path answers; `/registry/v1/` is `404`. The endpoint
+reads neither the ledger nor the profile, so it answers while they cannot be
+read.
 
 ### Issue a challenge
 
@@ -218,6 +235,10 @@ so the contract evolves within `/registry/v1` only in ways that break neither:
   in this contract, even one inside a status part the registry contract
   defines, and is optional to clients. A client accepts its absence, which
   means the server predates it.
+- **Added endpoints.** An endpoint added within `/registry/v1` is marked as
+  added in the endpoint table. A server that predates it answers `404`, and a
+  client that requests it accepts that. Its reply's members arrived with it
+  and are its baseline. `GET /registry/v1` is the one added so far.
 - **Codes are open.** `error.code` is an open value space, and a server may
   add codes within `/registry/v1`. A client acts on an unknown error code by
   its HTTP status and `retryable`.
@@ -271,7 +292,8 @@ every failure before the service listens, including a missing ledger, a host
 or URL that fails validation and an address it cannot bind, writes
 `{"event":"registry-failed","error":"<message>"}` to stderr and exits 1. Once
 listening, the service writes
-`{"event":"registry-listening","address":"<addr>"}` to stderr. SIGTERM or
+`{"event":"registry-listening","address":"<addr>","version":"<version>","commit":"<commit>"|null}`
+to stderr, with the version and commit `GET /registry/v1` reports. SIGTERM or
 SIGINT ends it with exit status 0. It is a service in the
 [program conventions](conventions.md)' sense: it handles both signals before
 anything can fail, so a signal that follows a failure does not replace the

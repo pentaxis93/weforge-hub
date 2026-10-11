@@ -13,8 +13,8 @@ ledger and the command line, and the
 
 ## How the pieces fit
 
-- Caddy terminates TLS for the seed's host and forwards `/registry/v1/*` to
-  `registry serve` on `127.0.0.1:8081`.
+- Caddy terminates TLS for the seed's host and forwards `/registry/v1` and
+  every path under it to `registry serve` on `127.0.0.1:8081`.
 - `registry serve` verifies each signed request and writes the ledger. It
   can read the Radicle profile but not change it, and it cannot read the
   seed's secret key.
@@ -165,7 +165,8 @@ journalctl -u weforge-seed-registry.service -n 5
 ```
 
 The service's own first line, which follows systemd's `Started` line, is
-`{"event":"registry-listening",…}`, written once it listens.
+`{"event":"registry-listening",…}`, written once it listens. It names the
+address and the version and commit of the build that is running.
 
 The unit runs as `seed` with the profile read-only, `keys/` inaccessible, and
 write access only to the ledger's directory, `/var/lib/weforge-seed/ledger`,
@@ -178,13 +179,14 @@ command the node, which the read-only profile does not prevent.
 
 ## Route it through Caddy
 
-Give the seed host's site block the two `handle` blocks of [the
-example](../examples/caddy/registry.caddy): `handle /registry/v1/*` for the
-registry, and a bare `handle` holding the site's existing directives. Then
-reload Caddy. Sibling `handle` blocks are mutually exclusive, and Caddy tries
-the one with a path matcher before the bare one wherever each appears in the
-file, so registry requests reach only the registry and every other request
-reaches only the site's existing routes.
+Give the seed host's site block the `@registry` matcher and the two `handle`
+blocks of [the example](../examples/caddy/registry.caddy): `handle @registry`
+for the registry, and a bare `handle` holding the site's existing directives.
+The matcher names `/registry/v1` as well as `/registry/v1/*`, which does not
+match the API root itself. Then reload Caddy. Sibling `handle` blocks are
+mutually exclusive, and Caddy tries the one with a matcher before the bare one
+wherever each appears in the file, so registry requests reach only the
+registry and every other request reaches only the site's existing routes.
 
 Caddy 2.5 and later replace any `X-Forwarded-For` a client sends, which is
 what makes the audit line's `client` trustworthy for requests from the
@@ -199,7 +201,15 @@ Check the route from outside:
 curl -sS -X POST https://seed.weforge.build/registry/v1/challenges
 ```
 
-The answer is a fresh challenge with `"expires_in":60`.
+The answer is a fresh challenge with `"expires_in":60`. The API root names
+the build that is running:
+
+```sh
+curl -sS https://seed.weforge.build/registry/v1
+```
+
+It answers `{"service":"registry","version":"0.1.0","commit":"<commit>"}`,
+with the commit the installed binary was built from.
 
 ## Add and remove repositories
 
@@ -447,6 +457,13 @@ registry service forgets outstanding challenges, so a client holding one gets
 a retryable `invalid-challenge` and asks for a new one. Every add or remove
 the registry has accepted is already in the ledger. A host that still runs
 `seed-list` and `seed-registry` follows the next section instead.
+
+The registry answers at `/registry/v1` itself as well as under it. A site
+block that routes only `handle /registry/v1/*`, as earlier versions of the
+example did, sends the API root to the site's other routes. Give it the
+example's `@registry` matcher, as in [Route it through
+Caddy](#route-it-through-caddy), reload Caddy, and check the root from
+outside.
 
 ## Upgrade from the seed-list names
 

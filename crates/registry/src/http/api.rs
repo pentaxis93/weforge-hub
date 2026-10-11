@@ -15,7 +15,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use registry_api::{
-    Action, Authorization, ChallengeReply, ErrorCode, ErrorReply, PREFIX, signed_text,
+    Action, Authorization, ChallengeReply, ErrorCode, ErrorReply, PREFIX, Service, signed_text,
 };
 use registry_core::{Error, ExplorerUrl, Host, PublicUrl, Registry, parse_rid};
 use seed_radicle::{CancellationToken, Nid, Profile, Rid};
@@ -90,8 +90,9 @@ pub(crate) struct Shared {
     pub(crate) audit: Arc<dyn AuditSink>,
 }
 
-/// The registry's routes under [`PREFIX`], with every other path answering
-/// `404` and every other method `405`, both as `invalid-request`.
+/// The registry's routes under [`PREFIX`] and the prefix itself, with every
+/// other path answering `404` and every other method `405`, both as
+/// `invalid-request`.
 pub fn router(config: Config, limits: Limits, audit: Arc<dyn AuditSink>) -> Router {
     let shared = Arc::new(Shared {
         config,
@@ -101,6 +102,7 @@ pub fn router(config: Config, limits: Limits, audit: Arc<dyn AuditSink>) -> Rout
         audit,
     });
     Router::new()
+        .route(PREFIX, get(service))
         .route(&registry_api::challenges_path(), post(issue_challenge))
         .route(
             &format!("{PREFIX}/repositories/{{rid}}"),
@@ -254,6 +256,24 @@ async fn issue_challenge(
             ApiError::Library(Error::OperationFailed(message)).into_response()
         }
     }
+}
+
+/// `GET /registry/v1`: which service answers, and the build it runs. It
+/// reads nothing, so it answers while the ledger or profile cannot be read.
+#[allow(clippy::unused_async, reason = "axum handlers are async functions")]
+async fn service(body: Result<Bytes, BytesRejection>) -> Response {
+    if let Err(error) = empty_body(body) {
+        return error.into_response();
+    }
+    let version = conventions::version!();
+    ok(
+        StatusCode::OK,
+        Service {
+            service: "registry".to_owned(),
+            version: version.version().to_owned(),
+            commit: version.commit(),
+        },
+    )
 }
 
 /// Status takes no query; a non-empty one is refused.
@@ -1455,5 +1475,58 @@ mod tests {
             HeaderValue::from_static("not-an-address"),
         );
         assert_eq!(forwarded_client(&headers), None);
+    }
+
+    #[tokio::test]
+    async fn the_root_names_the_service_and_its_build() {
+        let harness = harness(Limits::default());
+        let (status, headers, body) =
+            send(&harness.router, Method::GET, "/registry/v1", &[], "").await;
+        let version = conventions::version!();
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(headers["cache-control"], "no-store");
+        assert_eq!(
+            body,
+            json!({"service": "registry", "version": version.version(), "commit": version.commit()})
+        );
+        assert!(harness.audit.0.lock().expect("audit lock").is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_root_answers_while_the_ledger_cannot_be_read() {
+        let harness = harness(Limits::default());
+        std::fs::remove_file(&harness.site.ledger).expect("remove the ledger");
+        let (status, _, body) = send(&harness.router, Method::GET, "/registry/v1", &[], "").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["service"], "registry");
+    }
+
+    #[tokio::test]
+    async fn only_the_exact_root_answers_and_it_takes_no_body() {
+        let harness = harness(Limits::default());
+        let (status, _, body) = send(&harness.router, Method::GET, "/registry/v1/", &[], "").await;
+        assert_error(
+            status,
+            &body,
+            StatusCode::NOT_FOUND,
+            "invalid-request",
+            false,
+        );
+        let (status, _, body) = send(&harness.router, Method::POST, "/registry/v1", &[], "").await;
+        assert_error(
+            status,
+            &body,
+            StatusCode::METHOD_NOT_ALLOWED,
+            "invalid-request",
+            false,
+        );
+        let (status, _, body) = send(&harness.router, Method::GET, "/registry/v1", &[], "x").await;
+        assert_error(
+            status,
+            &body,
+            StatusCode::BAD_REQUEST,
+            "invalid-request",
+            false,
+        );
     }
 }
