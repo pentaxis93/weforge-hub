@@ -18,3 +18,5 @@ Not yet released. Speaks `weforge-registry-v1`.
   tolerantly.
 - `ErrorCode`, the closed set a server emits, and `ReceivedCode`, which keeps
   a code the client does not know.
+- `Service`: the reply to `GET /registry/v1`, which names the service, its
+  version and the commit it was built from.

@@ -28,12 +28,13 @@ pub use authorization::{Authorization, InvalidAuthorization};
 pub use code::{ErrorCode, ReceivedCode, UnknownCode};
 pub use reply::{
     Added, ChallengeReply, Delegate, ErrorDetail, ErrorReply, Pending, Policy, Removed, Scope,
-    Seeding, Status,
+    Seeding, Service, Status,
 };
 pub use request::{Action, Challenge, InvalidChallenge, signed_text};
 pub use signature::{BadSignature, SignError, sign, verify};
 
-/// Every registry path starts with this prefix.
+/// Every registry path starts with this prefix. `GET` on the prefix itself
+/// answers [`Service`].
 pub const PREFIX: &str = "/registry/v1";
 
 /// The SSHSIG namespace every registry signature uses.

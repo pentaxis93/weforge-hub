@@ -102,6 +102,18 @@ pub struct Delegate {
     pub branches: BTreeMap<String, String>,
 }
 
+/// The reply to `GET /registry/v1`: the service that answers, its version
+/// and the commit it was built from, as its version line gives them.
+/// `commit` ends in `-dirty` for a build with uncommitted changes, and is
+/// null for a build that knows no commit.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Service {
+    pub service: String,
+    pub version: String,
+    #[serde(deserialize_with = "nullable")]
+    pub commit: Option<String>,
+}
+
 /// The reply to any request that failed.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ErrorReply<C = ErrorCode> {
