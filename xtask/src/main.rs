@@ -13,6 +13,8 @@ use sha2::{Digest as _, Sha256};
 // `file_at`, `test` and `root` have no caller before the release checks.
 #[allow(dead_code)]
 mod git;
+#[cfg_attr(not(test), allow(dead_code))]
+mod inputs;
 mod macos;
 mod native;
 mod publish;
