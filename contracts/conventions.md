@@ -88,18 +88,19 @@ Every program answers `--version`, given before any command name, by
 writing its version line to stdout and exiting 0, without requiring any
 other option:
 
-    registry 0.1.0 (1b7605c69ec770223971786978f7e85225016da1)
+    registry 0.1.0-dev (1b7605c69ec770223971786978f7e85225016da1)
 
-The line is the program's name, its package version and, in parentheses,
-the commit its build came from: 40 lowercase hexadecimal digits, followed
-by `-dirty` when the build's Git tree had uncommitted changes to tracked
-files. A build that knows no commit, such as one from a Git archive
-without `WEFORGE_COMMIT`, the build-time variable that names such a
-source's commit ([seed guide](../docs/seed.md#quick-start)), writes the line
-without the parentheses: `registry 0.1.0`. A package keeps its version
-across many builds, unreleased changes and the unpublished seed programs
-included, so the commit is what tells two builds apart. `weforge`, `registry` and
-`observatory` are one toolset and write the line the same way.
+The line is the program's name, its package version, which follows the
+[release grammar](../docs/release.md#versions) (`X.Y.Z`, `X.Y.Z-dev` or
+`X.Y.Z-dev.N`), and, in parentheses, the commit its build came from: 40
+lowercase hexadecimal digits, followed by `-dirty` when the build's Git tree
+had uncommitted changes to tracked files. A build that knows no commit, such
+as one from a Git archive without `WEFORGE_COMMIT`, the build-time variable
+that names such a source's commit ([seed guide](../docs/seed.md#quick-start)),
+writes the line without the parentheses: `registry 0.1.0-dev`. A build of
+unreleased work says `-dev`, and a package keeps one version across many
+builds, so the commit is what tells two builds apart. `weforge`, `registry`
+and `observatory` are one toolset and write the line the same way.
 
 ## Failure
 

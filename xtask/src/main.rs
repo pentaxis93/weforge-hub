@@ -14,6 +14,8 @@ mod macos;
 mod native;
 mod publish;
 mod stamp;
+#[cfg_attr(not(test), allow(dead_code))]
+mod versions;
 
 const EXPECTED_RAD: &str = "rad 1.10.3 ";
 const EXPECTED_NODE: &str = "radicle-node 1.10.3 ";

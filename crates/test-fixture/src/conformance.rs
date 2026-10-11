@@ -155,9 +155,10 @@ pub fn assert_undelivered_result_fails(mut command: Command, program: &str) -> S
 
 /// Assert that `output` is a program's answer to `--version`: exit status
 /// 0, nothing on stderr, and on stdout the version line of
-/// `contracts/conventions.md`, `<program> <major>.<minor>.<patch>`,
-/// followed by ` (<commit>)` when the build knows its commit. Returns that
-/// commit, with its `-dirty` when it has one.
+/// `contracts/conventions.md`, `<program> <version>`, the version being
+/// `X.Y.Z`, `X.Y.Z-dev` or `X.Y.Z-dev.N`, followed by ` (<commit>)` when the
+/// build knows its commit. Returns that commit, with its `-dirty` when it
+/// has one.
 pub fn assert_version(output: &Output, program: &str) -> Option<String> {
     assert_eq!(output.status.code(), Some(0), "{output:?}");
     assert!(output.stderr.is_empty(), "{output:?}");
@@ -179,11 +180,6 @@ fn version_line<'a>(text: &'a str, program: &str) -> Option<(&'a str, Option<&'a
         Some((version, commit)) => (version, Some(commit.strip_prefix('(')?.strip_suffix(')')?)),
         None => (rest, None),
     };
-    let numbers: Vec<&str> = version.split('.').collect();
-    let numeric = numbers.len() == 3
-        && numbers
-            .iter()
-            .all(|number| !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit()));
     let commit_form = commit.is_none_or(|commit| {
         let digits = commit.strip_suffix("-dirty").unwrap_or(commit);
         digits.len() == 40
@@ -191,12 +187,36 @@ fn version_line<'a>(text: &'a str, program: &str) -> Option<(&'a str, Option<&'a
                 .bytes()
                 .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
     });
-    (numeric && commit_form).then_some((version, commit))
+    (release_version(version) && commit_form).then_some((version, commit))
+}
+
+/// Whether `version` follows the release grammar: `X.Y.Z`, `X.Y.Z-dev` or
+/// `X.Y.Z-dev.N`, numbers without leading zeros and N above 0
+/// (docs/release.md#versions).
+fn release_version(version: &str) -> bool {
+    let number = |text: &str| {
+        !text.is_empty()
+            && text.bytes().all(|byte| byte.is_ascii_digit())
+            && (text == "0" || !text.starts_with('0'))
+    };
+    let (base, suffix) = match version.split_once('-') {
+        Some((base, suffix)) => (base, Some(suffix)),
+        None => (version, None),
+    };
+    let numbers: Vec<&str> = base.split('.').collect();
+    numbers.len() == 3
+        && numbers.iter().all(|text| number(text))
+        && match suffix {
+            None | Some("dev") => true,
+            Some(suffix) => suffix
+                .strip_prefix("dev.")
+                .is_some_and(|n| number(n) && n != "0"),
+        }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::version_line;
+    use super::{release_version, version_line};
 
     const COMMIT: &str = "1b7605c69ec770223971786978f7e85225016da1";
 
@@ -235,6 +255,30 @@ mod tests {
             format!("registry 0.1.0 ({COMMIT}-modified)\n"),
         ] {
             assert_eq!(version_line(&text, "registry"), None, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn a_version_line_carries_one_of_the_three_forms() {
+        for version in ["0.1.0", "0.2.0-dev", "0.2.0-dev.1", "10.20.30-dev.12"] {
+            assert!(release_version(version), "{version}");
+            let line = format!("registry {version} ({COMMIT})\n");
+            assert_eq!(
+                version_line(&line, "registry"),
+                Some((version, Some(COMMIT)))
+            );
+        }
+        for version in [
+            "0.1",
+            "01.1.0",
+            "0.1.0-alpha",
+            "0.1.0-dev.0",
+            "0.1.0-dev.01",
+            "0.1.0-dev.",
+            "0.1.0+build",
+            "0.1.0-dev.1.2",
+        ] {
+            assert!(!release_version(version), "{version}");
         }
     }
 }

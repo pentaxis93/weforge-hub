@@ -1,0 +1,15 @@
+# Changelog
+
+Changes to the `observatory` program, newest first. The version describes
+the program: before 1.0, a change that breaks the
+[observatory contract](../../contracts/observatory.md) raises the minor
+version.
+
+## 0.1.0
+
+Not yet released.
+
+- `stats`: counts the identities, repositories, issues, commits, patches and
+  releases of the registered repositories and publishes them as one JSON
+  file, replaced whole.
+- `--version`: the version line, with the commit the build came from.

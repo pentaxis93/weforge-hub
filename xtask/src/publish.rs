@@ -188,7 +188,7 @@ fn cargo_arguments(options: &Options) -> Vec<&'static str> {
     arguments
 }
 
-fn metadata(root: &Path, offline: bool) -> Result<Value, String> {
+pub(crate) fn metadata(root: &Path, offline: bool) -> Result<Value, String> {
     let mut command = Command::new(super::cargo());
     command
         .args(["metadata", "--format-version", "1", "--no-deps"])

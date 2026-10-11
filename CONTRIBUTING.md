@@ -83,8 +83,9 @@ against the live crates.io index. A published package holds its `src/`,
 `build.rs`; a new file elsewhere in one of those crates must stay out of its
 manifest's `include` list. The [release guide](docs/release.md) describes the
 check's `--build` form, the version policy and the release procedure. When a
-change alters what a published crate does, add it to that crate's
-`CHANGELOG.md`.
+change alters what a versioned package does (the three published crates,
+`registry` or `observatory`), add it to that package's `CHANGELOG.md`, under
+its top heading.
 
 ## Native suites
 

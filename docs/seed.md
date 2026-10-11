@@ -46,7 +46,7 @@ cargo build --release --workspace --exclude weforge
 
 The build produces `target/release/registry` and `target/release/observatory`.
 Each program names the commit it was built from:
-`target/release/registry --version` prints `registry 0.1.0 (<commit>)`,
+`target/release/registry --version` prints `registry 0.1.0-dev (<commit>)`,
 with `-dirty` when the checkout had uncommitted changes to tracked files.
 A build from a source without `.git`, such as a Git archive or a Nix
 source, names no commit unless `WEFORGE_COMMIT` gives it the full 40-digit

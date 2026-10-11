@@ -1,6 +1,6 @@
 [package]
 name = "weforge"
-version = "0.1.0"
+version = "0.1.0-dev"
 description = "The weforge command: adds a Git project to WeForge, running git init and rad init where they are missing"
 edition.workspace = true
 rust-version.workspace = true
