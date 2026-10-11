@@ -16,3 +16,5 @@ Not yet released.
 - `Stop`: observing SIGINT and SIGTERM, for services and commands.
 - `Ending`: a command's ending by the signal that interrupted it, within a
   five-second budget.
+- `Version` and `version!`: a program's version and the commit its build
+  came from, read in the program's own package.

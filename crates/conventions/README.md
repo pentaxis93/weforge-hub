@@ -1,8 +1,8 @@
 # weforge-conventions
 
 The conventions [WeForge](https://weforge.build)'s programs share, as a Rust
-library: how a program ends, what it writes where, the form of an error code
-and what a signal does.
+library: how a program ends, what it writes where, the form of an error code,
+what a signal does and how a program names its version.
 
 The crate exists for WeForge's own programs, the `weforge` command and the
 programs that run the WeForge seed. It is published because the `weforge`
@@ -25,6 +25,9 @@ is the authority. In short:
   closed list.
 - **Signals.** A command stops its work, cleans up and ends by the signal
   within five seconds. A service stops and exits 0, or 1 when it failed.
+- **Version.** Every program answers `--version` with its version line,
+  `<program> <version> (<commit>)`, which names the commit its build came
+  from.
 
 ## What the crate holds
 
@@ -35,6 +38,7 @@ is the authority. In short:
 | `output` | Writers for a result, an event and a diagnostic, and `finish`, which fails a command whose result could not be written. A diagnostic's reason is made printable, and each of its lines carries the program's prefix. |
 | `Stop` | Observes a stop request. A service polls it. |
 | `Ending` | A command's ending policy: it ends the command by the signal that interrupted it. |
+| `Version` and `version!` | A program's version and the commit its build came from. Its `Display` is the version line after the program's name. |
 
 The crate does not own `main` and does not parse arguments.
 
