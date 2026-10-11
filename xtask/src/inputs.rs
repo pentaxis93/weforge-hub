@@ -6,8 +6,12 @@
 //!   which hold its sources, its build script and every path that script
 //!   declares;
 //! - the `Cargo.lock` entries it reaches through the lock's own dependency
-//!   lists, which record every dependency whatever its feature, target or
-//!   kind;
+//!   lists, which record every dependency whatever its target or kind but
+//!   no feature;
+//! - for a package built together with others, the tables in which those
+//!   others select features: a build of several packages unifies each shared
+//!   dependency's features across all of them, so a feature another member
+//!   adds changes this package's program and appears nowhere else;
 //! - the root `Cargo.toml`, except the `[workspace.dependencies]` entries
 //!   none of those packages inherit; and
 //! - `.cargo/` and the toolchain file.
@@ -26,11 +30,17 @@ const BUILD_FILES: [&str; 3] = [".cargo", "rust-toolchain.toml", "rust-toolchain
 
 /// A versioned package: its directory and the directories it builds from,
 /// its own first, relative to the repository root.
+///
+/// `siblings` are the directories of the other workspace members the build
+/// that ships this package selects alongside it, which unify their
+/// dependencies' features with its own. It is empty for a package built
+/// alone, as `cargo install` builds the `weforge` client.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Package {
     pub(crate) name: String,
     pub(crate) dir: String,
     pub(crate) inputs: Vec<String>,
+    pub(crate) siblings: Vec<String>,
 }
 
 /// One side of a comparison: the working tree's tracked files, or a commit.
@@ -89,12 +99,16 @@ pub(crate) fn changed(
             return Ok(Some(path.to_owned()));
         }
     }
-    let read = |side: Side<'_>, path: &str| -> Result<toml::Table, String> {
-        let bytes = side
-            .read(git, path)?
-            .ok_or_else(|| format!("{path} is missing at {}", side.name()))?;
+    let parse = |side: Side<'_>, path: &str| -> Result<Option<toml::Table>, String> {
+        let Some(bytes) = side.read(git, path)? else {
+            return Ok(None);
+        };
         toml::from_str(&String::from_utf8_lossy(&bytes))
+            .map(Some)
             .map_err(|error| format!("cannot read {path} at {} as TOML: {error}", side.name()))
+    };
+    let read = |side: Side<'_>, path: &str| -> Result<toml::Table, String> {
+        parse(side, path)?.ok_or_else(|| format!("{path} is missing at {}", side.name()))
     };
     let before = lock_closure(&read(Side::Commit(from), "Cargo.lock")?, &package.name)?;
     let after = lock_closure(&read(to, "Cargo.lock")?, &package.name)?;
@@ -109,9 +123,20 @@ pub(crate) fn changed(
             format!("Cargo.lock ({key})")
         }));
     }
-    // The input directories are unchanged by now, so their manifests, and
-    // what they inherit, are the same on both sides.
-    let mut inherited = BTreeSet::new();
+    // A sibling that is not on one side has no feature to select there.
+    let mut selected = BTreeSet::new();
+    for dir in &package.siblings {
+        let path = format!("{dir}/Cargo.toml");
+        let before = parse(Side::Commit(from), &path)?.map(|manifest| feature_tables(&manifest));
+        let after = parse(to, &path)?.map(|manifest| feature_tables(&manifest));
+        if before != after {
+            return Ok(Some(path));
+        }
+        selected.extend(after.map(|tables| inherited_in(&tables, &FEATURE_TABLES)));
+    }
+    // The input directories are unchanged by now, and so are the siblings'
+    // feature tables, so what they inherit is the same on both sides.
+    let mut inherited = selected.into_iter().flatten().collect::<BTreeSet<_>>();
     for dir in &package.inputs {
         inherited.extend(inherited_keys(&read(to, &format!("{dir}/Cargo.toml"))?));
     }
@@ -246,13 +271,52 @@ const DEPENDENCY_TABLES: [&str; 5] = [
     "build_dependencies",
 ];
 
+/// The tables in which a sibling selects the features of what it depends
+/// on. A plain build activates no dev-dependency's features under resolver 2
+/// or later, so `dev-dependencies` are not among them.
+const FEATURE_TABLES: [&str; 3] = ["dependencies", "build-dependencies", "build_dependencies"];
+
+/// The part of a member manifest that selects features: the dependency
+/// tables of `FEATURE_TABLES`, top-level or under `[target.<cfg>]`, and
+/// `[features]`.
+fn feature_tables(manifest: &toml::Table) -> toml::Table {
+    let tables_of = |table: &toml::Table| -> toml::Table {
+        FEATURE_TABLES
+            .iter()
+            .filter_map(|name| Some(((*name).to_owned(), table.get(*name)?.clone())))
+            .collect()
+    };
+    let mut selected = tables_of(manifest);
+    if let Some(features) = manifest.get("features") {
+        selected.insert("features".to_owned(), features.clone());
+    }
+    if let Some(targets) = manifest.get("target").and_then(toml::Value::as_table) {
+        let targets: toml::Table = targets
+            .iter()
+            .filter_map(|(cfg, target)| {
+                Some((
+                    cfg.clone(),
+                    toml::Value::Table(tables_of(target.as_table()?)),
+                ))
+            })
+            .collect();
+        selected.insert("target".to_owned(), toml::Value::Table(targets));
+    }
+    selected
+}
+
 /// The dependency keys a member manifest inherits from
 /// `[workspace.dependencies]`: every entry of a dependency table, top-level
 /// or under `[target.<cfg>]`, whose `workspace` is `true`, however the
 /// manifest writes it.
 fn inherited_keys(manifest: &toml::Table) -> BTreeSet<String> {
+    inherited_in(manifest, &DEPENDENCY_TABLES)
+}
+
+/// `inherited_keys` restricted to the dependency tables named `names`.
+fn inherited_in(manifest: &toml::Table, names: &[&str]) -> BTreeSet<String> {
     let tables_of = |table: &toml::Table| -> Vec<toml::Table> {
-        DEPENDENCY_TABLES
+        names
             .iter()
             .filter_map(|name| table.get(*name)?.as_table().cloned())
             .collect()
@@ -274,8 +338,8 @@ fn inherited_keys(manifest: &toml::Table) -> BTreeSet<String> {
 }
 
 /// The root manifest as far as it can change a package that inherits
-/// `inherited`: all of it but the `[workspace.dependencies]` entries the
-/// package does not inherit.
+/// `inherited`: all of it but the `[workspace.dependencies]` entries neither
+/// the package nor a sibling inherits.
 fn root_manifest(root: &toml::Table, inherited: &BTreeSet<String>) -> toml::Table {
     let mut root = root.clone();
     let dependencies = root
@@ -299,18 +363,32 @@ mod tests {
             name: "app".to_owned(),
             dir: "crates/app".to_owned(),
             inputs: vec!["crates/app".to_owned(), "crates/lib".to_owned()],
+            siblings: Vec::new(),
+        }
+    }
+
+    /// `app` as a workspace build ships it, selected together with `other`.
+    fn app_with_sibling() -> Package {
+        Package {
+            siblings: vec!["crates/other".to_owned()],
+            ..app()
         }
     }
 
     /// What `edit` changes for `app`, against the working tree and, once
     /// committed, against that commit.
     fn after(edit: impl FnOnce(&Repo)) -> Option<String> {
+        after_for(&app(), edit)
+    }
+
+    /// `after` for any `package`.
+    fn after_for(package: &Package, edit: impl FnOnce(&Repo)) -> Option<String> {
         let repo = Repo::new();
         let base = repo.workspace();
         edit(&repo);
-        let working = changed(&repo.handle(), &app(), &base, Side::WorkingTree).unwrap();
+        let working = changed(&repo.handle(), package, &base, Side::WorkingTree).unwrap();
         let commit = repo.commit("edit");
-        let committed = changed(&repo.handle(), &app(), &base, Side::Commit(&commit)).unwrap();
+        let committed = changed(&repo.handle(), package, &base, Side::Commit(&commit)).unwrap();
         assert_eq!(working, committed);
         working
     }
@@ -354,7 +432,7 @@ mod tests {
             after(|repo| repo.replace("Cargo.lock", "checksum = \"1111", "checksum = \"3333")),
             None
         );
-        // A dependency of any kind, feature or target is in the lock's list,
+        // A dependency of any kind or target is in the lock's list,
         // so adding one changes the package's own entry first.
         assert_eq!(
             after(|repo| {
@@ -452,6 +530,121 @@ mod tests {
                 "{form}"
             );
         }
+    }
+
+    #[test]
+    fn a_sibling_selecting_features_counts_but_only_in_the_tables_that_do() {
+        let sibling = app_with_sibling();
+        for edit in [
+            (
+                "rand.workspace = true",
+                "rand = { workspace = true, features = [\"std\"] }",
+            ),
+            (
+                "rand.workspace = true",
+                "rand.workspace = true\nserde = \"1.0\"",
+            ),
+            (
+                "rand.workspace = true",
+                "rand.workspace = true\n\n[features]\nstd = []",
+            ),
+            (
+                "rand.workspace = true",
+                "rand.workspace = true\n\n[target.'cfg(unix)'.build-dependencies]\n\
+                 serde = { workspace = true, features = [\"rc\"] }",
+            ),
+        ] {
+            assert_eq!(
+                after_for(&sibling, |repo| repo.replace(
+                    "crates/other/Cargo.toml",
+                    edit.0,
+                    edit.1
+                ))
+                .as_deref(),
+                Some("crates/other/Cargo.toml"),
+                "{edit:?}"
+            );
+            // Built alone, as the client is, a sibling's manifest is not an input.
+            assert_eq!(
+                after(|repo| repo.replace("crates/other/Cargo.toml", edit.0, edit.1)),
+                None,
+                "{edit:?}"
+            );
+        }
+        // Read as TOML: a rewriting and a comment change nothing, and a
+        // dev-dependency selects no feature of a plain build.
+        for edit in [
+            (
+                "rand.workspace = true",
+                "[dependencies.rand]\nworkspace = true # as is",
+            ),
+            (
+                "rand.workspace = true",
+                "rand.workspace = true\n\n[dev-dependencies]\nserde = { version = \"1\", features = [\"rc\"] }",
+            ),
+        ] {
+            assert_eq!(
+                after_for(&sibling, |repo| repo.replace(
+                    "crates/other/Cargo.toml",
+                    edit.0,
+                    edit.1
+                )),
+                None,
+                "{edit:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_workspace_entry_only_a_sibling_inherits_counts_through_the_tables_that_select_features() {
+        let sibling = app_with_sibling();
+        let root_edit =
+            |repo: &Repo| repo.replace("Cargo.toml", "rand = \"0.9\"", "rand = \"0.9.1\"");
+        assert_eq!(
+            after_for(&sibling, root_edit).as_deref(),
+            Some("Cargo.toml")
+        );
+        assert_eq!(after(root_edit), None);
+        // Inherited only as a dev-dependency, it selects nothing.
+        let repo = Repo::new();
+        repo.workspace();
+        repo.write(
+            "crates/other/Cargo.toml",
+            "[package]\nname = \"other\"\nversion = \"0.1.0-dev\"\nedition = \"2024\"\n\n\
+             [dev-dependencies]\nrand.workspace = true\n",
+        );
+        let base = repo.commit("dev only");
+        repo.replace("Cargo.toml", "rand = \"0.9\"", "rand = \"0.9.1\"");
+        assert_eq!(
+            changed(&repo.handle(), &sibling, &base, Side::WorkingTree).unwrap(),
+            None
+        );
+    }
+
+    #[test]
+    fn a_sibling_that_appears_or_disappears_counts() {
+        let sibling = Package {
+            siblings: vec!["crates/new".to_owned()],
+            ..app()
+        };
+        assert_eq!(
+            after_for(&sibling, |repo| repo.write(
+                "crates/new/Cargo.toml",
+                "[package]\nname = \"new\"\nversion = \"0.1.0-dev\"\n"
+            ))
+            .as_deref(),
+            Some("crates/new/Cargo.toml")
+        );
+        let sibling = app_with_sibling();
+        let repo = Repo::new();
+        let base = repo.workspace();
+        std::fs::remove_file(repo.work.join("crates/other/Cargo.toml")).unwrap();
+        assert_eq!(
+            changed(&repo.handle(), &sibling, &base, Side::WorkingTree)
+                .unwrap()
+                .as_deref(),
+            Some("crates/other/Cargo.toml")
+        );
     }
 
     #[test]
