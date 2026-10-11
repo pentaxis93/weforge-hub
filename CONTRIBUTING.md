@@ -157,9 +157,14 @@ The [contracts](contracts/) define the seed services' public interfaces and
 what a caller of the `weforge` command may rely on. The
 [program conventions](contracts/conventions.md) are the rules every program
 shares: exit statuses, what goes to stdout and stderr, the form of an error
-code and what a signal does. A new binary states its mode there, follows the
-rules through the `weforge-conventions` crate, and gains a conformance test
-(`tests/conformance.rs`) built on `test_fixture::conformance`.
+code, what a signal does and the version line. A new binary states its mode
+there, follows the rules through the `weforge-conventions` crate and gains a
+conformance test (`tests/conformance.rs`) built on `test_fixture::conformance`.
+It names its build in its version line: `conventions` is its build-dependency,
+its `build.rs` calls `conventions::build::stamp` with the workspace members it
+builds from and the workspace's `Cargo.toml` and `Cargo.lock`, its clap
+command takes `version = conventions::version!().to_string()`, and the list of
+stamping packages in `xtask/src/stamp.rs` names it.
 
 For a service behavior change, update the relevant contract, add a focused test
 derived from it, and make the implementation and guide agree. Verify that the

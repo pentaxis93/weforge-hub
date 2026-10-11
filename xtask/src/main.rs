@@ -13,6 +13,7 @@ use sha2::{Digest as _, Sha256};
 mod macos;
 mod native;
 mod publish;
+mod stamp;
 
 const EXPECTED_RAD: &str = "rad 1.10.3 ";
 const EXPECTED_NODE: &str = "radicle-node 1.10.3 ";

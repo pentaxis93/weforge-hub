@@ -2,7 +2,8 @@
 
 fn main() {
     // The workspace members the observatory builds from, and the
-    // workspace's manifest and lockfile.
+    // workspace's manifest and lockfile. `xtask`'s tests hold the list to
+    // Cargo's.
     conventions::build::stamp(&[
         "../conventions",
         "../registry-core",
