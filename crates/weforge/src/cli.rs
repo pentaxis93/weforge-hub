@@ -44,7 +44,7 @@ pub enum Invocation {
 #[derive(Parser)]
 #[command(
     name = "weforge",
-    version,
+    version = conventions::version!().to_string(),
     about = "Add a project to WeForge, remove one from the WeForge seed, and keep the Radicle tools WeForge uses in order"
 )]
 pub struct Cli {

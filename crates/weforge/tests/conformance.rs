@@ -16,7 +16,7 @@ use support::seed::{self, NativeControl, Seed};
 use support::*;
 use test_fixture::conformance::{
     SIGNALS, Signal, Stream, assert_ended_by, assert_help, assert_lost_help_is_silent,
-    assert_undelivered_result_fails, send, spawn_blocked, unwritable, wait_within,
+    assert_undelivered_result_fails, assert_version, send, spawn_blocked, unwritable, wait_within,
 };
 
 /// Longer than a command's budget, and far shorter than a hung test.
@@ -62,13 +62,17 @@ fn help_and_version_go_to_stdout_and_exit_zero() {
     let f = Fixture::new();
     for arguments in [
         &["--help"][..],
-        &["--version"],
         &["init", "--help"],
         &["remove", "--help"],
         &["tools", "--help"],
     ] {
         assert_help(&f.cli(arguments));
     }
+    let commit = assert_version(&f.cli(&["--version"]), "weforge");
+    assert!(
+        commit.is_some(),
+        "a build from this checkout names its commit"
+    );
     assert_lost_help_is_silent(piped(&f, &["--help"]));
     assert_lost_help_is_silent(piped(&f, &["--version"]));
     assert_eq!(fs::read_dir(&f.home).unwrap().count(), 0);

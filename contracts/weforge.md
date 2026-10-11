@@ -27,7 +27,8 @@ given when that layer exists, each is ignored with the warning
 `init`, `remove` and `tools` are commands in the conventions' sense.
 `node-runner` is a [service](#the-node-runner), started by the user's
 service manager and not meant to be typed. `weforge --help`, `weforge
---version` and `weforge <command> --help` write to stdout and exit 0.
+--version` and `weforge <command> --help` write to stdout and exit 0;
+`--version` writes the [version line](conventions.md#the-version-line).
 
 ### Authority
 

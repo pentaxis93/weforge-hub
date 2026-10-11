@@ -34,7 +34,7 @@ Every other package of the workspace keeps `publish = false`. The list is
 there fails when a manifest and the list disagree.
 
 Each package carries its `src/`, its `README.md`, `CHANGELOG.md` and
-`LICENSE`, and for the command its `assets/`. Tests, test programs and the
+`LICENSE`, and for the command its `assets/` and `build.rs`. Tests, test programs and the
 command's `docs/` stay in the repository. `LICENSE` in each crate directory
 is a symbolic link to the repository's [LICENSE](../LICENSE); Cargo packages
 the text.
@@ -164,6 +164,9 @@ stays `weforge`.
    cargo install --locked weforge
    weforge --version
    ```
+
+   It prints `weforge <version> (<commit>)`, where `<commit>` is the
+   released commit, without `-dirty`.
 
 3. Tag the released commit with each crate's name and version, and push the
    tags:

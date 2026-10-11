@@ -152,3 +152,89 @@ pub fn assert_undelivered_result_fails(mut command: Command, program: &str) -> S
     );
     stderr
 }
+
+/// Assert that `output` is a program's answer to `--version`: exit status
+/// 0, nothing on stderr, and on stdout the version line of
+/// `contracts/conventions.md`, `<program> <major>.<minor>.<patch>`,
+/// followed by ` (<commit>)` when the build knows its commit. Returns that
+/// commit, with its `-dirty` when it has one.
+pub fn assert_version(output: &Output, program: &str) -> Option<String> {
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert!(output.stderr.is_empty(), "{output:?}");
+    let stdout = std::str::from_utf8(&output.stdout).expect("UTF-8 version line");
+    match version_line(stdout, program) {
+        Some((_, commit)) => commit.map(str::to_owned),
+        None => panic!("not a version line of {program}: {stdout:?}"),
+    }
+}
+
+/// `text` read as exactly one version line of `program`: its version, and
+/// its commit, which a build that knows none leaves out.
+fn version_line<'a>(text: &'a str, program: &str) -> Option<(&'a str, Option<&'a str>)> {
+    let line = text
+        .strip_suffix('\n')
+        .filter(|line| !line.contains('\n'))?;
+    let rest = line.strip_prefix(program)?.strip_prefix(' ')?;
+    let (version, commit) = match rest.split_once(' ') {
+        Some((version, commit)) => (version, Some(commit.strip_prefix('(')?.strip_suffix(')')?)),
+        None => (rest, None),
+    };
+    let numbers: Vec<&str> = version.split('.').collect();
+    let numeric = numbers.len() == 3
+        && numbers
+            .iter()
+            .all(|number| !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit()));
+    let commit_form = commit.is_none_or(|commit| {
+        let digits = commit.strip_suffix("-dirty").unwrap_or(commit);
+        digits.len() == 40
+            && digits
+                .bytes()
+                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+    });
+    (numeric && commit_form).then_some((version, commit))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::version_line;
+
+    const COMMIT: &str = "1b7605c69ec770223971786978f7e85225016da1";
+
+    #[test]
+    fn a_version_line_is_the_program_its_version_and_any_commit() {
+        assert_eq!(
+            version_line("registry 0.1.0\n", "registry"),
+            Some(("0.1.0", None))
+        );
+        let clean = format!("registry 0.1.0 ({COMMIT})\n");
+        assert_eq!(
+            version_line(&clean, "registry"),
+            Some(("0.1.0", Some(COMMIT)))
+        );
+        let dirty = format!("weforge 10.20.30 ({COMMIT}-dirty)\n");
+        let expected = format!("{COMMIT}-dirty");
+        assert_eq!(
+            version_line(&dirty, "weforge"),
+            Some(("10.20.30", Some(expected.as_str())))
+        );
+    }
+
+    #[test]
+    fn anything_else_is_not_a_version_line() {
+        for text in [
+            "registry 0.1.0".to_owned(),
+            "registry 0.1.0\nregistry 0.1.0\n".to_owned(),
+            "observatory 0.1.0\n".to_owned(),
+            "registry  0.1.0\n".to_owned(),
+            "registry 0.1\n".to_owned(),
+            "registry 0.1.0-rc.1\n".to_owned(),
+            "registry 0.1.0 (1b7605c)\n".to_owned(),
+            format!("registry 0.1.0 ({})\n", COMMIT.to_uppercase()),
+            format!("registry 0.1.0 {COMMIT}\n"),
+            format!("registry 0.1.0 ({COMMIT})-dirty\n"),
+            format!("registry 0.1.0 ({COMMIT}-modified)\n"),
+        ] {
+            assert_eq!(version_line(&text, "registry"), None, "{text:?}");
+        }
+    }
+}

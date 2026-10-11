@@ -16,9 +16,9 @@ use serde_json::Value;
 /// A package this repository publishes to crates.io.
 struct Published {
     name: &'static str,
-    /// The directories whose files the package carries, beside
-    /// [`REQUIRED_FILES`] and [`GENERATED_FILES`].
-    directories: &'static [&'static str],
+    /// The directories, each ending in `/`, and the files the package
+    /// carries, beside [`REQUIRED_FILES`] and [`GENERATED_FILES`].
+    paths: &'static [&'static str],
 }
 
 /// The published packages, each after the ones it depends on, which is the
@@ -26,15 +26,15 @@ struct Published {
 const PUBLISHED: [Published; 3] = [
     Published {
         name: "weforge-conventions",
-        directories: &["src/"],
+        paths: &["src/"],
     },
     Published {
         name: "weforge-registry-api",
-        directories: &["src/"],
+        paths: &["src/"],
     },
     Published {
         name: "weforge",
-        directories: &["src/", "assets/"],
+        paths: &["src/", "assets/", "build.rs"],
     },
 ];
 
@@ -229,7 +229,7 @@ fn metadata_defects(package: &Value) -> Vec<String> {
 
 /// Where `files`, the paths of a package, depart from what the package is
 /// to carry: a required file is missing, or a file is neither required,
-/// generated nor under one of the package's directories.
+/// generated nor one of the package's paths or under one of its directories.
 fn file_defects(published: &Published, files: &[&str]) -> Vec<String> {
     let name = published.name;
     let mut defects = Vec::new();
@@ -241,14 +241,11 @@ fn file_defects(published: &Published, files: &[&str]) -> Vec<String> {
     for file in files {
         let expected = REQUIRED_FILES.contains(file)
             || GENERATED_FILES.contains(file)
-            || published
-                .directories
-                .iter()
-                .any(|directory| file.starts_with(directory));
+            || published.paths.iter().any(|path| file.starts_with(path));
         if !expected {
             defects.push(format!(
                 "{name}'s package carries {file}, which is outside {} and the files every package carries",
-                published.directories.join(" and ")
+                published.paths.join(" and ")
             ));
         }
     }
@@ -396,12 +393,15 @@ mod tests {
 
         let mut client = library.to_vec();
         client.push("assets/toolchains/radicle.json");
+        client.push("build.rs");
         assert_eq!(file_defects(&PUBLISHED[2], &client), Vec::<String>::new());
         assert_eq!(
             file_defects(&PUBLISHED[0], &client),
             [
                 "weforge-conventions's package carries assets/toolchains/radicle.json, \
-                 which is outside src/ and the files every package carries"
+                 which is outside src/ and the files every package carries",
+                "weforge-conventions's package carries build.rs, \
+                 which is outside src/ and the files every package carries",
             ]
         );
     }
@@ -422,11 +422,11 @@ mod tests {
             [
                 "weforge's package lacks LICENSE",
                 "weforge's package carries docs/product-spec.md, which is outside src/ and \
-                 assets/ and the files every package carries",
+                 assets/ and build.rs and the files every package carries",
                 "weforge's package carries src-extra/notes.md, which is outside src/ and \
-                 assets/ and the files every package carries",
+                 assets/ and build.rs and the files every package carries",
                 "weforge's package carries tests/cli.rs, which is outside src/ and assets/ \
-                 and the files every package carries",
+                 and build.rs and the files every package carries",
             ]
         );
         // A file of the same name elsewhere is not the package's own.

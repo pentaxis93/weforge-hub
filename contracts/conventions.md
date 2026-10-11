@@ -82,6 +82,25 @@ result cannot conclude that the work was not done, and asks again:
 `registry status` for the registry, and the same command for `weforge`,
 whose commands resume.
 
+## The version line
+
+Every program answers `--version`, given before any command name, by
+writing its version line to stdout and exiting 0, without requiring any
+other option:
+
+    registry 0.1.0 (1b7605c69ec770223971786978f7e85225016da1)
+
+The line is the program's name, its package version and, in parentheses,
+the commit its build came from: 40 lowercase hexadecimal digits, followed
+by `-dirty` when the build's Git tree had uncommitted changes to tracked
+files. A build that knows no commit, such as one from a Git archive
+without `WEFORGE_COMMIT`, the build-time variable that names such a
+source's commit ([seed guide](../docs/seed.md#quick-start)), writes the line
+without the parentheses: `registry 0.1.0`. A package keeps its version
+across many builds, unreleased changes and the unpublished seed programs
+included, so the commit is what tells two builds apart. `weforge`, `registry` and
+`observatory` are one toolset and write the line the same way.
+
 ## Failure
 
 Where a failure is reported follows from what the program has.
@@ -204,7 +223,8 @@ configuration, not a test variable.
 
 A new binary states its mode, follows these rules through the
 `weforge-conventions` crate, and gains a conformance test that uses
-`test_fixture::conformance`: help on stdout with exit 0; a usage failure
-with exit 2, reported where the failure table says; for a command, each
-signal ending it by that signal after its report, and, when it has a result
-document, a stdout that cannot be written turning success into exit 1.
+`test_fixture::conformance`: help on stdout with exit 0; the version line on
+stdout with exit 0; a usage failure with exit 2, reported where the failure
+table says; for a command, each signal ending it by that signal after its
+report, and, when it has a result document, a stdout that cannot be written
+turning success into exit 1.

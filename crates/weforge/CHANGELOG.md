@@ -18,3 +18,6 @@ Not yet released.
   repair, even when this identity's signed refs are missing.
 - `weforge remove` takes a repository off the WeForge seed.
 - `weforge tools` installs or repairs the Radicle tools WeForge uses.
+- `weforge --version` names the commit the command was built from:
+  `weforge 0.1.0 (<commit>)`, with `-dirty` for a build from a tree with
+  uncommitted changes.

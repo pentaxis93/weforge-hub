@@ -79,11 +79,12 @@ publish dry run, which reads the crates.io index. Where there is no network,
 `cargo xtask check-publish --offline` works from Cargo's local copy of the
 index. It makes every check but one: it does not resolve the dependencies
 against the live crates.io index. A published package holds its `src/`,
-`README.md`, `CHANGELOG.md` and `LICENSE`, and the command's `assets/`; a new
-file elsewhere in one of those crates must stay out of its manifest's
-`include` list. The [release guide](docs/release.md) describes the check's
-`--build` form, the version policy and the release procedure. When a change
-alters what a published crate does, add it to that crate's `CHANGELOG.md`.
+`README.md`, `CHANGELOG.md` and `LICENSE`, and the command's `assets/` and
+`build.rs`; a new file elsewhere in one of those crates must stay out of its
+manifest's `include` list. The [release guide](docs/release.md) describes the
+check's `--build` form, the version policy and the release procedure. When a
+change alters what a published crate does, add it to that crate's
+`CHANGELOG.md`.
 
 ## Native suites
 
