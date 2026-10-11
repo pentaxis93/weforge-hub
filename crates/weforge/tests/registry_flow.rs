@@ -799,6 +799,143 @@ fn failed(stop: flow::Stop) -> Error {
     }
 }
 
+fn lookup(client: &Client, processes: &Processes, seconds: u64) -> Result<Status, flow::Stop> {
+    flow::lookup(
+        client,
+        RID,
+        processes,
+        Instant::now() + Duration::from_secs(seconds),
+    )
+}
+
+/// The error a lookup stops with when the seed answers discovery with
+/// `discovery`; nothing else may be requested.
+fn stopped_by(discovery: impl FnMut(&Recorded) -> Script + Send + 'static) -> Error {
+    let stub = StubRegistry::start(|request| panic!("unexpected request {}", request.target));
+    stub.script_discovery(discovery);
+    let (client, _temp, processes) = fixture(&stub);
+    let error = failed(lookup(&client, &processes, 5).unwrap_err());
+    assert_eq!(error.code, ErrorCode::IncompatibleSeed);
+    assert!(stub.requests().is_empty());
+    assert!(error.message.contains("127.0.0.1"), "{}", error.message);
+    assert!(
+        error.message.contains("weforge-registry-v1"),
+        "{}",
+        error.message
+    );
+    error
+}
+
+#[test]
+fn the_seeds_contract_is_checked_once_per_run_before_its_first_request() {
+    let stub = StubRegistry::start(|request| match request.method.as_str() {
+        "GET" => plain(true, None),
+        _ => panic!("unexpected request"),
+    });
+    let (client, _temp, processes) = fixture(&stub);
+    lookup(&client, &processes, 5).unwrap();
+    lookup(&client, &processes, 5).unwrap();
+    let all = stub.all_requests();
+    assert_eq!(all.len(), 3);
+    assert_eq!(all[0].path(), "/registry");
+    assert_eq!(stub.discoveries(), 1);
+}
+
+#[test]
+fn a_seed_serving_a_newer_contract_advises_upgrading_weforge() {
+    let error = stopped_by(|_| response(200, registry::discovery_body(&["weforge-registry-v2"])));
+    assert!(
+        error.message.contains("weforge-registry-v2"),
+        "{}",
+        error.message
+    );
+    assert!(
+        error.recovery.contains("Upgrade weforge"),
+        "{}",
+        error.recovery
+    );
+}
+
+#[test]
+fn a_seed_serving_only_another_contract_has_not_been_upgraded() {
+    for contracts in [
+        &[] as &[&str],
+        &["weforge-registry-v0"],
+        &["another-contract"],
+    ] {
+        let error = stopped_by(move |_| response(200, registry::discovery_body(contracts)));
+        assert!(
+            error.recovery.contains("has not been upgraded"),
+            "{contracts:?}: {}",
+            error.recovery
+        );
+        assert!(!error.recovery.contains("Upgrade weforge"), "{contracts:?}");
+    }
+}
+
+#[test]
+fn a_seed_that_does_not_name_its_contracts_is_incompatible() {
+    let oversized = format!(
+        r#"{{"service":"registry","version":"0.1.0","commit":null,"contracts":["weforge-registry-v1"],"x":"{}"}}"#,
+        "x".repeat(17 * 1024)
+    );
+    for (status, body) in [
+        (404, "Not Found".to_owned()),
+        (200, "{}".to_owned()),
+        (200, "not JSON".to_owned()),
+        (
+            200,
+            r#"{"service":"registry","version":"0","commit":null,"contracts":"weforge-registry-v1"}"#
+                .to_owned(),
+        ),
+        (
+            200,
+            r#"{"service":"registry","version":"0","commit":null,"contracts":[1]}"#.to_owned(),
+        ),
+        (200, oversized),
+    ] {
+        let error = stopped_by(move |_| response(status, body.clone()));
+        assert!(
+            error
+                .message
+                .contains("does not say which registry contract it serves"),
+            "{status}: {}",
+            error.message
+        );
+    }
+}
+
+#[test]
+fn an_unreachable_or_busy_seed_is_asked_again_until_it_answers() {
+    let stub = StubRegistry::start(|request| match request.method.as_str() {
+        "GET" => plain(true, None),
+        _ => panic!("unexpected request"),
+    });
+    let mut asked = 0;
+    stub.script_discovery(move |_| {
+        asked += 1;
+        match asked {
+            1 => Script::Close,
+            2 => response(503, registry::error_body("busy", true)),
+            _ => response(200, registry::discovery_body(&["weforge-registry-v1"])),
+        }
+    });
+    let (client, _temp, processes) = fixture(&stub);
+    assert!(lookup(&client, &processes, 15).is_ok());
+    assert_eq!(stub.discoveries(), 3);
+}
+
+#[test]
+fn a_seed_that_never_answers_the_check_stops_resumably_at_the_deadline() {
+    let stub = StubRegistry::start(|request| panic!("unexpected request {}", request.target));
+    stub.script_discovery(|_| Script::Close);
+    let (client, _temp, processes) = fixture(&stub);
+    match lookup(&client, &processes, 2) {
+        Err(flow::Stop::Resumable(error)) => assert_eq!(error.code, ErrorCode::ToolFailed),
+        other => panic!("{other:?}"),
+    }
+}
+
 fn resumable(stop: flow::Stop) -> Error {
     match stop {
         flow::Stop::Resumable(error) => error,

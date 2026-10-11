@@ -255,6 +255,94 @@ fn check(
         Ok(())
     }
 }
+/// Read the seed's discovery document once per run, before its first
+/// registry request, and stop unless the seed serves this client's
+/// contract. A transport failure or a busy seed is retried until the
+/// deadline, as every request is.
+fn compatible(
+    client: &Client,
+    processes: &Processes,
+    deadline: Instant,
+    timeout: impl Fn(Observed, Option<&str>) -> Error,
+) -> Result<(), Error> {
+    let mut last = Observed::Unreached;
+    let mut detail: Option<String> = None;
+    let mut errors = 0;
+    while !client.is_compatible() {
+        check(processes, deadline, || timeout(last, detail.as_deref()))?;
+        let Some(reply) = request(
+            client.discovery(processes, deadline),
+            wire::classify_discovery,
+        )?
+        else {
+            return Err(timeout(last, detail.as_deref()));
+        };
+        match reply {
+            Reply::Ok(Some(discovery)) if discovery.serves(api::CONTRACT) => {
+                client.set_compatible();
+            }
+            Reply::Ok(discovery) => {
+                return Err(incompatible(client.config().host(), discovery.as_ref()));
+            }
+            Reply::Transport { detail: transport } => {
+                last = Observed::Unreached;
+                detail = Some(transport);
+                backoff(processes, deadline, &mut errors)?;
+            }
+            Reply::Wait { .. } => {
+                last = Observed::Busy;
+                backoff(processes, deadline, &mut errors)?;
+            }
+            other => return Err(terminal(other, None)),
+        }
+    }
+    Ok(())
+}
+
+/// The number N of a contract `weforge-registry-vN`.
+fn contract_number(contract: &str) -> Option<u32> {
+    contract.strip_prefix("weforge-registry-v")?.parse().ok()
+}
+
+/// The seed does not serve this client's contract. Only contract numbers
+/// are compared: a seed serving a higher one has moved past this client.
+fn incompatible(host: &str, discovery: Option<&wire::Discovery>) -> Error {
+    let contract = api::CONTRACT;
+    let waiting =
+        "The seed has not been upgraded to serve this weforge. Run the command again once it has.";
+    let Some(discovery) = discovery else {
+        let mut error = Error::new(
+            ErrorCode::IncompatibleSeed,
+            format!(
+                "The WeForge seed at {host} does not say which registry contract it serves, and this weforge speaks {contract}."
+            ),
+        );
+        error.recovery = waiting.into();
+        return error;
+    };
+    let serves = if discovery.contracts.is_empty() {
+        "no registry contract".to_owned()
+    } else {
+        discovery.contracts.join(", ")
+    };
+    let own = contract_number(contract);
+    let newer = discovery
+        .contracts
+        .iter()
+        .filter_map(|served| contract_number(served))
+        .any(|served| own.is_some_and(|own| served > own));
+    let mut error = Error::new(
+        ErrorCode::IncompatibleSeed,
+        format!("The WeForge seed at {host} serves {serves}, and this weforge speaks {contract}."),
+    );
+    error.recovery = if newer {
+        "This weforge is older than the seed. Upgrade weforge, then run the command again.".into()
+    } else {
+        waiting.into()
+    };
+    error
+}
+
 fn terminal<T>(reply: Reply<T>, signer: Option<(&str, &str)>) -> Error {
     match (reply, signer) {
         (Reply::Broken { detail }, _) => broken(&detail),
@@ -475,6 +563,9 @@ fn attempt<S: RequestSigner>(
     timed_out: &std::cell::Cell<bool>,
 ) -> Result<Registered, Error> {
     let repository = repository(rid)?;
+    compatible(client, processes, deadline, |last, detail| {
+        timeout(timed_out, rid, last, detail)
+    })?;
     let mut make_signer = Some(make_signer);
     let mut signer: Option<S> = None;
     let mut accepted_add = false;
@@ -666,6 +757,9 @@ fn attempt_lookup(
     timed_out: &std::cell::Cell<bool>,
 ) -> Result<Status, Error> {
     let repository = repository(rid)?;
+    compatible(client, processes, deadline, |last, _| {
+        timeout_lookup(timed_out, rid, last)
+    })?;
     let mut last = Observed::Unreached;
     let mut errors = 0;
     loop {
@@ -703,6 +797,9 @@ pub fn remove<S: RequestSigner + ?Sized>(
     deadline: Instant,
 ) -> Result<SeedRemoval, Error> {
     let repository = repository(rid)?;
+    compatible(client, processes, deadline, |last, _| {
+        timeout_remove(rid, last)
+    })?;
     let mut accepted_remove = false;
     let mut last = Observed::Unreached;
     let mut poll = POLL_START;

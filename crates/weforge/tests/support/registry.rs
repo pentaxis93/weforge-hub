@@ -58,21 +58,34 @@ pub enum Script {
     Hang(Duration),
 }
 
+type Handler = Box<dyn FnMut(&Recorded) -> Script + Send>;
+
 pub struct StubRegistry {
     port: u16,
     requests: Arc<Mutex<Vec<Recorded>>>,
+    all: Arc<Mutex<Vec<Recorded>>>,
+    discovery: Arc<Mutex<Option<Handler>>>,
     stop: Arc<AtomicBool>,
     listener: Option<JoinHandle<()>>,
 }
 
 impl StubRegistry {
+    /// A registry that answers `GET …/registry`, the discovery document, as
+    /// a seed serving this client's contract, and passes every other request
+    /// to `handler`. Discovery requests are left out of `requests`, so a
+    /// test reads only the requests its script answers; `all_requests`
+    /// holds both, in order.
     pub fn start(handler: impl FnMut(&Recorded) -> Script + Send + 'static) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind stub registry");
         let port = listener.local_addr().unwrap().port();
         listener.set_nonblocking(true).unwrap();
         let requests = Arc::new(Mutex::new(Vec::new()));
+        let all = Arc::new(Mutex::new(Vec::new()));
+        let discovery = Arc::new(Mutex::new(None));
         let stop = Arc::new(AtomicBool::new(false));
         let shared_requests = requests.clone();
+        let shared_all = all.clone();
+        let shared_discovery = discovery.clone();
         let shared_stop = stop.clone();
         let handler = Arc::new(Mutex::new(handler));
         let listener = thread::spawn(move || {
@@ -80,8 +93,10 @@ impl StubRegistry {
                 match listener.accept() {
                     Ok((stream, _)) => {
                         let requests = shared_requests.clone();
+                        let all = shared_all.clone();
+                        let discovery = shared_discovery.clone();
                         let handler = handler.clone();
-                        thread::spawn(move || serve(stream, &requests, &handler));
+                        thread::spawn(move || serve(stream, &requests, &all, &discovery, &handler));
                     }
                     Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
                         thread::sleep(Duration::from_millis(10));
@@ -93,6 +108,8 @@ impl StubRegistry {
         Self {
             port,
             requests,
+            all,
+            discovery,
             stop,
             listener: Some(listener),
         }
@@ -106,6 +123,24 @@ impl StubRegistry {
     }
     pub fn requests(&self) -> Vec<Recorded> {
         self.requests.lock().unwrap().clone()
+    }
+    /// Answer the discovery document with `handler` from now on.
+    pub fn script_discovery(&self, handler: impl FnMut(&Recorded) -> Script + Send + 'static) {
+        *self.discovery.lock().unwrap() = Some(Box::new(handler));
+    }
+    /// Answer the discovery document as a seed serving this client's
+    /// contract again.
+    pub fn serve_discovery(&self) {
+        *self.discovery.lock().unwrap() = None;
+    }
+    pub fn all_requests(&self) -> Vec<Recorded> {
+        self.all.lock().unwrap().clone()
+    }
+    pub fn discoveries(&self) -> usize {
+        self.all_requests()
+            .iter()
+            .filter(|request| is_discovery(request))
+            .count()
     }
     pub fn count(&self, method: &str) -> usize {
         self.requests()
@@ -122,9 +157,22 @@ impl Drop for StubRegistry {
     }
 }
 
+fn is_discovery(request: &Recorded) -> bool {
+    request.method == "GET" && request.path().ends_with(registry_api::DISCOVERY_PATH)
+}
+
+/// A discovery document naming `contracts`.
+pub fn discovery_body(contracts: &[&str]) -> String {
+    serde_json::json!({"service": "registry", "version": "0.1.0", "commit": null,
+                       "contracts": contracts})
+    .to_string()
+}
+
 fn serve(
     mut stream: TcpStream,
     requests: &Mutex<Vec<Recorded>>,
+    all: &Mutex<Vec<Recorded>>,
+    discovery: &Mutex<Option<Handler>>,
     handler: &Mutex<impl FnMut(&Recorded) -> Script>,
 ) {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
@@ -182,8 +230,19 @@ fn serve(
         headers,
         body,
     };
-    requests.lock().unwrap().push(request.clone());
-    let script = handler.lock().unwrap()(&request);
+    all.lock().unwrap().push(request.clone());
+    let script = if is_discovery(&request) {
+        match discovery.lock().unwrap().as_mut() {
+            Some(handler) => handler(&request),
+            None => Script::Respond {
+                status: 200,
+                body: discovery_body(&[registry_api::CONTRACT]),
+            },
+        }
+    } else {
+        requests.lock().unwrap().push(request.clone());
+        handler.lock().unwrap()(&request)
+    };
     match script {
         Script::Respond { status, body } => write_response(&mut stream, status, &body, &[]),
         Script::RespondWithHeaders {

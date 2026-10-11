@@ -38,6 +38,7 @@ pub enum ErrorCode {
     NodeUnavailable,
     UnverifiedEnvironment,
     ToolVerificationFailed,
+    IncompatibleSeed,
     UnsupportedRepository,
     PermissionDenied,
 }
@@ -61,6 +62,7 @@ impl ErrorCode {
         Self::NodeUnavailable,
         Self::UnverifiedEnvironment,
         Self::ToolVerificationFailed,
+        Self::IncompatibleSeed,
         Self::UnsupportedRepository,
         Self::PermissionDenied,
     ];
@@ -84,6 +86,7 @@ impl ErrorCode {
             Self::NodeUnavailable => "node-unavailable",
             Self::UnverifiedEnvironment => "unverified-environment",
             Self::ToolVerificationFailed => "tool-verification-failed",
+            Self::IncompatibleSeed => "incompatible-seed",
             Self::UnsupportedRepository => "unsupported-repository",
             Self::PermissionDenied => "permission-denied",
         }
@@ -409,7 +412,7 @@ mod contract_tests {
         for code in ErrorCode::ALL {
             assert!(conventions::code::is_kebab(code.as_str()), "{code}");
         }
-        assert_eq!(ErrorCode::ALL.len(), 19);
+        assert_eq!(ErrorCode::ALL.len(), 20);
     }
 
     #[test]

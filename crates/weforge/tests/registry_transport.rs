@@ -239,3 +239,28 @@ fn building_the_production_client_sends_nothing() {
         "https://seed.weforge.build/registry/v1"
     );
 }
+
+#[test]
+fn the_discovery_document_is_read_beside_the_versioned_prefix() {
+    let stub = StubRegistry::start(|request| panic!("unexpected request {}", request.target));
+    let config = RegistryConfig::new(
+        &stub.url().replace("/registry/v1", "/mount/registry/v1"),
+        RECEIVER_NID,
+        "127.0.0.1:8776",
+    )
+    .unwrap();
+    let client = Client::new(&config).unwrap();
+    let (_temp, processes) = processes();
+    let response = client.discovery(&processes, deadline()).unwrap();
+    assert_eq!(response.status, 200);
+    let requests = stub.all_requests();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(
+        (requests[0].method.as_str(), requests[0].target.as_str()),
+        ("GET", "/mount/registry")
+    );
+    assert_eq!(
+        requests[0].header("User-Agent"),
+        Some(concat!("weforge/", env!("CARGO_PKG_VERSION")))
+    );
+}

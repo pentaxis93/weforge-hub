@@ -14,12 +14,12 @@ use support::{
     remove_identity_refs, remove_signed_refs, snapshot, stored_project,
 };
 use support::{
-    registry::Script,
+    registry::{self, Script},
     seed::{self, NativeControl, Seed},
 };
 use weforge::init::{Observation, Radicle};
 use weforge::radicle::{StorageState, StoredRepository};
-use weforge::report::{Outcome, render};
+use weforge::report::{ErrorCode, Outcome, render};
 use weforge::{cli::InitRequest, init, report::Error, setup::Environment};
 
 // Bounds a hang; it is not a measurement.
@@ -2519,4 +2519,32 @@ fn a_non_delegate_is_told_what_registration_work_is_pending() {
         );
         assert_eq!(site.seed.methods(), ["GET"]);
     }
+}
+
+#[test]
+fn an_init_stopped_by_an_incompatible_seed_completes_once_the_seed_serves_its_contract() {
+    let site = Site::new();
+    site.seed.script(seed::registering(site.nid()));
+    site.seed.stub.script_discovery(|_| Script::Respond {
+        status: 200,
+        body: registry::discovery_body(&["weforge-registry-v2"]),
+    });
+    let error = site.run(init_request()).unwrap_err();
+    assert_eq!(error.code, ErrorCode::IncompatibleSeed);
+    let report = error.report();
+    assert_eq!(report.status, "error");
+    assert!(report.resume.is_none());
+    assert_eq!(error.exit(), conventions::Exit::Failed);
+    assert_eq!(site.seed.stub.count("PUT"), 0);
+    let rid = site.remote_rid(&site.root);
+    assert!(
+        rid.starts_with("rad:z"),
+        "the local layers were made: {rid}"
+    );
+
+    site.seed.stub.serve_discovery();
+    let report = site.run(init_request()).unwrap();
+    assert_eq!(report.status, "ready");
+    assert_eq!(report.rid.as_deref(), Some(rid.as_str()));
+    assert_eq!(site.seed.stub.count("PUT"), 1);
 }

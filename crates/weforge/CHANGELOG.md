@@ -21,3 +21,7 @@ Not yet released.
 - `weforge --version` names the commit the command was built from:
   `weforge 0.1.0 (<commit>)`, with `-dirty` for a build from a tree with
   uncommitted changes.
+- Before its first registry request, a command reads the seed's discovery
+  document and stops with `incompatible-seed` when the seed does not serve
+  `weforge-registry-v1`, saying whether to upgrade `weforge` or wait for
+  the seed.

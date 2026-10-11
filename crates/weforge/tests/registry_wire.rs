@@ -459,3 +459,58 @@ fn a_status_with_a_target_member_is_read() {
         );
     }
 }
+
+#[test]
+fn a_discovery_document_is_read_and_its_absence_is_not_an_error() {
+    let served = r#"{"service":"registry","version":"0.1.0","commit":null,"contracts":["weforge-registry-v1"],"later":1}"#;
+    match wire::classify_discovery(200, served.as_bytes()) {
+        Reply::Ok(Some(discovery)) => assert!(discovery.serves(registry_api::CONTRACT)),
+        other => panic!("{other:?}"),
+    }
+    for (status, body) in [
+        (404, "Not Found"),
+        (
+            404,
+            r#"{"error":{"code":"invalid-request","message":"no","retryable":false}}"#,
+        ),
+        (200, "{}"),
+        (200, "not JSON"),
+        (
+            200,
+            r#"{"service":"registry","version":"0","commit":null,"contracts":"weforge-registry-v1"}"#,
+        ),
+        (
+            200,
+            r#"{"service":"registry","version":"0","commit":null,"contracts":[1]}"#,
+        ),
+    ] {
+        assert_eq!(
+            wire::classify_discovery(status, body.as_bytes()),
+            Reply::Ok(None),
+            "{status} {body}"
+        );
+    }
+    let oversized = format!(
+        r#"{{"contracts":[],"x":"{}"}}"#,
+        "x".repeat(wire::MAX_BODY_BYTES)
+    );
+    assert_eq!(
+        wire::classify_discovery(200, oversized.as_bytes()),
+        Reply::Ok(None)
+    );
+    assert!(matches!(
+        wire::classify_discovery(
+            503,
+            br#"{"error":{"code":"busy","message":"full","retryable":true}}"#
+        ),
+        Reply::Wait { .. }
+    ));
+    assert!(matches!(
+        wire::classify_discovery(502, b"bad gateway"),
+        Reply::Transport { .. }
+    ));
+    assert!(matches!(
+        wire::classify_discovery(204, b""),
+        Reply::Broken { .. }
+    ));
+}

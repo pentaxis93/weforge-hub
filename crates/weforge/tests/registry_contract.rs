@@ -220,6 +220,22 @@ fn config(address: SocketAddr, mount: &str) -> RegistryConfig {
 }
 
 #[test]
+fn the_seeds_own_router_serves_this_clients_contract() {
+    let contract = Contract::start();
+    let response = contract
+        .client
+        .discovery(&contract.processes, Contract::deadline())
+        .unwrap();
+    match wire::classify_discovery(response.status, &response.body) {
+        Reply::Ok(Some(discovery)) => {
+            assert!(discovery.serves(registry_api::CONTRACT));
+            assert_eq!(discovery.service, "registry");
+        }
+        other => panic!("discovery: {other:?}"),
+    }
+}
+
+#[test]
 fn a_registration_runs_from_add_to_ready_to_removed() {
     let contract = Contract::start();
     let delegate = KeySigner::new(1);

@@ -50,6 +50,19 @@ local environment or the Radicle layer changes; one that does not unlock
 the key is `credential-required` there. Creating a protected key needs a
 nonempty passphrase, from `RAD_PASSPHRASE` or a prompt.
 
+### The seed's contract
+
+Before its first registry request, a run reads the seed's discovery
+document, `GET /registry` beside the configured `/registry/v1`, as the
+[registry API contract](registry-api.md#discovery) defines it. It does so
+once per run, under the run's timeout and cancellation, retrying an
+unreachable or busy seed as it retries every request. A seed whose
+`contracts` lacks `weforge-registry-v1`, a `404`, or a body that is not a
+discovery document stops the run with `incompatible-seed`, status `error`,
+and no resume command; running the same command after upgrading continues
+as after any stop. `init` makes its Git and Radicle layers first, so only
+the registration waits.
+
 ## The report
 
 Each command writes one report to stdout and nothing else there. It is JSON
@@ -118,6 +131,7 @@ The list is closed. Adding a code is a change to this contract.
 | `node-unavailable` | 1 | The Radicle node, or the connection to the seed through it, is unavailable. |
 | `unverified-environment` | 1 | The environment could not be verified as safe to change. |
 | `tool-verification-failed` | 1 | A downloaded tool, or an answer from the seed, did not verify. |
+| `incompatible-seed` | 1 | The WeForge seed does not serve the registry contract this `weforge` speaks, or does not say which it serves. The message says whether to upgrade `weforge` or to wait for the seed. |
 
 `interrupted`, `invalid-input` and `busy` mean what they mean in every
 WeForge program.

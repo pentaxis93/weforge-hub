@@ -10,7 +10,7 @@
 use registry_api::{ErrorCode, NodeId, ReceivedCode, RepoId};
 use serde::de::DeserializeOwned;
 
-pub use registry_api::{Added, Pending, Removed, Status};
+pub use registry_api::{Added, Discovery, Pending, Removed, Status};
 
 pub const MAX_BODY_BYTES: usize = 16 * 1024;
 pub const MAX_STATUS_BYTES: usize = 1024 * 1024;
@@ -47,6 +47,22 @@ pub fn classify_challenge(status: u16, body: &[u8]) -> Reply<registry_api::Chall
         Ok(reply) if reply.expires_in > 0 => Reply::Ok(reply.challenge),
         Ok(_) => broken("Invalid registry challenge response"),
         Err(()) => broken("Malformed registry challenge response"),
+    }
+}
+
+/// The discovery document's reply: `Ok(Some)` for a document, and
+/// `Ok(None)` for `404` or a `200` whose body is not one, either of which
+/// says the seed does not name its contracts. Any other status is
+/// classified as every reply's is.
+#[must_use]
+pub fn classify_discovery(status: u16, body: &[u8]) -> Reply<Option<Discovery>> {
+    match status {
+        200 => Reply::Ok(parse::<Discovery>(body, MAX_BODY_BYTES).ok()),
+        404 => Reply::Ok(None),
+        _ => match classify_non_success(status, body) {
+            Reply::Rechallenge => broken("Discovery response unexpectedly asks for a challenge"),
+            other => other,
+        },
     }
 }
 

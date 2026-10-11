@@ -4,7 +4,10 @@
 use std::{
     error::Error as StdError,
     io::Read,
-    sync::mpsc,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -45,6 +48,7 @@ pub enum Failure {
 pub struct Client {
     http: reqwest::blocking::Client,
     config: RegistryConfig,
+    compatible: AtomicBool,
 }
 
 impl Client {
@@ -74,12 +78,40 @@ impl Client {
         Ok(Self {
             http,
             config: config.clone(),
+            compatible: AtomicBool::new(false),
         })
     }
 
     #[must_use]
     pub fn config(&self) -> &RegistryConfig {
         &self.config
+    }
+
+    /// Read the seed's discovery document, beside the configured
+    /// `/registry/v1`.
+    ///
+    /// # Errors
+    ///
+    /// Passes through transport failures as the other requests do. HTTP
+    /// error statuses are returned as responses for the caller to classify.
+    pub fn discovery(&self, processes: &Processes, deadline: Instant) -> Result<Response, Failure> {
+        self.send(
+            &Kind::Normal,
+            self.http
+                .get(self.config.endpoint(registry_api::DISCOVERY_PATH)),
+            processes,
+            deadline,
+        )
+    }
+
+    /// Whether this run has found the seed serving this client's contract.
+    #[must_use]
+    pub fn is_compatible(&self) -> bool {
+        self.compatible.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn set_compatible(&self) {
+        self.compatible.store(true, Ordering::Relaxed);
     }
 
     /// Request a registry signing challenge.
