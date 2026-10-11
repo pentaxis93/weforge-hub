@@ -3309,11 +3309,17 @@ dependencies = [
 name = "xtask"
 version = "0.1.0"
 dependencies = [
+ "observatory",
+ "registry",
+ "registry-core",
  "reqwest",
+ "seed-radicle",
  "serde_json",
  "sha2",
  "tar",
+ "time",
  "toml",
+ "weforge-registry-api",
  "xz2",
 ]
 

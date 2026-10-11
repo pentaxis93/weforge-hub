@@ -22,25 +22,26 @@ pub(crate) fn tag_name(package: &str, version: Version) -> String {
     format!("{package}-{version}")
 }
 
-/// Fetch `remote`'s branches and tags into `refs/remotes/<remote>/` and
-/// `refs/remotes/<remote>/tags/`, pruning what it no longer has, whatever
-/// the remote's configured refspecs. A remote that cannot be read is an
-/// error, so a missing tag never reads as permission to create one.
-pub(crate) fn fetch(git: &Git, remote: &str) -> Result<(), String> {
+/// Fetch the branches and tags of `source`, a remote's name or a URL, into
+/// `refs/remotes/<name>/` and `refs/remotes/<name>/tags/`, pruning what it
+/// no longer has, whatever a remote's configured refspecs. A source that
+/// cannot be read is an error, so a missing tag never reads as permission
+/// to create one.
+pub(crate) fn fetch(git: &Git, source: &str, name: &str) -> Result<(), String> {
     let output = git.output(&[
         "fetch",
         "--quiet",
         "--prune",
         "--no-tags",
-        remote,
-        &format!("+refs/heads/*:refs/remotes/{remote}/*"),
-        &format!("+refs/tags/*:refs/remotes/{remote}/tags/*"),
+        source,
+        &format!("+refs/heads/*:refs/remotes/{name}/*"),
+        &format!("+refs/tags/*:refs/remotes/{name}/tags/*"),
     ])?;
     if output.status.success() {
         Ok(())
     } else {
         Err(format!(
-            "cannot read the tags of {remote}: {}",
+            "cannot read the tags of {source}: {}",
             String::from_utf8_lossy(&output.stderr).trim()
         ))
     }

@@ -27,6 +27,7 @@ clap = { version = "4.5", features = ["derive", "string"] }
 conventions = { package = "weforge-conventions", version = "0.1.0-dev", path = "crates/conventions" }
 getrandom = "0.3"
 git2 = { version = "0.21", default-features = false }
+observatory = { path = "crates/observatory" }
 radicle = { version = "0.25.1", default-features = false }
 registry = { path = "crates/registry" }
 registry-api = { package = "weforge-registry-api", version = "0.1.0-dev", path = "crates/registry-api" }

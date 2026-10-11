@@ -97,7 +97,7 @@ fn run_tag(
     }
     let remote = tags::remote_of(main)
         .ok_or_else(|| refuse(format!("{main} is not a remote's branch, such as rad/main")))?;
-    tags::fetch(git, remote).map_err(refuse)?;
+    tags::fetch(git, remote, remote).map_err(refuse)?;
     let commit = git
         .text(&[
             "rev-parse",

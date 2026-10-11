@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 
+mod check_seed;
 mod check_versions;
 mod git;
 mod inputs;
@@ -50,6 +51,7 @@ where
         return Err(concat!(
             "usage: cargo xtask qualify --rad-bin PATH --httpd-bin PATH, ",
             "cargo xtask check-macos, cargo xtask check-publish [--build] [--offline], ",
+            "cargo xtask check-seed [--url ORIGIN] [--rid RID] [--stats URL] [--expect registry-X.Y.Z], ",
             "cargo xtask check-versions [--main REF], ",
             "cargo xtask tag [--commit COMMIT] [--main REF], ",
             "or cargo xtask registry-native [TEST ARGUMENTS]"
@@ -632,6 +634,9 @@ fn main() -> ExitCode {
         Some(command) if command == OsStr::new("check-macos") => return macos::check(arguments),
         Some(command) if command == OsStr::new("check-publish") => {
             return publish::check(arguments);
+        }
+        Some(command) if command == OsStr::new("check-seed") => {
+            return check_seed::check(arguments);
         }
         Some(command) if command == OsStr::new("check-versions") => {
             return check_versions::check(arguments);

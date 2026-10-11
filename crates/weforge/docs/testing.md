@@ -24,6 +24,24 @@ included, for macOS on Apple Silicon, as
 compiles the macOS code and never runs it: the command has never been run or
 qualified on macOS.
 
+## The seam with the seed
+
+The command and the seed meet at the
+[registry API contract](../../../contracts/registry-api.md), and each side
+is tested against it rather than against the other side's deployment.
+`tests/registry_contract.rs` runs the client's own transport and
+classifiers against the registry's own router on loopback, so drift between
+the two fails in the default suite. `weforge-registry-api`'s `tests/v1.rs`
+holds both sides to the v1 baseline's fixtures, and
+`cargo xtask check-versions` keeps those fixtures unchanged once they are on
+`main`. The deployed seed is checked read-only after every deployment with
+`cargo xtask check-seed`, which the
+[registry guide](../../../docs/registry.md#upgrade) describes: by default
+the seed at `https://seed.weforge.build` and the stats document at
+`https://weforge.build/stats.json`, which `--url` and `--stats` change.
+There is no staging seed, and there are no client-side test nodes: Radicle
+itself is not this repository's to test.
+
 ## Native suites
 
 Two native suites cover the command: [tests/native.rs](../tests/native.rs)

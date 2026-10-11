@@ -356,6 +356,31 @@ fn tag_defect(git: &Git, package: &Package, tag: &Tag) -> Result<Option<String>,
     }))
 }
 
+/// `package`'s release tag at `version`, as `check-versions` and `tag`
+/// accept one: read locally and from `remote`'s fetched tags with no
+/// disagreement between the two, annotated, and on a commit whose manifest
+/// carries `version`. Whatever checks a deployment against a release uses
+/// this, after fetching the tags.
+pub(crate) fn release_tag(
+    git: &Git,
+    remote: Option<&str>,
+    package: &Package,
+    version: Version,
+) -> Result<Tag, String> {
+    let name = tags::tag_name(&package.name, version);
+    let tag = tags::package_tags(git, remote, &package.name)?
+        .into_iter()
+        .find(|tag| tag.version == version)
+        .ok_or_else(|| match remote {
+            Some(remote) => format!("there is no tag {name}, locally or fetched from {remote}"),
+            None => format!("there is no tag {name}"),
+        })?;
+    match tag_defect(git, package, &tag)? {
+        Some(defect) => Err(defect),
+        None => Ok(tag),
+    }
+}
+
 /// `package`'s version in its manifest at `commit`.
 pub(crate) fn version_at(
     git: &Git,
@@ -399,9 +424,10 @@ fn fixture_defects(git: &Git, main: &str) -> Result<Vec<String>, String> {
 mod tests {
     use std::path::{Component, Path, PathBuf};
 
-    use super::{FIXTURES, defects, local_patch, packages, parse};
+    use super::{FIXTURES, defects, local_patch, packages, parse, release_tag};
     use crate::inputs::{Package, Side};
     use crate::testing::Repo;
+    use crate::versions::Version;
 
     fn app() -> Package {
         Package {
@@ -533,6 +559,33 @@ mod tests {
                  not 0.1.0"
             )
         );
+    }
+
+    #[test]
+    fn a_release_tag_resolves_only_when_check_versions_would_accept_it() {
+        let repo = Repo::new();
+        let unreleased = repo.workspace();
+        repo.set_version("crates/app", "0.1.0");
+        let release = repo.commit("release app 0.1.0");
+        repo.push_main();
+        let version = Version::parse("0.1.0").unwrap();
+        let resolve = || release_tag(&repo.handle(), Some("rad"), &app(), version);
+        assert_eq!(
+            resolve().unwrap_err(),
+            "there is no tag app-0.1.0, locally or fetched from rad"
+        );
+        repo.lightweight_tag("app-0.1.0", &release);
+        assert!(resolve().unwrap_err().contains("is a lightweight tag"));
+        repo.git(&["tag", "--delete", "app-0.1.0"]);
+        repo.tag("app-0.1.0", &unreleased);
+        assert!(resolve().unwrap_err().contains("says 0.1.0-dev, not 0.1.0"));
+        repo.git(&["tag", "--delete", "app-0.1.0"]);
+        repo.tag("app-0.1.0", &release);
+        assert_eq!(resolve().unwrap().commit, release);
+        repo.push_tag("app-0.1.0");
+        repo.git(&["tag", "--delete", "app-0.1.0"]);
+        repo.tag("app-0.1.0", &unreleased);
+        assert!(resolve().unwrap_err().contains("one of them is wrong"));
     }
 
     #[test]
