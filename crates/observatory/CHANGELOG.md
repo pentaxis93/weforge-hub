@@ -7,7 +7,7 @@ version.
 
 ## 0.1.0
 
-Not yet released.
+2026-10-12.
 
 - `stats`: counts the identities, repositories, issues, commits, patches and
   releases of the registered repositories and publishes them as one JSON

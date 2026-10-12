@@ -8,7 +8,7 @@ version. The wire contract, `weforge-registry-v1`, evolves by its own rule.
 
 ## 0.1.0
 
-Not yet released.
+2026-10-12.
 
 - The ledger of registered repositories, and the commands that change and
   read it: `add`, `remove`, `status`, `reconcile`, `restore`, `work` and
@@ -17,6 +17,6 @@ Not yet released.
   reverse proxy.
 - `GET /registry`: the discovery document, which names the build and every
   wire contract the service serves.
-- An audit line for every add and remove, whichever path it came through,
-  naming the client's address and `User-Agent`.
+- An audit line for every add and remove, from the commands or the API; a
+  request through the API also names the client's address and `User-Agent`.
 - `--version`: the version line, with the commit the build came from.

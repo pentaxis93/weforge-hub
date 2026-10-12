@@ -5,11 +5,11 @@ command, published to [crates.io](https://crates.io), and the seed's
 `registry` and `observatory`, deployed to the seed by WeForge Operations.
 Every release follows one of the procedures below, and each makes a tag.
 
-**Nothing has been released yet.** No tag exists, the crates.io procedure
-has not been run, and the seed runs an untagged revision. Two parts of the
-crates.io procedure were rehearsed on 2026-10-03: the checks run from a
-clean checkout under [Before any release](#before-any-release), and
-[the clean build](#the-clean-build).
+**The command has not been released.** The crates.io procedure has not
+been run; two parts of it were rehearsed on 2026-10-03: the checks run from
+a clean checkout under [Before any release](#before-any-release), and
+[the clean build](#the-clean-build). The seed's programs are released by
+their own procedure, and their tags and changelogs record each release.
 
 ## Three kinds of version
 
@@ -385,7 +385,7 @@ These passages change in the release's own patch, before the upload:
 | Each crate's `CHANGELOG.md` | "Not yet released." under 0.1.0. | The release date. |
 | [`README.md`](../README.md) | "Until the command's first release, build it from this repository …" and "The command has not yet been released." | "Install it with `cargo install --locked weforge`. The client README's Install section lists what the build needs.", keeping the link to that section, and remove the second sentence. |
 | [`AGENTS.md`](../AGENTS.md) | "…which has not yet been run." | The date of the first release. |
-| This guide | "Nothing has been released yet" and its paragraph. | The versions released, with their dates. |
+| This guide | "The command has not been released." and the rest of its paragraph about the crates.io procedure. | The command's first release, with its date. |
 
 The Install section's launch command:
 
