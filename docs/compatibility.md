@@ -1,9 +1,8 @@
-# Compatibility and release qualification
+# Compatibility
 
-The workspace supports the pinned Radicle environment below. Release
-qualification ties test results to a clean Git tree and an installed service
-boundary; a successful build or default developer suite does not establish
-that boundary.
+The workspace supports the pinned Radicle environment below. Its Radicle and
+HTTPD binaries come from the [pinned public archives](#pinned-public-prerequisites),
+verified as that section describes.
 
 ## Supported environment
 
@@ -61,7 +60,7 @@ CLI, or node version; matching a version string alone is insufficient.
 
 ## Pinned public prerequisites
 
-The release qualification accepts only these versions:
+Install the supported Radicle and HTTPD versions only from these archives:
 
 | Component | Public archive | SHA-256 |
 | --- | --- | --- |
@@ -86,120 +85,3 @@ Repeat both checks for the HTTPD archive with its independently documented
 signer identity. Compare the complete SHA-256 output with the table above
 before extraction. This procedure intentionally does not copy any deployment's
 signer configuration.
-
-## Release qualification
-
-Qualify the same clean Git tree in a new disposable x86_64 systemd VM for each
-platform in this matrix:
-
-| Distribution | systemd |
-| --- | --- |
-| Fedora 44 | 259 |
-| Debian 12 | 252 |
-
-A seed release qualifies its release patch's head before the merge, as the
-[release guide](release.md#a-seed-release) describes.
-
-The VM must begin without the example node, profile, installed units, or
-service binaries. While it still has network access, install the distribution's
-compiler/build tools, Git, curl, OpenSSH client, and util-linux. Then
-install the Rust 1.98.0 toolchain with rustfmt and clippy. For a rustup
-installation, review the downloaded installer before executing it, let rustup
-verify the toolchain artifacts against the release manifest, and verify the
-selected tools explicitly:
-
-```sh
-curl --proto '=https' --tlsv1.2 -fsS https://sh.rustup.rs -o /tmp/rustup-init.sh
-sudo -H sh /tmp/rustup-init.sh -y --profile minimal --default-toolchain none
-sudo -H /root/.cargo/bin/rustup toolchain install 1.98.0 \
-  --profile minimal --component rustfmt --component clippy
-for tool in cargo rustc rustfmt cargo-clippy clippy-driver rustup; do
-  sudo ln -sf "/root/.cargo/bin/$tool" "/usr/local/bin/$tool"
-done
-rustc --version --verbose
-cargo --version
-rustfmt --version
-cargo clippy --version
-test "$(rustc --version | cut -d' ' -f1-2)" = 'rustc 1.98.0'
-```
-
-Download and verify the pinned Radicle and HTTPD archives using the table and
-signature procedure above. Install their executables at
-`/opt/radicle/bin/{rad,radicle-node,git-remote-rad}` and
-`/opt/radicle-httpd/bin/radicle-httpd`. Use a root-owned checkout in the
-disposable VM because the qualification command runs Cargo and Git as root.
-From that clean checkout, fetch every locked Cargo dependency and build the
-seed's release while egress is still available. The fetch also downloads the
-`weforge` command's dependencies, because the workspace has one lockfile; the
-build selects only the seed's two programs, as qualification's release build
-does:
-
-```sh
-test -z "$(git status --porcelain=v1 --untracked-files=all)"
-sudo -H env CARGO_BUILD_JOBS=2 cargo fetch --locked
-sudo -H env CARGO_BUILD_JOBS=2 cargo build --locked --release -p registry \
-  -p observatory
-```
-
-Remove every IPv4 and IPv6 default route before installing or testing. Verify
-both the routing state and an actual connection failure; a DNS failure alone is
-not the check:
-
-```sh
-while ip -4 route show default | grep -q .; do sudo ip -4 route del default; done
-while ip -6 route show default | grep -q .; do sudo ip -6 route del default; done
-test -z "$(ip -4 route show default)"
-test -z "$(ip -6 route show default)"
-if curl --connect-timeout 5 --max-time 10 https://files.radicle.dev/; then
-  echo 'files.radicle.dev remained reachable after egress removal' >&2
-  exit 1
-fi
-export CARGO_NET_OFFLINE=true
-```
-
-Carry out the installation in [`httpd.md`](httpd.md) verbatim, including the
-unit-verification and service-start blocks. Then run the complete qualifier from
-the clean checkout:
-
-```sh
-sudo env WEFORGE_INSTALL_TEST=1 CARGO_NET_OFFLINE=true \
-  CARGO_BUILD_JOBS=2 CARGO_HOME=/root/.cargo RUSTUP_HOME=/root/.rustup \
-  cargo xtask qualify \
-  --rad-bin /opt/radicle/bin/rad \
-  --httpd-bin /opt/radicle-httpd/bin/radicle-httpd
-```
-
-Qualification runs offline because a freshly started Radicle 1.10.3 node that
-reaches the public network spends tens of seconds on that first contact before
-it answers `config` on its control socket, which exceeds the suite's request
-timeouts. Nothing in the suite needs the network: its repositories stay local
-and HTTPD listens on loopback.
-
-Before testing, the qualifier runs
-`cargo build --locked --offline --release -p registry -p observatory`
-itself, so the release binaries it records come from the tree it qualifies
-rather than from an earlier build. That build selects only the two programs
-the seed installs, the selection whose inputs the
-[release guide](release.md#versions) counts for a release. The
-qualifier's nested Cargo test run, also offline, tests more: every workspace member except the
-`weforge` command, which has its own native suites and release; a unit test
-in `xtask` names them. The one JSON line
-must report `"ok": true`, zero skipped or filtered tests, the full Rust test
-total, the clean `HEAD^{tree}` ID, and distinct evidence for the qualification
-runner, supplied binaries, and installed boundary. That evidence includes the
-Rust toolchain, operating system, architecture, systemd, resolved Radicle and
-HTTPD paths and versions, the paths and SHA-256 digests of the release-built
-`registry` and `observatory`, and the `User=`, `Group=` and `RAD_HOME` the
-installed node runs with, which the installed HTTPD unit must share. Any failed
-release build, failed test, ignored test that did not run, filtered test, dirty
-worktree, missing or divergent installed unit, or version mismatch makes
-qualification fail.
-
-Run the procedure independently on both matrix rows. Together those runs
-establish the workspace behavior against the pinned native binaries and the
-installed HTTPD on both supported service-manager versions: HTTPD runs as part
-of the node, reports it, and serves what the node fetches while HTTPD runs;
-its sandbox keeps it from reading the key file or writing the profile; and the
-host keeps it from reading the running node's memory. This
-clean-VM result is the installation's evidence; a developer test run is not a
-substitute.

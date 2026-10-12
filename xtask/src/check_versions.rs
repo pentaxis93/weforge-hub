@@ -278,7 +278,7 @@ pub(crate) fn defects(git: &Git, packages: &[Package], main: &str) -> Result<Vec
         defects.extend(tags::order_defect(&package.name, version, &tags));
         if version.is_released() && reached(git, package, version, main)? {
             defects.push(format!(
-                "{} {version} is on {main} but not tagged; tag the qualified commit with cargo \
+                "{} {version} is on {main} but not tagged; tag the release commit with cargo \
                  xtask tag, or, if it was tagged, fetch the tags with git fetch {}",
                 package.name,
                 remote.unwrap_or("its remote")
@@ -493,7 +493,7 @@ mod tests {
         repo.push_main();
         assert_eq!(
             one(&repo),
-            "app 0.1.0 is on rad/main but not tagged; tag the qualified commit with \
+            "app 0.1.0 is on rad/main but not tagged; tag the release commit with \
              cargo xtask tag, or, if it was tagged, fetch the tags with git fetch rad"
         );
     }
@@ -512,7 +512,7 @@ mod tests {
         let defects = check(&repo);
         assert_eq!(
             defects[0],
-            "app 0.1.0 is on rad/main but not tagged; tag the qualified commit with \
+            "app 0.1.0 is on rad/main but not tagged; tag the release commit with \
              cargo xtask tag, or, if it was tagged, fetch the tags with git fetch rad"
         );
         // The branch is behind rad/main, so the failure ends by saying so.

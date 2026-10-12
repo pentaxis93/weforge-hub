@@ -35,14 +35,14 @@ to seed and fetch.
 ## Installation
 
 This example targets Radicle 1.10.3 and radicle-httpd 0.28.0 on the
-environments named in [`compatibility.md`](compatibility.md), which also
-describes release qualification. Perform the procedure as root in a disposable
-VM before adapting it to a host. Install the verified Radicle executables as
-`/opt/radicle/bin/{rad,radicle-node,git-remote-rad}` and the verified HTTP
-daemon as `/opt/radicle-httpd/bin/radicle-httpd`.
+[supported environment](compatibility.md#supported-environment). Perform the
+procedure as root in a disposable VM before adapting it to a host. Install the
+Radicle executables as `/opt/radicle/bin/{rad,radicle-node,git-remote-rad}` and
+the HTTP daemon as `/opt/radicle-httpd/bin/radicle-httpd`, each from its
+[pinned archive](compatibility.md#pinned-public-prerequisites), verified as
+that section describes.
 
-The example uses these deliberately non-production values, which the example
-units and the installation test share:
+The example units use these deliberately non-production values:
 
 - `radicle-node-example`, which the node and HTTPD run as;
 - profile `/srv/radicle-example`; and
@@ -99,34 +99,6 @@ A queued systemd start is not proof that a service initialized; also check
 journals. `curl -s http://127.0.0.1:8080/api/v1/node` reports the node's ID
 and `"state": "running"`.
 
-## Installation test
-
-The installation test checks the result: systemd runs the example units,
-unchanged; HTTPD runs with the node's `User=`, `Group=` and `RAD_HOME`; from
-inside HTTPD's own mount namespace, as the node, the private key file is
-unreadable, storage is read-only and the running node's memory cannot be
-opened; HTTPD reports the node; and it serves a repository the node fetches
-from a second, disposable node while HTTPD runs, including a later update. The
-test removes that repository when it finishes.
-
-The test changes the host it runs on, so it is opt-in: an ordinary
-`cargo test -p seed-httpd --test installation` reports it ignored, and a
-selected run refuses to start without `WEFORGE_INSTALL_TEST=1`, root and systemd
-as PID 1. On a clean disposable systemd VM without outbound network access, run
-it before carrying out the installation:
-
-```sh
-sudo env WEFORGE_INSTALL_TEST=1 \
-  CARGO_NET_OFFLINE=true CARGO_BUILD_JOBS=2 \
-  CARGO_HOME=/root/.cargo RUSTUP_HOME=/root/.rustup \
-  cargo test --locked --offline -p seed-httpd --test installation \
-  -- --ignored --exact documented_installation_runs_httpd_as_part_of_the_node
-```
-
-It must fail because the units are not installed. After installation, the same
-command must pass. Release verification treats a skipped installation test as
-a failure.
-
 ## Native test
 
 `cargo test -p seed-httpd --test httpd -- --ignored` runs HTTPD on a
@@ -140,8 +112,8 @@ configuration, and follow the node through a stop and restart.
 For an upgrade, stage the new HTTPD binary and the reviewed units, run
 `systemd-analyze verify`, replace the installed files, run
 `systemctl daemon-reload` and restart HTTPD. Restart the node only when its
-binary or configuration changed. Rehearse the upgrade on the disposable VM,
-whose example layout the installation test checks, before and after.
+binary or configuration changed. Rehearse the upgrade on a disposable VM
+installed from this example before making it on a host.
 
 To remove HTTPD without touching the node or its data:
 

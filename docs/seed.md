@@ -16,8 +16,8 @@ This repository holds the software that runs this on the Radicle seed at
   registry and the seed's storage.
 
 The seed also serves Radicle's read-only HTTP API, radicle-httpd, as part of
-the seed node. HTTPD is Radicle's; this repository documents and tests how the
-seed runs it.
+the seed node. HTTPD is Radicle's; this repository documents how the seed runs
+it and tests HTTPD serving from the node's profile.
 
 This guide is written for operators of a seed like WeForge's. A repository is
 named by its RID, its Radicle repository ID.
@@ -72,26 +72,13 @@ registry operations guide.
 
 ## Development and release state
 
-Run `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, and
-`cargo test` for everyday development. Native and systemd integration tests are
-ignored by default; a passing default suite does not qualify a release.
-[CONTRIBUTING.md](../CONTRIBUTING.md) explains how to select those tests and submit
-a Radicle patch.
+Run the [everyday checks](../CONTRIBUTING.md#everyday-checks) for every change.
+The native tests are ignored by default; the
+[native suites](../CONTRIBUTING.md#native-suites) run them against the pinned
+Radicle binaries. [CONTRIBUTING.md](../CONTRIBUTING.md) also explains how to
+submit a Radicle patch.
 
-The release qualifier builds the seed's programs and runs their complete
-suite: every package except the `weforge` command. The command has not yet been
-released and has a separate release boundary. The qualifier rejects failures,
-skipped or filtered tests, version mismatches, and a dirty checkout:
-
-```sh
-sudo env WEFORGE_INSTALL_TEST=1 CARGO_NET_OFFLINE=true \
-  CARGO_BUILD_JOBS=2 CARGO_HOME=/root/.cargo RUSTUP_HOME=/root/.rustup \
-  cargo xtask qualify \
-  --rad-bin /opt/radicle/bin/rad \
-  --httpd-bin /opt/radicle-httpd/bin/radicle-httpd
-```
-
-Run it only after installing the node and HTTPD in a clean, disposable
-systemd VM as described in [Compatibility and release qualification](compatibility.md).
-Qualification applies to the clean Git tree and environment recorded in its
-JSON evidence; a build alone makes no release claim.
+A release of the seed's programs passes the everyday checks and the native
+suites before its merge. It is then tagged, and WeForge Operations pins the
+tag, deploys it and checks the deployed seed, as the
+[release guide](release.md#a-seed-release) describes.

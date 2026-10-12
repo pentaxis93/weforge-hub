@@ -122,7 +122,7 @@ Git. `cargo xtask check-versions`, one of the
 - a released version is tagged once it is on `main`: the check fails a
   released version without a tag when `main` has the commit that set that
   version, or `main`'s manifest carries it. Before the merge, such as in a
-  patch awaiting qualification, the version needs no tag yet. A clone that
+  release patch still under review, the version needs no tag yet. A clone that
   has not fetched the tags fails here, and the message says to fetch them.
 
 The fixtures are compared where the checked-out branch left `main`. A branch
@@ -132,7 +132,7 @@ so its failures end by saying to rebase onto `main` and check again.
 ## Tags
 
 A release tag is `<package>-<version>`, annotated with the message
-`<package> <version>`, on the commit that was qualified.
+`<package> <version>`, on the `main` commit the release is made from.
 `cargo xtask tag` makes them:
 
 ```sh
@@ -186,13 +186,12 @@ Of `registry` or `observatory`:
 
 1. A patch sets each released program's `X.Y.Z` and dates its changelog
    entry.
-2. Its head is qualified on the VMs, as
-   [release qualification](compatibility.md#release-qualification)
-   describes, before the merge. A fix found there is a new commit in the
-   patch, and the new head is qualified again.
-3. The qualified head is fast-forwarded onto `main`. With it checked out,
-   run `cargo xtask tag --commit <qualified head>`, then the push it
-   prints.
+2. Before the merge, its head passes the
+   [everyday checks](../CONTRIBUTING.md#everyday-checks) and the seed's
+   [native suites](../CONTRIBUTING.md#native-suites). A fix found there is
+   a new commit in the patch, and the new head is checked again.
+3. The checked head is fast-forwarded onto `main`. With it checked out,
+   run `cargo xtask tag --commit <checked head>`, then the push it prints.
 4. WeForge Operations pins each tag with its resolved commit and the
    checksum of each binary it builds, and deploys it.
 5. Ops checks on the host that each deployed program's `--version` names
@@ -327,8 +326,8 @@ stays `weforge`.
 
    then run the `git push rad …` command it prints. It tags each package
    whose version is a released form without a tag, so a later release tags
-   only the crates whose version changed. A tag records the qualified
-   commit, not a finished upload.
+   only the crates whose version changed. A tag records the commit the
+   release is made from, not a finished upload.
 5. From a clean checkout of that tagged commit, the everyday checks and the
    build form of the publish check pass:
 
@@ -406,10 +405,10 @@ and that the command is not.
 Each upload is independent and permanent. If the first or second succeeds
 and a later one fails, the libraries are published without the command,
 which is harmless: nobody depends on them yet. The tags are already made and
-stay where they are, because a tag records the qualified commit, not a
-finished upload. Fix the cause, check out the tagged commit and resume at the
-crate that failed, from the same tag. Do not publish an already published
-version again; Cargo refuses it.
+stay where they are, because a tag records the commit the release is made
+from, not a finished upload. Fix the cause, check out the tagged commit and
+resume at the crate that failed, from the same tag. Do not publish an already
+published version again; Cargo refuses it.
 
 If the fix changes a crate that was already published, that crate needs a
 new version, and so does the command's dependency on it. That is a new

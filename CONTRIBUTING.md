@@ -22,15 +22,15 @@ Contributions to the command should serve the intent in its
 - pseudo-terminals, which the `weforge` command's prompt tests open;
 - util-linux `unshare` with unprivileged user namespaces, or root, for the
   registry's native suite, which mounts the seed profile read-only;
-- the pinned Radicle 1.10.3 CLI and sibling `radicle-node` for native tests;
-- radicle-httpd 0.28.0 for HTTP acceptance; and
-- a disposable x86_64 Linux VM with systemd as PID 1, root access, and
-  util-linux `runuser` and `nsenter` for installation tests.
+- the pinned Radicle 1.10.3 CLI and sibling `radicle-node` for native
+  tests; and
+- radicle-httpd 0.28.0 for HTTP acceptance.
 
-[Compatibility and release qualification](docs/compatibility.md) gives the
-verified archive prerequisites and the supported VM matrix. Use temporary,
-explicit profiles for tests and experiments, with each ledger outside its
-profile. Never point a test at an operator's default profile.
+The [compatibility guide](docs/compatibility.md) gives the supported
+environment and the pinned Radicle and HTTPD archives, with how to verify
+them. Use temporary, explicit profiles for tests and experiments, with each
+ledger outside its profile. Never point a test at an operator's default
+profile.
 
 ## Everyday checks
 
@@ -48,12 +48,11 @@ cargo xtask check-publish
 ```
 
 The default suite covers the seed's libraries, CLI envelopes, reconciliation
-with a scripted node, storage checks and qualification helpers, and the
-`weforge` command's initialization, local environment, Radicle adapter and
-registry client against fake native commands and the `registry` program's own
-router, which catches drift between client and server. Native
-and installation suites are marked ignored so this run needs no live Radicle
-node or systemd installation.
+with a scripted node and storage checks, and the `weforge` command's
+initialization, local environment, Radicle adapter and registry client against
+fake native commands and the `registry` program's own router, which catches
+drift between client and server. Native suites are marked ignored so this run
+needs no live Radicle node.
 
 `cargo xtask check-macos` type-checks and lints the `weforge` command, its
 tests included, for macOS on Apple Silicon (`aarch64-apple-darwin`). The other
@@ -99,13 +98,12 @@ its top heading.
 ## Native suites
 
 Select the pinned binaries explicitly. To run every ignored test of the seed's
-packages except the separate installation test:
+packages:
 
 ```sh
 WEFORGE_RAD_BIN=/opt/radicle/bin/rad \
 WEFORGE_HTTPD_BIN=/opt/radicle-httpd/bin/radicle-httpd \
-  cargo test --workspace --exclude weforge \
-  -- --ignored --skip documented_installation_runs_httpd_as_part_of_the_node
+  cargo test --workspace --exclude weforge -- --ignored
 ```
 
 Each variable names one executable file, and the programs released with it
@@ -117,49 +115,12 @@ handling, and HTTPD serving what its node fetches. Missing or incompatible
 binaries fail an explicitly selected test; they do not silently skip it.
 `radicle-node` must be installed beside the selected `rad`.
 
-The unfiltered `cargo test -- --ignored` also selects the systemd installation
-test, which requires its prepared VM and opt-in environment below, and the
-`weforge` command's native suites, which need their own prerequisites. Those
-suites and their prerequisites are described in the command's
-[testing guide](crates/weforge/docs/testing.md#native-suites). Neither native
-development tests nor the default suite establish release qualification.
-
-## Installation test and qualification
-
-The installation test checks the example node and HTTPD services on the host
-it runs on, and adds and removes a repository there. Run it only as root in a
-disposable systemd VM without outbound network access. Follow the
-[HTTPD installation guide](docs/httpd.md), including its check that the test
-fails before installation and passes afterwards:
-
-```sh
-sudo env WEFORGE_INSTALL_TEST=1 \
-  CARGO_NET_OFFLINE=true CARGO_BUILD_JOBS=2 \
-  CARGO_HOME=/root/.cargo RUSTUP_HOME=/root/.rustup \
-  cargo test --locked --offline -p seed-httpd --test installation \
-  -- --ignored --exact documented_installation_runs_httpd_as_part_of_the_node
-```
-
-Before release, prepare each VM in the
-[qualification matrix](docs/compatibility.md#release-qualification), build the
-release, install the node and HTTPD as documented, and run the seed's complete
-suite through the qualifier from the clean checkout:
-
-```sh
-sudo env WEFORGE_INSTALL_TEST=1 CARGO_NET_OFFLINE=true \
-  CARGO_BUILD_JOBS=2 CARGO_HOME=/root/.cargo RUSTUP_HOME=/root/.rustup \
-  cargo xtask qualify \
-  --rad-bin /opt/radicle/bin/rad \
-  --httpd-bin /opt/radicle-httpd/bin/radicle-httpd
-```
-
-The JSON result must contain `"ok": true` and `"skipped": 0`. Qualification
-builds the release from the clean tree, then records the tree ID, test totals,
-toolchain and host versions, supplied native binaries, the release binaries'
-digests, and the installed node and HTTPD units, which must share the node's
-`User=`, `Group=` and `RAD_HOME`. A failure, ignored or filtered
-test, version mismatch, or dirty tree disqualifies that run. Preserve the output
-with the release evidence for that tree and VM.
+The unfiltered `cargo test -- --ignored` also selects the `weforge` command's
+native suites, which need their own prerequisites. Those suites and their
+prerequisites are described in the command's
+[testing guide](crates/weforge/docs/testing.md#native-suites). A release of the
+seed's programs passes the seed's native suites and the everyday checks before
+its merge, as the [release guide](docs/release.md#a-seed-release) describes.
 
 ## Contract-first changes
 

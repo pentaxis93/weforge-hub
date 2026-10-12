@@ -216,9 +216,8 @@ it. These are all of them:
 | `WEFORGE_HTTPD_BIN` | `radicle-httpd` | |
 | `WEFORGE_REGISTRY_BIN` | `registry` | |
 
-`WEFORGE_INSTALL_TEST=1` opts in to the installation test, which changes
-the host it runs on. `WEFORGE_REGISTRY_CONFIG` is the client's own
-configuration, not a test variable.
+`WEFORGE_REGISTRY_CONFIG` is the client's own configuration, not a test
+variable.
 
 ## A new program
 

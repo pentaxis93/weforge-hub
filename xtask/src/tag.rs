@@ -1,5 +1,5 @@
 //! `cargo xtask tag`: tags each versioned package's released version at the
-//! qualified commit, which must be checked out, after the checks
+//! release commit, which must be checked out, after the checks
 //! `check-versions` makes. It creates every tag or none, never moves or
 //! recreates one, and pushes nothing: it prints the push.
 
@@ -280,7 +280,7 @@ mod tests {
     }
 
     #[test]
-    fn the_qualified_commit_is_tagged_when_it_is_checked_out() {
+    fn the_release_commit_is_tagged_when_it_is_checked_out() {
         let (repo, release) = released();
         repo.write("README.md", "Later.\n");
         let later = repo.commit("later");
