@@ -3070,11 +3070,9 @@ dependencies = [
 name = "weforge"
 version = "0.1.0-dev"
 dependencies = [
- "axum",
  "clap",
  "radicle",
  "registry",
- "registry-core",
  "reqwest",
  "rustix",
  "serde",
@@ -3085,7 +3083,6 @@ dependencies = [
  "tempfile",
  "test-fixture",
  "thiserror",
- "tokio",
  "uuid",
  "weforge-conventions",
  "weforge-registry-api",

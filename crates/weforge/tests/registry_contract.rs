@@ -9,13 +9,9 @@
 //! repository with `git` and settles the ledger directly.
 
 use std::net::SocketAddr;
-use std::str::FromStr as _;
-use std::sync::Arc;
-use std::thread;
 use std::time::{Duration, Instant};
 
-use registry::http::api::{AuditSink, Config, Limits, router};
-use registry::testing::Site;
+use registry::testing::{Site, serve};
 use registry_api::{Action, RepoId, canonical_rid};
 use ssh_key::PrivateKey;
 use ssh_key::private::Ed25519Keypair;
@@ -33,42 +29,6 @@ use weforge::{
 
 /// The seed's public host: the loopback address the client signs for.
 const HOST: &str = "127.0.0.1";
-
-struct Silent;
-
-impl AuditSink for Silent {
-    fn record(&self, _: &str) {}
-}
-
-/// Serve `site` through the registry's router on a loopback port, on a
-/// runtime of its own for the life of the test process.
-fn serve(site: &Site) -> SocketAddr {
-    let listener = std::net::TcpListener::bind((HOST, 0)).unwrap();
-    listener.set_nonblocking(true).unwrap();
-    let address = listener.local_addr().unwrap();
-    let app = router(
-        Config {
-            ledger: site.ledger.clone(),
-            rad_home: site.home.clone(),
-            public_host: registry_core::Host::from_str(HOST).unwrap(),
-            explorer_url: None,
-        },
-        Limits::default(),
-        Arc::new(Silent),
-    );
-    thread::spawn(move || {
-        tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
-            .enable_all()
-            .build()
-            .unwrap()
-            .block_on(async move {
-                let listener = tokio::net::TcpListener::from_std(listener).unwrap();
-                axum::serve(listener, app).await.unwrap();
-            });
-    });
-    address
-}
 
 /// An Ed25519 key that signs as the client's Radicle signer does.
 struct KeySigner(PrivateKey);
@@ -120,7 +80,7 @@ struct Contract {
 impl Contract {
     fn start() -> Self {
         let site = Site::new();
-        let address = serve(&site);
+        let address = serve(&site, HOST);
         let client = Client::new(&config(address, "")).unwrap();
         let temp = tempfile::Builder::new()
             .prefix("wf-contract-")

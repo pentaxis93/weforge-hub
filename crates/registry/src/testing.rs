@@ -1,7 +1,8 @@
 //! A disposable site for tests of the HTTP interface: a profile whose
 //! storage tests fill with crafted repositories, and a fresh ledger beside
-//! it. Another crate's tests use it through the `test-site` feature; it needs
-//! `git`, and no Radicle.
+//! it, and the registry's own router serving it on loopback. Another crate's
+//! tests use it through the `test-site` feature; it needs `git`, and no
+//! Radicle.
 
 #![allow(
     clippy::missing_panics_doc,
@@ -9,11 +10,16 @@
     reason = "a test site reports failure by panicking"
 )]
 
+use std::net::SocketAddr;
 use std::path::PathBuf;
+use std::str::FromStr as _;
+use std::sync::Arc;
 
-use registry_core::Registry;
+use registry_core::{Host, Registry};
 use seed_radicle::{Oid, Rid};
 use test_fixture::{TempDir, git};
+
+use crate::http::api::{AuditSink, Config, Limits, router};
 
 /// A profile with empty storage and a fresh ledger beside it.
 pub struct Site {
@@ -92,6 +98,47 @@ impl Site {
             .execute(format!("DELETE FROM pending WHERE rid = '{rid}'"))
             .expect("settle pending row");
     }
+}
+
+/// An audit sink that records nothing.
+struct Silent;
+
+impl AuditSink for Silent {
+    fn record(&self, _: &str) {}
+}
+
+/// Serve `site` through the registry's router on a port of the loopback
+/// address `host`, which is also the public host it answers for, on a
+/// runtime of its own for the life of the test process.
+pub fn serve(site: &Site, host: &str) -> SocketAddr {
+    let listener = std::net::TcpListener::bind((host, 0)).expect("bind a loopback port");
+    listener
+        .set_nonblocking(true)
+        .expect("make the listener nonblocking");
+    let address = listener.local_addr().expect("the listener's address");
+    let app = router(
+        Config {
+            ledger: site.ledger.clone(),
+            rad_home: site.home.clone(),
+            public_host: Host::from_str(host).expect("a public host"),
+            explorer_url: None,
+        },
+        Limits::default(),
+        Arc::new(Silent),
+    );
+    std::thread::spawn(move || {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .expect("build a runtime")
+            .block_on(async move {
+                let listener =
+                    tokio::net::TcpListener::from_std(listener).expect("adopt the listener");
+                axum::serve(listener, app).await.expect("serve the router");
+            });
+    });
+    address
 }
 
 #[cfg(test)]
