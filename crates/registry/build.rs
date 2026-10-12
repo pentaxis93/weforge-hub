@@ -9,7 +9,6 @@ fn main() {
         "../registry-api",
         "../registry-core",
         "../seed-radicle",
-        "../test-fixture",
         "../../Cargo.toml",
         "../../Cargo.lock",
     ]);

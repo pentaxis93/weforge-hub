@@ -19,8 +19,8 @@ toml.workspace = true
 xz2.workspace = true
 
 [dev-dependencies]
-registry = { workspace = true, features = ["test-site"] }
 registry-core.workspace = true
+registry-testing.workspace = true
 seed-radicle.workspace = true
 
 [lints]

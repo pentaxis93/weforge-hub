@@ -489,7 +489,7 @@ pub(crate) fn check(arguments: impl Iterator<Item = OsString>) -> ExitCode {
 mod tests {
     use std::collections::VecDeque;
 
-    use registry::testing::{Site, serve};
+    use registry_testing::{Site, serve};
     use serde_json::Value;
 
     use super::{Expected, Options, Seed, parse, run};

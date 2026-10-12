@@ -11,8 +11,8 @@
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
-use registry::testing::{Site, serve};
 use registry_api::{Action, RepoId, canonical_rid};
+use registry_testing::{Site, serve};
 use ssh_key::PrivateKey;
 use ssh_key::private::Ed25519Keypair;
 use weforge::{

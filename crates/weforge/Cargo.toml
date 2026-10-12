@@ -39,7 +39,7 @@ test-fixture.workspace = true
 # The registry service runs on Linux only, so its router is built for the
 # contract test there and never for the client's other platforms.
 [target.'cfg(target_os = "linux")'.dev-dependencies]
-registry = { workspace = true, features = ["test-site"] }
+registry-testing.workspace = true
 
 [lints]
 workspace = true

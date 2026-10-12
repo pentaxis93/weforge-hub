@@ -4,6 +4,6 @@
 
 pub mod audit;
 pub mod http;
-#[cfg(any(test, feature = "test-site"))]
-pub mod testing;
+#[cfg(test)]
+mod keys;
 pub mod translate;

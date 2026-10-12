@@ -504,13 +504,14 @@ mod tests {
     use axum::http::{HeaderMap, HeaderValue, Method, Request, StatusCode};
     use registry_api::{Action, Authorization, Challenge, signed_text};
     use registry_core::{ExplorerUrl, Host, Registry};
+    use registry_testing::Site;
     use seed_radicle::{CancellationToken, Nid, Rid};
     use serde_json::{Value, json};
     use ssh_key::PrivateKey;
     use tower::ServiceExt as _;
 
     use super::{AuditSink, Config, Limits, router, user_agent};
-    use crate::testing::{Site, key, nid, sign};
+    use crate::keys::{key, nid, sign};
 
     pub(super) const HOST: &str = "seed.example.com";
     pub(super) const RID: &str = "rad:z6k5SHCkrAeE5ZMJiURaLvBkEN3c";

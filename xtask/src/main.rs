@@ -724,6 +724,7 @@ mod tests {
                 "observatory",
                 "registry",
                 "registry-core",
+                "registry-testing",
                 "seed-httpd",
                 "seed-radicle",
                 "test-fixture",

@@ -706,7 +706,6 @@ mod tests {
                 "crates/registry-api",
                 "crates/registry-core",
                 "crates/seed-radicle",
-                "crates/test-fixture",
             ]
         );
         assert_eq!(inputs("weforge-conventions"), ["crates/conventions"]);
@@ -736,6 +735,7 @@ mod tests {
                 "crates/observatory",
                 "crates/registry-api",
                 "crates/registry-core",
+                "crates/registry-testing",
                 "crates/seed-httpd",
                 "crates/seed-radicle",
                 "crates/test-fixture",

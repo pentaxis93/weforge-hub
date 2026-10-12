@@ -12,10 +12,6 @@ name = "registry"
 path = "src/main.rs"
 doc = false
 
-[features]
-# The `testing` module's site, for other crates' tests of the HTTP interface.
-test-site = ["dep:sqlite", "dep:test-fixture"]
-
 [dependencies]
 axum.workspace = true
 clap.workspace = true
@@ -26,8 +22,6 @@ registry-api.workspace = true
 seed-radicle.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-sqlite = { workspace = true, optional = true }
-test-fixture = { workspace = true, optional = true }
 thiserror.workspace = true
 tokio.workspace = true
 
@@ -35,6 +29,10 @@ tokio.workspace = true
 conventions.workspace = true
 
 [dev-dependencies]
+# registry-testing builds on this crate's library, so the unit tests meet a
+# second copy of it there; they share its Site only because Site holds no
+# type of this crate.
+registry-testing.workspace = true
 rustix.workspace = true
 sqlite.workspace = true
 ssh-key.workspace = true

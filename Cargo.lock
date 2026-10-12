@@ -1940,6 +1940,7 @@ dependencies = [
  "clap",
  "getrandom 0.3.4",
  "registry-core",
+ "registry-testing",
  "rustix",
  "seed-radicle",
  "serde",
@@ -1964,6 +1965,19 @@ dependencies = [
  "sqlite",
  "thiserror",
  "time",
+]
+
+[[package]]
+name = "registry-testing"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "registry",
+ "registry-core",
+ "seed-radicle",
+ "sqlite",
+ "test-fixture",
+ "tokio",
 ]
 
 [[package]]
@@ -3072,7 +3086,7 @@ version = "0.1.0-dev"
 dependencies = [
  "clap",
  "radicle",
- "registry",
+ "registry-testing",
  "reqwest",
  "rustix",
  "serde",
@@ -3310,8 +3324,8 @@ name = "xtask"
 version = "0.1.0"
 dependencies = [
  "observatory",
- "registry",
  "registry-core",
+ "registry-testing",
  "reqwest",
  "seed-radicle",
  "serde_json",
