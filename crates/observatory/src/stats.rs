@@ -5,7 +5,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use seed_radicle::{CancellationToken, Profile};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
@@ -15,7 +15,7 @@ use crate::Error;
 pub const COUNT_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Current counts over the registered repositories, in display order.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Stats {
     pub identities: usize,
     pub repositories: usize,
@@ -95,6 +95,63 @@ pub fn document(stats: &Stats, generated_at: OffsetDateTime) -> Result<String, E
     Ok(document)
 }
 
+/// A published `stats.json`, as a reader takes it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Published {
+    pub generated_at: OffsetDateTime,
+    pub stats: Stats,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Read {
+    version: u64,
+    generated_at: String,
+    stats: Stats,
+}
+
+/// Read a published `stats.json` as the observatory contract describes
+/// it: `version` 1, `generatedAt` a UTC time written
+/// `YYYY-MM-DDTHH:MM:SSZ`, and `stats` holding every key this version
+/// writes as a non-negative integer. Members and keys a reader does not
+/// know are ignored, as the contract asks.
+///
+/// # Errors
+///
+/// Returns what departs from the contract.
+pub fn read(document: &[u8]) -> Result<Published, String> {
+    let read: Read = serde_json::from_slice(document)
+        .map_err(|error| format!("not a stats document: {error}"))?;
+    if read.version != 1 {
+        return Err(format!("version {} is not 1", read.version));
+    }
+    let malformed = || {
+        format!(
+            "generatedAt {:?} is not YYYY-MM-DDTHH:MM:SSZ",
+            read.generated_at
+        )
+    };
+    // `[year]` also takes a sign, which the contract's exact form has not.
+    let exact = read.generated_at.len() == 20
+        && read.generated_at.as_bytes()[..4]
+            .iter()
+            .all(u8::is_ascii_digit);
+    if !exact {
+        return Err(malformed());
+    }
+    let format = time::format_description::parse_borrowed::<1>(
+        "[year]-[month]-[day]T[hour]:[minute]:[second]Z",
+    )
+    .map_err(|error| error.to_string())?;
+    let generated_at = time::PrimitiveDateTime::parse(&read.generated_at, &format)
+        .map_err(|_| malformed())?
+        .assume_utc();
+    Ok(Published {
+        generated_at,
+        stats: read.stats,
+    })
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
@@ -108,7 +165,7 @@ mod tests {
     use test_fixture::{TempDir, git, identity_storage};
     use time::OffsetDateTime;
 
-    use super::{Stats, collect, document};
+    use super::{Published, Stats, collect, document, read};
     use crate::Error;
 
     const SETTLED: &str = "rad:z6k5SHCkrAeE5ZMJiURaLvBkEN3c";
@@ -292,5 +349,62 @@ mod tests {
             "{\"version\":1,\"generatedAt\":\"2026-09-27T08:05:00Z\",\"stats\":{\"identities\":1,\
              \"repositories\":1,\"issues\":2,\"commits\":4243,\"patches\":20,\"releases\":0}}\n"
         );
+    }
+
+    #[test]
+    fn a_published_document_reads_back_as_written() {
+        let stats = Stats {
+            identities: 1,
+            repositories: 2,
+            issues: 3,
+            commits: 4,
+            patches: 5,
+            releases: 6,
+        };
+        let at = OffsetDateTime::from_unix_timestamp(1_790_000_000).unwrap();
+        let written = document(&stats, at).unwrap();
+        assert_eq!(
+            read(written.as_bytes()).unwrap(),
+            Published {
+                generated_at: at,
+                stats,
+            }
+        );
+    }
+
+    /// A document that departs from the contract in one way only, so each
+    /// rule is seen to hold on its own.
+    #[test]
+    fn each_departure_from_the_contract_is_refused() {
+        let complete = r#"{"version":1,"generatedAt":"2026-09-27T08:05:00Z","stats":{"identities":1,"repositories":1,"issues":2,"commits":90,"patches":20,"releases":0}}"#;
+        assert!(read(complete.as_bytes()).is_ok());
+        let later = complete
+            .replace(r#""releases":0}"#, r#""releases":0,"stars":4}"#)
+            .replace(r#"{"version":1,"#, r#"{"version":1,"note":"x","#);
+        assert!(
+            read(later.as_bytes()).is_ok(),
+            "a reader ignores keys it does not know"
+        );
+        for (from, to) in [
+            (r#""version":1"#, r#""version":2"#),
+            (r#","releases":0"#, ""),
+            (
+                r#""stats":{"identities":1,"repositories":1,"issues":2,"commits":90,"patches":20,"releases":0}"#,
+                r#""stats":{}"#,
+            ),
+            (r#""releases":0"#, r#""releases":-1"#),
+            (r#""releases":0"#, r#""releases":0.5"#),
+            ("2026-09-27T08:05:00Z", "xxxxxxxxxxTxxxxxxxxZ"),
+            ("2026-09-27T08:05:00Z", "2026-13-27T08:05:00Z"),
+            ("2026-09-27T08:05:00Z", "2026-09-27T08:05:00+00:00"),
+            ("2026-09-27T08:05:00Z", "2026-09-27T08:05:00.5Z"),
+            ("2026-09-27T08:05:00Z", "2026-09-27 08:05:00Z"),
+            ("2026-09-27T08:05:00Z", "+2026-09-27T08:05:00Z"),
+            ("2026-09-27T08:05:00Z", "-2026-09-27T08:05:00Z"),
+        ] {
+            let changed = complete.replacen(from, to, 1);
+            assert_ne!(changed, complete, "{from}");
+            assert!(read(changed.as_bytes()).is_err(), "{to}");
+        }
     }
 }
