@@ -30,9 +30,15 @@ const EXPECTED_HTTPD: &str = "radicle-httpd 0.28.0 ";
 const EXPECTED_RUSTC: &str = "rustc 1.98.0 ";
 const INSTALLED_UNIT_DIR: &str = "/etc/systemd/system";
 const INSTALLED_RAD: &str = "/opt/radicle/bin/rad";
-/// The packages qualification builds and tests: the seed's programs and the
-/// code they use. Qualification is a claim about the binaries installed on
-/// the seed; the `weforge` client has its own native suites and release.
+/// The packages the seed's release build selects: the programs installed on
+/// the seed, and nothing else. Cargo unifies features across one build, so
+/// `cargo xtask check-versions` counts what this selection builds, and no
+/// more, as each program's inputs.
+const RELEASE_PACKAGES: [&str; 4] = ["-p", "registry", "-p", "observatory"];
+/// The packages qualification tests: every member but the `weforge` client,
+/// so the seed's programs, the code they use, and the suites and tools around
+/// them. Qualification is a claim about the binaries installed on the seed;
+/// the client has its own native suites and release.
 const QUALIFIED_PACKAGES: [&str; 3] = ["--workspace", "--exclude", "weforge"];
 
 #[derive(Debug, PartialEq, Eq)]
@@ -384,7 +390,7 @@ fn build_release(root: &Path) -> Result<(), String> {
     let output = command_output(
         Command::new(cargo())
             .args(["build", "--locked", "--offline", "--release"])
-            .args(QUALIFIED_PACKAGES)
+            .args(RELEASE_PACKAGES)
             .current_dir(root),
         Duration::from_mins(60),
     )?;

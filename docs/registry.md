@@ -30,11 +30,13 @@ Use the [supported environment](compatibility.md#supported-environment),
 including the reviewed Radicle 1.10.3 CLI/node pair. The registry runs as the
 node does, so the host must keep it out of the running node's memory with
 `kernel.yama.ptrace_scope` of at least 1, as the
-[HTTPD guide](httpd.md#installation) sets. From the checkout, build and install
-the `registry` binary at its stable entry point:
+[HTTPD guide](httpd.md#installation) sets. From the checkout, build both of the
+seed's programs as qualification does, as the
+[seed guide](seed.md#quick-start) explains, and install the `registry`
+binary at its stable entry point:
 
 ```sh
-CARGO_BUILD_JOBS=2 cargo build --locked --release --bin registry
+CARGO_BUILD_JOBS=2 cargo build --locked --release -p registry -p observatory
 sudo install -d -o root -g root -m 0755 /usr/local/libexec/weforge-seed
 sudo install -o root -g root -m 0755 target/release/registry \
   /usr/local/libexec/weforge-seed/registry

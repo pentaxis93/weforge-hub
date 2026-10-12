@@ -77,24 +77,59 @@ fn parse(arguments: impl Iterator<Item = OsString>) -> Result<String, String> {
     Ok(main.unwrap_or_else(|| DEFAULT_MAIN.to_owned()))
 }
 
-/// The members the qualified build leaves out with `--exclude`.
-fn qualified_excludes() -> impl Iterator<Item = &'static str> {
-    crate::QUALIFIED_PACKAGES
+/// The packages the seed's release build selects with `-p`.
+fn release_selection() -> impl Iterator<Item = &'static str> {
+    crate::RELEASE_PACKAGES
         .windows(2)
-        .filter(|pair| pair[0] == "--exclude")
+        .filter(|pair| pair[0] == "-p")
         .map(|pair| pair[1])
+}
+
+/// A package's directory, from its manifest's path in `cargo metadata`.
+fn directory(package: &Value) -> PathBuf {
+    Path::new(package["manifest_path"].as_str().unwrap_or_default())
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_default()
+}
+
+/// The directories of the workspace packages `package` builds from, through
+/// normal and build dependencies, optional ones included, without its own.
+fn builds_from(package: &Value, by_directory: &BTreeMap<PathBuf, &Value>) -> BTreeSet<PathBuf> {
+    let own = directory(package);
+    let mut found = BTreeSet::new();
+    let mut pending = vec![package];
+    while let Some(current) = pending.pop() {
+        for dependency in current["dependencies"].as_array().into_iter().flatten() {
+            let builds_from = dependency["kind"].is_null() || dependency["kind"] == "build";
+            let Some(path) = dependency["path"].as_str().filter(|_| builds_from) else {
+                continue;
+            };
+            let path = PathBuf::from(path);
+            if path != own
+                && found.insert(path.clone())
+                && let Some(&next) = by_directory.get(&path)
+            {
+                pending.push(next);
+            }
+        }
+    }
+    found
 }
 
 /// The versioned packages as `cargo metadata` describes the workspace:
 /// each one's directory, those of the workspace packages it builds from,
 /// through normal and build dependencies, optional ones included, and
-/// those of the other members its release build selects with it.
+/// those of the other packages its release build selects with it.
 ///
 /// A published package has no siblings: whoever builds it from crates.io
 /// builds it alone, as `cargo install` builds the `weforge` client and a
 /// dependent builds a library, and no other member of this workspace
 /// selects its features there. Only the unpublished packages, the seed's
-/// programs, ship from the qualified build of several members.
+/// programs, ship from one build of several packages: the seed's release
+/// build, which selects both programs and builds the workspace packages
+/// they depend on with them. A member outside it, such as `xtask` or a test
+/// crate, is no program's input.
 ///
 /// A root manifest that patches or replaces a dependency with a local path
 /// is refused: those sources would be no package's input.
@@ -118,12 +153,6 @@ pub(crate) fn packages(metadata: &Value) -> Result<Vec<Package>, String> {
     let all = metadata["packages"]
         .as_array()
         .ok_or("cargo metadata lists no packages")?;
-    let directory = |package: &Value| {
-        Path::new(package["manifest_path"].as_str().unwrap_or_default())
-            .parent()
-            .map(Path::to_path_buf)
-            .unwrap_or_default()
-    };
     let relative = |path: &Path| {
         path.strip_prefix(&root)
             .map(|path| path.to_string_lossy().replace('\\', "/"))
@@ -133,12 +162,19 @@ pub(crate) fn packages(metadata: &Value) -> Result<Vec<Package>, String> {
         .iter()
         .map(|package| (directory(package), package))
         .collect();
-    // The members the qualified build, which ships the seed's programs,
-    // selects together.
+    // The seed's release build: the members it selects and the workspace
+    // packages they build from, across all of which Cargo unifies features.
     let mut selected = BTreeSet::new();
-    for package in all {
-        if qualified_excludes().all(|excluded| package["name"] != excluded) {
-            selected.insert(relative(&directory(package))?);
+    for name in release_selection() {
+        let package = all
+            .iter()
+            .find(|package| package["name"] == name)
+            .ok_or_else(|| {
+                format!("the seed's release build selects {name}, which is not a workspace package")
+            })?;
+        selected.insert(relative(&directory(package))?);
+        for path in builds_from(package, &by_directory) {
+            selected.insert(relative(&path)?);
         }
     }
     let published = crate::publish::names();
@@ -149,28 +185,10 @@ pub(crate) fn packages(metadata: &Value) -> Result<Vec<Package>, String> {
                 .iter()
                 .find(|package| package["name"] == *name)
                 .ok_or_else(|| format!("{name} is not a workspace package"))?;
-            let own = directory(package);
-            let mut found = BTreeSet::new();
-            let mut pending = vec![package];
-            while let Some(current) = pending.pop() {
-                for dependency in current["dependencies"].as_array().into_iter().flatten() {
-                    let builds_from = dependency["kind"].is_null() || dependency["kind"] == "build";
-                    let Some(path) = dependency["path"].as_str().filter(|_| builds_from) else {
-                        continue;
-                    };
-                    let path = PathBuf::from(path);
-                    if path != own
-                        && found.insert(path.clone())
-                        && let Some(next) = by_directory.get(&path)
-                    {
-                        pending.push(next);
-                    }
-                }
-            }
-            let dir = relative(&own)?;
+            let dir = relative(&directory(package))?;
             let mut inputs = vec![dir.clone()];
-            for path in &found {
-                inputs.push(relative(path)?);
+            for path in builds_from(package, &by_directory) {
+                inputs.push(relative(&path)?);
             }
             let siblings = if published.contains(name) {
                 Vec::new()
@@ -711,11 +729,12 @@ mod tests {
         assert_eq!(inputs("weforge-conventions"), ["crates/conventions"]);
     }
 
-    /// The qualified build, which ships the seed's programs, selects the
-    /// whole workspace but `weforge`. A published package, the client or a
-    /// library, ships from crates.io and is built alone.
+    /// The seed's release build selects its two programs and builds the
+    /// workspace packages they depend on with them; no other member is in
+    /// it. A published package, the client or a library, ships from
+    /// crates.io and is built alone.
     #[test]
-    fn the_siblings_are_the_other_members_the_qualified_build_selects() {
+    fn the_siblings_are_the_other_packages_of_the_seed_s_release_build() {
         let packages = packages(&workspace_metadata()).unwrap();
         let siblings = |name: &str| {
             packages
@@ -735,20 +754,19 @@ mod tests {
                 "crates/observatory",
                 "crates/registry-api",
                 "crates/registry-core",
-                "crates/registry-testing",
-                "crates/seed-httpd",
                 "crates/seed-radicle",
-                "crates/test-fixture",
-                "xtask",
             ]
         );
-        let observatory = siblings("observatory");
-        assert!(
-            observatory.contains(&"crates/registry".to_owned()),
-            "{observatory:?}"
+        assert_eq!(
+            siblings("observatory"),
+            [
+                "crates/conventions",
+                "crates/registry",
+                "crates/registry-api",
+                "crates/registry-core",
+                "crates/seed-radicle",
+            ]
         );
-        assert!(!observatory.contains(&"crates/observatory".to_owned()));
-        assert!(!observatory.contains(&"crates/weforge".to_owned()));
     }
 
     /// A workspace of the versioned packages, each depending on
@@ -840,6 +858,38 @@ mod tests {
         );
         for published in crate::publish::names() {
             assert_eq!(changed(published), None, "{published}");
+        }
+    }
+
+    /// A member the seed's release build does not reach, as `xtask` and the
+    /// test crates are not, selects no feature of a program.
+    #[test]
+    fn a_member_outside_the_release_build_counts_for_no_program() {
+        let repo = Repo::new();
+        versioned_workspace(&repo);
+        repo.write(
+            "crates/tool/Cargo.toml",
+            "[package]\nname = \"tool\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\
+             publish = false\n\n[dependencies]\nweforge-conventions.workspace = true\n",
+        );
+        repo.write("crates/tool/src/lib.rs", "//! A tool.\n");
+        let base = repo.commit("tool");
+        let packages = packages(&crate::publish::metadata(&repo.work, true).unwrap()).unwrap();
+        repo.replace(
+            "crates/tool/Cargo.toml",
+            "weforge-conventions.workspace = true",
+            "weforge-conventions = { workspace = true, features = [\"build\"] }",
+        );
+        for name in ["registry", "observatory"] {
+            let package = packages
+                .iter()
+                .find(|package| package.name == name)
+                .unwrap();
+            assert_eq!(
+                crate::inputs::changed(&repo.handle(), package, &base, Side::WorkingTree).unwrap(),
+                None,
+                "{name}"
+            );
         }
     }
 

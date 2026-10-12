@@ -131,13 +131,14 @@ disposable VM because the qualification command runs Cargo and Git as root.
 From that clean checkout, fetch every locked Cargo dependency and build the
 seed's release while egress is still available. The fetch also downloads the
 `weforge` command's dependencies, because the workspace has one lockfile; the
-build leaves that package out, as qualification does:
+build selects only the seed's two programs, as qualification's release build
+does:
 
 ```sh
 test -z "$(git status --porcelain=v1 --untracked-files=all)"
 sudo -H env CARGO_BUILD_JOBS=2 cargo fetch --locked
-sudo -H env CARGO_BUILD_JOBS=2 cargo build --locked --release --workspace \
-  --exclude weforge
+sudo -H env CARGO_BUILD_JOBS=2 cargo build --locked --release -p registry \
+  -p observatory
 ```
 
 Remove every IPv4 and IPv6 default route before installing or testing. Verify
@@ -175,12 +176,14 @@ timeouts. Nothing in the suite needs the network: its repositories stay local
 and HTTPD listens on loopback.
 
 Before testing, the qualifier runs
-`cargo build --locked --offline --release --workspace --exclude weforge`
+`cargo build --locked --offline --release -p registry -p observatory`
 itself, so the release binaries it records come from the tree it qualifies
-rather than from an earlier build. Its nested Cargo test run selects the same
-packages and also runs offline. The qualified packages are every workspace
-member except the `weforge` command, which has its own native suites and
-release; a unit test in `xtask` names them. The one JSON line
+rather than from an earlier build. That build selects only the two programs
+the seed installs, the selection whose inputs the
+[release guide](release.md#versions) counts for a release. The
+qualifier's nested Cargo test run, also offline, tests more: every workspace member except the
+`weforge` command, which has its own native suites and release; a unit test
+in `xtask` names them. The one JSON line
 must report `"ok": true`, zero skipped or filtered tests, the full Rust test
 total, the clean `HEAD^{tree}` ID, and distinct evidence for the qualification
 runner, supplied binaries, and installed boundary. That evidence includes the

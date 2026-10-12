@@ -41,10 +41,14 @@ from the repository root:
 
 ```sh
 export CARGO_BUILD_JOBS=2
-cargo build --release --workspace --exclude weforge
+cargo build --release -p registry -p observatory
 ```
 
-The build produces `target/release/registry` and `target/release/observatory`.
+Build exactly these two packages. Cargo unifies the features of a dependency
+across every package in one build, so a wider selection, such as the whole
+workspace, builds binaries from inputs a release does not record; the
+[release guide](release.md#versions) gives the rule. The build produces
+`target/release/registry` and `target/release/observatory`.
 Each program names the commit it was built from:
 `target/release/registry --version` prints `registry 0.1.0-dev (<commit>)`,
 with `-dirty` when the checkout had uncommitted changes to tracked files.
@@ -55,7 +59,7 @@ checkout, and the build records it as given, without `-dirty`, so set it only
 for a source without `.git`:
 
 ```sh
-WEFORGE_COMMIT=<commit> cargo build --release --workspace --exclude weforge
+WEFORGE_COMMIT=<commit> cargo build --release -p registry -p observatory
 ```
 
 Install each under `/usr/local/libexec/weforge-seed` using its matching guide.

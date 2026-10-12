@@ -61,16 +61,23 @@ packages it builds from, its entries in `Cargo.lock`, the root
 `Cargo.toml` (except the `[workspace.dependencies]` entries it does not
 inherit), `.cargo/` and `rust-toolchain.toml`.
 
-The seed builds every member of the workspace but `weforge` in one command,
-`cargo build --workspace --exclude weforge`, and Cargo unifies the features
-of a dependency across the members of one build. So for `registry` and
-`observatory`, which ship from that build, what a package is built from also
-includes the other selected members' tables that choose features
-(`dependencies`, `build-dependencies`, their target-specific forms and
-`features`), and the `[workspace.dependencies]` entries those tables
-inherit. The packages published to crates.io, `weforge` and its two
-libraries, are built alone, by `cargo install` or by a dependent's build,
-and for them those tables do not count.
+The seed's release build selects its two programs and nothing else,
+`cargo build --release -p registry -p observatory`, and Cargo unifies the
+features of a dependency across every package in one build. So for
+`registry` and `observatory`, what a package is built from also includes
+the tables that choose features (`dependencies`, `build-dependencies`,
+their target-specific forms and `features`) of the other program and of
+every workspace package either program builds from, and the
+`[workspace.dependencies]` entries those tables inherit. No other member is
+in that build, so a change to the manifest or sources of `xtask`, a test
+crate or `seed-httpd` touches no release unless it moves a `Cargo.lock` entry
+a program reaches. The build leaves out every package's
+`dev-dependencies`, so a dependency only tests use belongs there: it then
+chooses no feature for a program, though it still counts for its own
+package through that package's manifest and `Cargo.lock` entry. An optional
+dependency counts even when no build enables it. The packages published to crates.io,
+`weforge` and its two libraries, are built alone, by `cargo install` or by
+a dependent's build, and for them those tables do not count.
 
 **Raising.** The first change to a package after its version was tagged
 sets `-dev`: from `0.1.0` to `0.1.1-dev`, or to `0.2.0-dev` when the change

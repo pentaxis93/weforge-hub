@@ -33,11 +33,12 @@ const BUILD_FILES: [&str; 3] = [".cargo", "rust-toolchain.toml", "rust-toolchain
 /// A versioned package: its directory and the directories it builds from,
 /// its own first, relative to the repository root.
 ///
-/// `siblings` are the directories of the other workspace members the build
-/// that ships this package selects alongside it, which unify their
-/// dependencies' features with its own. It is empty for a package built
-/// alone, as every package published to crates.io is: `cargo install`
-/// builds the `weforge` client, and a dependent builds a library.
+/// `siblings` are the directories of the other workspace packages in the
+/// build that ships this package: the members it selects and the workspace
+/// packages they build from, which unify their dependencies' features with
+/// its own. It is empty for a package built alone, as every package
+/// published to crates.io is: `cargo install` builds the `weforge` client,
+/// and a dependent builds a library.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Package {
     pub(crate) name: String,
