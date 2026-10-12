@@ -97,6 +97,9 @@ platform in this matrix:
 | Fedora 44 | 259 |
 | Debian 12 | 252 |
 
+A seed release qualifies its release patch's head before the merge, as the
+[release guide](release.md#a-seed-release) describes.
+
 The VM must begin without the example node, profile, installed units, or
 service binaries. While it still has network access, install the distribution's
 compiler/build tools, Git, curl, OpenSSH client, and util-linux. Then
