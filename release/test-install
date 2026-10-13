@@ -1,0 +1,397 @@
+#!/bin/sh
+# Tests release/install.sh against fake releases on the local file system.
+#
+#   release/test-install                runs every case on this machine
+#   release/test-install --image IMAGE  runs them in a container of IMAGE
+#
+# Needs sh, curl, tar, gzip, sha256sum, ssh-keygen and awk. --image also needs
+# Podman (PODMAN, default podman) and network access to install curl and
+# ssh-keygen in the image. Podman must see this script's temporary directory
+# at the same path: set TMPDIR to a directory both share.
+set -eu
+
+here=$(cd "$(dirname "$0")" && pwd)
+podman=${PODMAN:-podman}
+image=
+case ${1:-} in
+  '') ;;
+  --image) image=${2:?usage: release/test-install [--image IMAGE]} ;;
+  *)
+    echo "usage: release/test-install [--image IMAGE]" >&2
+    exit 2
+    ;;
+esac
+
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+targets="x86_64-unknown-linux-musl aarch64-unknown-linux-musl x86_64-apple-darwin aarch64-apple-darwin"
+passed=0
+failed=0
+script=
+
+# A throwaway key the test copy of install.sh trusts, and a stranger's key
+# it does not.
+ssh-keygen -q -t ed25519 -N '' -C test -f "$work/key"
+ssh-keygen -q -t ed25519 -N '' -C stranger -f "$work/stranger"
+signer="weforge $(cut -d' ' -f1,2 "$work/key.pub")"
+awk -v signer="$signer" '
+  /^# END allowed signers$/ { skip = 0 }
+  !skip { print }
+  /^# BEGIN allowed signers$/ { print signer; skip = 1 }
+' "$here/install.sh" >"$work/install.sh"
+if ! grep -qxF "$signer" "$work/install.sh"; then
+  echo "install.sh has no allowed-signers block to replace" >&2
+  exit 1
+fi
+
+# shim/<system>-<machine>/uname reports that system and machine.
+shim() {
+  mkdir -p "$work/shim/$1-$2"
+  # Expand the argument when the generated uname script runs.
+  # shellcheck disable=SC2016
+  printf '#!/bin/sh\ncase ${1:-} in -m) echo %s ;; *) echo %s ;; esac\n' "$2" "$1" \
+    >"$work/shim/$1-$2/uname"
+  chmod 755 "$work/shim/$1-$2/uname"
+}
+shim Linux x86_64
+shim Linux aarch64
+shim Linux armv7l
+shim Darwin arm64
+shim Darwin x86_64
+shim FreeBSD amd64
+shim MINGW64_NT-10.0-22631 x86_64
+shim MSYS_NT-10.0-22631 x86_64
+shim CYGWIN_NT-10.0-22631 x86_64
+
+# release ROOT VERSION KEY: a release of VERSION under ROOT signed with KEY,
+# whose weforge prints its version and target.
+release() {
+  mkdir -p "$1/$2"
+  for target in $targets; do
+    name=weforge-$2-$target
+    mkdir -p "$work/build/$name"
+    printf '#!/bin/sh\necho "weforge %s (%s)"\n' "$2" "$target" >"$work/build/$name/weforge"
+    chmod 755 "$work/build/$name/weforge"
+    tar -czf "$1/$2/$name.tar.gz" -C "$work/build" "$name"
+    (cd "$1/$2" && sha256sum "$name.tar.gz" >"$name.tar.gz.sha256")
+    rm -f "$1/$2/$name.tar.gz.sig"
+    ssh-keygen -Y sign -n file -f "$3" "$1/$2/$name.tar.gz" 2>/dev/null
+  done
+}
+
+good=$work/good
+release "$good" 0.1.0 "$work/key"
+release "$good" 0.2.0 "$work/key"
+echo 0.2.0 >"$good/latest"
+
+mismatched=$work/mismatched
+cp -R "$good" "$mismatched"
+name=weforge-0.2.0-x86_64-unknown-linux-musl.tar.gz
+tar -czf "$mismatched/0.2.0/$name" -C "$work/build" weforge-0.1.0-x86_64-unknown-linux-musl
+(cd "$mismatched/0.2.0" && sha256sum "$name" >"$name.sha256")
+rm "$mismatched/0.2.0/$name.sig"
+ssh-keygen -Y sign -n file -f "$work/key" "$mismatched/0.2.0/$name" 2>/dev/null
+
+tampered=$work/tampered
+cp -R "$good" "$tampered"
+printf x >>"$tampered/0.2.0/weforge-0.2.0-x86_64-unknown-linux-musl.tar.gz"
+
+strangers=$work/strangers
+release "$strangers" 0.2.0 "$work/stranger"
+echo 0.2.0 >"$strangers/latest"
+
+unsigned=$work/unsigned
+cp -R "$good" "$unsigned"
+rm "$unsigned"/0.2.0/*.sig
+
+# What weforge.build answers for a path no handle covers: the Explorer.
+html=$work/html
+cp -R "$good" "$html"
+printf '<!doctype html>\n<html><body>Explorer</body></html>\n' >"$html/latest"
+
+# Every tool install.sh may use except ssh-keygen.
+mkdir "$work/toolbox"
+for tool in sh env curl tar gzip sha256sum mktemp mkdir cp mv chmod rm cat head tr grep; do
+  ln -s "$(command -v "$tool")" "$work/toolbox/$tool"
+done
+
+if [ -n "$image" ]; then
+  tag=localhost/weforge-install-test:$(printf '%s' "$image" | tr -c 'a-z0-9.' '-')
+  case $image in
+    *alpine*) setup='apk add --no-cache curl openssh-keygen' ;;
+    *fedora*) setup='dnf install -y openssh' ;;
+    *debian* | *ubuntu*)
+      setup='apt-get update && apt-get install -y --no-install-recommends ca-certificates curl openssh-client'
+      ;;
+    *)
+      echo "test-install does not know how to add curl and ssh-keygen to $image" >&2
+      exit 2
+      ;;
+  esac
+  mkdir "$work/context"
+  # shellcheck disable=SC2086
+  printf 'FROM %s\nRUN %s\n' "$image" "$setup" |
+    $podman build -q -t "$tag" -f - "$work/context" >/dev/null
+  base_path=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+else
+  base_path=$PATH
+fi
+
+# fresh NAME: a new home, whose default install directory is $bin.
+fresh() {
+  home=$work/home/$1
+  mkdir -p "$home"
+  bin=$home/.local/bin
+}
+
+# run SHIM ROOT [VARIABLE=VALUE...]: runs install.sh (or $script) in $home,
+# with uname reporting SHIM and releases from ROOT. Leaves its output in $out
+# and its exit status in $status. The command goes through a script file so
+# no value is ever parsed by a shell on the way to a container.
+run() {
+  shim_dir=$work/shim/$1
+  root=$2
+  shift 2
+  {
+    printf "cd '%s'\n" "$(printf '%s' "$home" | sed "s/'/'\\\\''/g")"
+    printf 'exec env -i'
+    for assignment in "HOME=$home" "PATH=$shim_dir:$base_path" "WEFORGE_DOWNLOAD_URL=file://$root" "$@"; do
+      printf " '%s'" "$(printf '%s' "$assignment" | sed "s/'/'\\\\''/g")"
+    done
+    printf " sh '%s'\n" "${script:-$work/install.sh}"
+  } >"$work/run.sh"
+  set +e
+  if [ -n "$image" ]; then
+    # shellcheck disable=SC2086
+    out=$($podman run --rm --network=none -v "$work:$work:Z" "$tag" sh "$work/run.sh" 2>&1)
+  else
+    out=$(sh "$work/run.sh" 2>&1)
+  fi
+  status=$?
+  set -e
+}
+
+# expect DESCRIPTION COMMAND...: one passing case when COMMAND succeeds.
+expect() {
+  description=$1
+  shift
+  if "$@"; then
+    passed=$((passed + 1))
+  else
+    failed=$((failed + 1))
+    printf 'FAIL: %s\n--- output ---\n%s\n--------------\n' "$description" "$out" >&2
+  fi
+}
+succeeded() { [ "$status" -eq 0 ]; }
+refused() { [ "$status" -ne 0 ]; }
+says() {
+  case $out in
+    *"$1"*) return 0 ;;
+  esac
+  return 1
+}
+silent_about() { ! says "$1"; }
+holds() { [ -x "$bin/weforge" ] && grep -qF "weforge $1 ($2)" "$bin/weforge"; }
+empty() { [ -z "$(ls -A "$bin" 2>/dev/null)" ]; }
+only_weforge() { [ "$(ls -A "$bin")" = weforge ]; }
+ends_with() { [ "$(printf '%s\n' "$out" | tail -n 1)" = "$1" ]; }
+
+expect "install.sh ends by calling main" test "$(tail -n 1 "$here/install.sh")" = 'main "$@"'
+
+fresh latest
+run Linux-x86_64 "$good"
+expect "installs the latest release" succeeded
+expect "installs the x86_64 Linux build" holds 0.2.0 x86_64-unknown-linux-musl
+expect "does not warn that the x86_64 Linux build is untested" silent_about "has not been tested"
+expect "says how to put the directory on PATH" says "$bin is not on your PATH"
+expect "ends with the version and the next step" \
+  ends_with "Installed weforge 0.2.0 in $bin. Next, run: weforge init"
+expect "leaves only weforge" only_weforge
+run Linux-x86_64 "$good" WEFORGE_VERSION=0.2.0
+expect "installs the same version again" succeeded
+
+fresh on-path
+run Linux-x86_64 "$good" "PATH=$bin:$work/shim/Linux-x86_64:$base_path"
+expect "installs with the directory on PATH" succeeded
+expect "gives no PATH advice when it is on PATH" silent_about "not on your PATH"
+
+fresh pinned
+run Linux-x86_64 "$good" WEFORGE_VERSION=0.1.0
+expect "installs WEFORGE_VERSION" holds 0.1.0 x86_64-unknown-linux-musl
+run Linux-x86_64 "$good" WEFORGE_VERSION=v0.1.0
+expect "accepts a version with a leading v" succeeded
+run Linux-x86_64 "$good"
+expect "upgrades an earlier install" holds 0.2.0 x86_64-unknown-linux-musl
+
+fresh arm
+run Linux-aarch64 "$good"
+expect "installs the ARM64 Linux build" holds 0.2.0 aarch64-unknown-linux-musl
+expect "says the ARM64 Linux build is untested" says "the ARM64 Linux build has not been tested"
+
+fresh mac-arm
+run Darwin-arm64 "$good"
+expect "installs the Apple Silicon build" holds 0.2.0 aarch64-apple-darwin
+expect "says the macOS build is untested" says "the macOS build has not been tested"
+
+fresh mac-intel
+run Darwin-x86_64 "$good"
+expect "installs the Intel macOS build" holds 0.2.0 x86_64-apple-darwin
+
+for system in MINGW64_NT-10.0-22631 MSYS_NT-10.0-22631 CYGWIN_NT-10.0-22631; do
+  fresh "$system"
+  run "$system-x86_64" "$good"
+  expect "$system: refused" refused
+  expect "$system: points to WSL2" says "Windows is supported through WSL2"
+  expect "$system: installs nothing" empty
+done
+
+fresh freebsd
+run FreeBSD-amd64 "$good"
+expect "FreeBSD: refused" refused
+expect "FreeBSD: says there is no build" says "there is no weforge build for FreeBSD"
+expect "FreeBSD: installs nothing" empty
+
+fresh armv7
+run Linux-armv7l "$good"
+expect "armv7l: refused" refused
+expect "armv7l: says there is no build" says "there is no weforge build for Linux on armv7l"
+expect "armv7l: installs nothing" empty
+
+fresh tampered
+run Linux-x86_64 "$tampered"
+expect "tampered: refused" refused
+expect "tampered: says the checksum differs" says "does not match its checksum"
+expect "tampered: installs nothing" empty
+
+fresh mismatched
+run Linux-x86_64 "$mismatched"
+expect "archive with a different inner version: refused" refused
+expect "archive with a different inner version: names the expected binary" \
+  says "holds no weforge-0.2.0-x86_64-unknown-linux-musl/weforge"
+expect "archive with a different inner version: installs nothing" empty
+
+fresh stranger
+run Linux-x86_64 "$strangers"
+expect "stranger's signature: refused" refused
+expect "stranger's signature: says so" says "is not signed by a weforge maintainer"
+expect "stranger's signature: installs nothing" empty
+
+fresh unsigned
+run Linux-x86_64 "$unsigned"
+expect "unsigned: refused" refused
+expect "unsigned: says the signature could not be downloaded" says "could not download"
+expect "unsigned: installs nothing" empty
+
+fresh unknown-version
+run Linux-x86_64 "$good" WEFORGE_VERSION=9.9.9
+expect "unknown version: refused" refused
+expect "unknown version: says it could not download" says "could not download"
+expect "unknown version: installs nothing" empty
+
+fresh bad-version
+run Linux-x86_64 "$good" WEFORGE_VERSION=0.2
+expect "malformed WEFORGE_VERSION: refused" refused
+expect "malformed WEFORGE_VERSION: says what a version is" says "WEFORGE_VERSION must be a version such as 0.1.0"
+expect "malformed WEFORGE_VERSION: installs nothing" empty
+
+fresh html
+run Linux-x86_64 "$html"
+expect "HTML for latest: refused" refused
+expect "HTML for latest: says latest names no release" says "does not name a release"
+expect "HTML for latest: installs nothing" empty
+
+fresh keep
+run Linux-x86_64 "$good" WEFORGE_VERSION=0.1.0
+run Linux-x86_64 "$tampered"
+expect "failed upgrade: refused" refused
+expect "failed upgrade: keeps the installed version" holds 0.1.0 x86_64-unknown-linux-musl
+expect "failed upgrade: leaves only weforge" only_weforge
+
+fresh spaces
+run Linux-x86_64 "$good" "WEFORGE_INSTALL_DIR=$home/my tools/bin"
+expect "installs into a directory with spaces" test -x "$home/my tools/bin/weforge"
+expect "names that directory in its PATH advice" says "$home/my tools/bin is not on your PATH"
+expect "ends with the directory with spaces" \
+  ends_with "Installed weforge 0.2.0 in $home/my tools/bin. Next, run: weforge init"
+
+fresh relative
+bin=$home/relative/bin
+run Linux-x86_64 "$good" WEFORGE_INSTALL_DIR=relative/bin
+expect "relative directory: installs" holds 0.2.0 x86_64-unknown-linux-musl
+expect "relative directory: gives absolute PATH advice" says "$bin is not on your PATH"
+expect "relative directory: ends with the absolute directory" \
+  ends_with "Installed weforge 0.2.0 in $bin. Next, run: weforge init"
+
+fresh trailing-slash
+run Linux-x86_64 "$good" "WEFORGE_INSTALL_DIR=$bin/" "PATH=$bin:$work/shim/Linux-x86_64:$base_path"
+expect "trailing slash: installs" holds 0.2.0 x86_64-unknown-linux-musl
+expect "trailing slash: recognizes the directory on PATH" silent_about "not on your PATH"
+expect "trailing slash: ends without the slash" \
+  ends_with "Installed weforge 0.2.0 in $bin. Next, run: weforge init"
+
+fresh directory
+mkdir -p "$bin/weforge"
+run Linux-x86_64 "$good"
+expect "weforge is a directory: refused" refused
+expect "weforge is a directory: names the path" says "$bin/weforge is a directory"
+expect "weforge is a directory: keeps the directory" test -d "$bin/weforge"
+expect "weforge is a directory: installs nothing inside it" test -z "$(ls -A "$bin/weforge")"
+expect "weforge is a directory: leaves no staged binary" only_weforge
+
+fresh earlier-on-path
+mkdir -p "$home/old/bin"
+printf '#!/bin/sh\necho old weforge\n' >"$home/old/bin/weforge"
+chmod 755 "$home/old/bin/weforge"
+run Linux-x86_64 "$good" "PATH=$home/old/bin:$bin:$work/shim/Linux-x86_64:$base_path"
+expect "earlier weforge on PATH: installs" holds 0.2.0 x86_64-unknown-linux-musl
+expect "earlier weforge on PATH: gives advice before the final line" \
+  test "$(printf '%s\n' "$out" | tail -n 2 | head -n 1)" = \
+  "$home/old/bin/weforge comes first on PATH. Put $bin before it on PATH."
+expect "earlier weforge on PATH: keeps the final line" \
+  ends_with "Installed weforge 0.2.0 in $bin. Next, run: weforge init"
+
+if [ -z "$image" ]; then
+  fresh interrupted
+  run Linux-x86_64 "$good" WEFORGE_VERSION=0.1.0
+  mkdir "$work/interrupt"
+  # mv sees the staged file, then sends TERM to the installer whose PID is
+  # the staged file's suffix. No timing or background-shell signals needed.
+  cat >"$work/interrupt/mv" <<'EOF'
+#!/bin/sh
+[ -f "$2" ] || exit 1
+kill -s TERM "${2##*.}"
+exit 1
+EOF
+  chmod 755 "$work/interrupt/mv"
+  run Linux-x86_64 "$good" "PATH=$work/interrupt:$work/shim/Linux-x86_64:$base_path"
+  expect "TERM after staging: exits through the signal trap" test "$status" -eq 143
+  expect "TERM after staging: keeps the installed version" holds 0.1.0 x86_64-unknown-linux-musl
+  expect "TERM after staging: removes the staged binary" only_weforge
+
+  fresh no-ssh-keygen
+  run Linux-x86_64 "$good" "PATH=$work/shim/Linux-x86_64:$work/toolbox"
+  expect "no ssh-keygen: refused" refused
+  expect "no ssh-keygen: says it is missing" says "ssh-keygen was not found"
+  expect "no ssh-keygen: says how to install OpenSSH" says "openssh"
+  expect "no ssh-keygen: installs nothing" empty
+
+  fresh truncated
+  lines=$(wc -l <"$work/install.sh")
+  cut_short=true
+  n=1
+  while [ "$n" -lt "$lines" ]; do
+    head -n "$n" "$work/install.sh" >"$work/truncated.sh"
+    script=$work/truncated.sh
+    run Linux-x86_64 "$good"
+    script=
+    if ! empty; then
+      cut_short=false
+      echo "a script cut after line $n installed weforge" >&2
+    fi
+    n=$((n + 1))
+  done
+  expect "a script cut short installs nothing" "$cut_short"
+fi
+
+printf '%s passed, %s failed%s\n' "$passed" "$failed" "${image:+ in $image}"
+[ "$failed" -eq 0 ]
