@@ -12,9 +12,8 @@ built-in production endpoint, and native checks exercise the registry with
 disposable nodes. A live run against `seed.weforge.build`, which has served
 the registry since 2026-09-26, has not been made yet.
 
-Publish the command's first installable release to crates.io through the
-[release procedure](../../../docs/release.md). The current command is available
-for local builds and has not been published.
+Publish the command's first release as signed archives on weforge.build through
+[A command release](../../../docs/release.md#a-command-release).
 
 Verify prerequisite installation and node lifecycle on real Ubuntu/Debian
 x86_64 and ARM64 hosts and on WSL2. Login, protected key handling and WSL

@@ -16,8 +16,10 @@ Checks, from the repository root:
     cargo xtask check-publish
 
 Delivery: none from this repository. A change is done once its patch is merged
-to `main`. The seed at `seed.weforge.build` takes a revision when WeForge
-Operations (`rad:z3ndq6bqb61mu7hUwfwFjZDZNJEJb`) pins its release tag, by the
-[seed-release procedure](docs/release.md#a-seed-release). The `weforge` client
-is released to crates.io by the procedure in [docs/release.md](docs/release.md),
-which has not yet been run.
+to `main`; command changes reach users with the next command release. The seed
+at `seed.weforge.build` takes a revision when WeForge Operations
+(`rad:z3ndq6bqb61mu7hUwfwFjZDZNJEJb`) pins its release tag, by the
+[seed-release procedure](docs/release.md#a-seed-release). The `weforge` command
+is built and signed here and published on weforge.build by WeForge Operations,
+by the [command-release procedure](docs/release.md#a-command-release), which
+has not yet been run.

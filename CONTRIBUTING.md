@@ -12,6 +12,7 @@ Contributions to the command should serve the intent in its
 - Rust 1.98.0 with rustfmt and clippy, selected by
   [`rust-toolchain.toml`](rust-toolchain.toml), and a native C build toolchain;
 - Git and a POSIX `sh`;
+- shellcheck and Podman for changes under `release/`;
 - network access to `static.rust-lang.org` for the first run of
   `cargo xtask check-macos`, and a host `ar`, which a native C build toolchain
   provides;
@@ -46,6 +47,9 @@ cargo xtask check-versions
 cargo xtask check-macos
 cargo xtask check-publish
 ```
+
+A change under `release/` also passes the install script's checks in
+[Changing the install script](docs/release.md#changing-the-install-script).
 
 The default suite covers the seed's libraries, CLI envelopes, reconciliation
 with a scripted node and storage checks, and the `weforge` command's

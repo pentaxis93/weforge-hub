@@ -91,6 +91,9 @@ own interfaces and release boundaries. The command has not yet been released.
 | [`registry-testing`](crates/registry-testing/) | The registry's router serving a disposable site, for HTTP tests of the registry, the `weforge` command and `xtask`. |
 | [`xtask`](xtask/) | The `weforge` command's macOS check through `cargo xtask check-macos`, the publish check through `cargo xtask check-publish`, the version check and release tags through `cargo xtask check-versions` and `cargo xtask tag`, the read-only check of a deployed seed through `cargo xtask check-seed`, and the command's native registry suite against this tree's `registry` through `cargo xtask registry-native`. |
 
+[`release/`](release/) holds the command's release build, its install script
+and the script's tests.
+
 To build or work on the command, start with its [README](crates/weforge/README.md).
 The [release guide](docs/release.md) describes how the command and the seed's
 programs are released.
