@@ -1,0 +1,121 @@
+#!/bin/sh
+# Builds and signs the weforge command's release archives.
+#
+#   release/build             the release tagged weforge-<version> at HEAD,
+#                             signed with this machine's Radicle key
+#   release/build --rehearse  any clean HEAD, signed with a throwaway key
+#
+# Writes release/artifacts/weforge-<version>/, or
+# release/artifacts/rehearsal-weforge-<version>/: for each target an archive
+# with its .sha256 and .sig, and install.sh with its .sha256 and .sig.
+# Needs git, podman (PODMAN, default podman), ssh-keygen and sha256sum, and
+# rad for a release. Podman must see the checkout at the same path.
+set -eu
+
+fatal() {
+  echo "fatal: $*" >&2
+  exit 1
+}
+
+mode=release
+case ${1:-} in
+  '') ;;
+  --rehearse) mode=rehearse ;;
+  *)
+    echo "usage: release/build [--rehearse]" >&2
+    exit 2
+    ;;
+esac
+
+cd "$(git rev-parse --show-toplevel)"
+podman=${PODMAN:-podman}
+for tool in git ssh-keygen sha256sum; do
+  command -v "$tool" >/dev/null || fatal "$tool is not installed"
+done
+[ -z "$(git status --porcelain)" ] || fatal "the working tree has uncommitted changes"
+
+export TZ=UTC0 LC_ALL=C
+version=$(sed -n 's/^version = "\(.*\)"$/\1/p' crates/weforge/Cargo.toml | head -n 1)
+commit=$(git rev-parse HEAD)
+epoch=$(git log -1 --pretty=%ct)
+rust=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
+grep -q "^FROM docker.io/library/rust:$rust-alpine" release/Containerfile ||
+  fatal "release/Containerfile does not build with Rust $rust, the version in rust-toolchain.toml"
+
+work=$(mktemp -d)
+container=
+built_image=
+cleanup() {
+  if [ -n "$container" ]; then
+    # shellcheck disable=SC2086
+    $podman rm -f "$container" >/dev/null || :
+  fi
+  if [ -n "$built_image" ]; then
+    # shellcheck disable=SC2086
+    $podman rmi "$built_image" >/dev/null || :
+  fi
+  rm -rf "$work"
+}
+trap cleanup EXIT
+
+if [ "$mode" = release ]; then
+  tag=weforge-$version
+  [ "$(git cat-file -t "$tag" 2>/dev/null)" = tag ] ||
+    fatal "there is no annotated tag $tag; see docs/release.md"
+  [ "$(git rev-parse "$tag^{commit}")" = "$commit" ] ||
+    fatal "HEAD is not $tag; run git checkout $tag"
+  command -v rad >/dev/null || fatal "rad is not installed"
+  key=$(rad path)/keys/radicle
+  [ -f "$key" ] || fatal "there is no Radicle key at $key"
+  awk '/^# BEGIN allowed signers$/ { s = 1; next } /^# END allowed signers$/ { s = 0 } s' \
+    release/install.sh >"$work/allowed_signers"
+  out=$PWD/release/artifacts/weforge-$version
+else
+  key=$work/key
+  ssh-keygen -q -t ed25519 -N '' -C rehearsal -f "$key"
+  printf 'weforge %s\n' "$(cut -d' ' -f1,2 "$key.pub")" >"$work/allowed_signers"
+  out=$PWD/release/artifacts/rehearsal-weforge-$version
+fi
+
+image=localhost/weforge-release:$version
+rm -rf "$out"
+mkdir -p "$out"
+echo "Building weforge $version at $commit"
+git archive --format=tar -o "$work/source.tar" HEAD
+# shellcheck disable=SC2086
+$podman build \
+  --build-arg "SOURCE_DATE_EPOCH=$epoch" \
+  --build-arg "WEFORGE_COMMIT=$commit" \
+  --build-arg "VERSION=$version" \
+  --tag "$image" -f "$PWD/release/Containerfile" - <"$work/source.tar"
+built_image=$image
+# shellcheck disable=SC2086
+container=$($podman create "$image")
+# shellcheck disable=SC2086
+$podman cp "$container:/out/." "$out/"
+# shellcheck disable=SC2086
+$podman rm "$container" >/dev/null
+container=
+# shellcheck disable=SC2086
+$podman rmi "$image" >/dev/null
+built_image=
+cp release/install.sh "$out/install.sh"
+
+cd "$out"
+for file in *.tar.gz install.sh; do
+  sha256sum "$file" >"$file.sha256"
+  rm -f "$file.sig"
+  ssh-keygen -Y sign -n file -f "$key" "$file"
+  ssh-keygen -Y verify -f "$work/allowed_signers" -I weforge -n file \
+    -s "$file.sig" <"$file" >/dev/null ||
+    fatal "the signature on $file does not verify against install.sh's allowed signers"
+done
+
+echo
+cat ./*.sha256
+echo
+if [ "$mode" = release ]; then
+  echo "Release $version is in $out. Hand it to WeForge Operations; see docs/release.md."
+else
+  echo "Rehearsal $version is in $out, signed with a throwaway key. Do not publish it."
+fi
