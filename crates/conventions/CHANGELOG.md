@@ -6,7 +6,7 @@ dependant raises the minor version.
 
 ## 0.1.0
 
-Not yet released.
+2026-10-13.
 
 - `Exit`: the three ordinary exits, 0, 1 and 2.
 - `code::is_kebab`: the form of an error code.

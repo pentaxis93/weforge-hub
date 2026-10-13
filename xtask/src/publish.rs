@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use serde_json::Value;
 
-/// A package this repository publishes to crates.io.
+/// A package covered by the retained publish dry run; nothing is uploaded.
 struct Published {
     name: &'static str,
     /// The directories, each ending in `/`, and the files the package
@@ -23,8 +23,9 @@ struct Published {
     paths: &'static [&'static str],
 }
 
-/// The published packages, each after the ones it depends on, which is the
-/// order of the uploads. A unit test compares the list with the manifests.
+/// The packages whose manifests retain `publish = true`, each after the
+/// ones it depends on for Cargo's dry run. A unit test compares the list
+/// with the manifests.
 const PUBLISHED: [Published; 3] = [
     Published {
         name: "weforge-conventions",

@@ -12,8 +12,8 @@
 //!   the tables in which those others select features: a build of several
 //!   packages unifies each shared dependency's features across all of them,
 //!   so a feature another member adds changes this package's program and
-//!   appears nowhere else. A package published to crates.io, the client or
-//!   a library, is built alone;
+//!   appears nowhere else. The retained packaging rules model the client
+//!   and its libraries, whose manifests carry `publish = true`, as built alone;
 //! - the root `Cargo.toml`, except the `[workspace.dependencies]` entries
 //!   none of those packages inherit; and
 //! - `.cargo/` and the toolchain file.
@@ -36,9 +36,9 @@ const BUILD_FILES: [&str; 3] = [".cargo", "rust-toolchain.toml", "rust-toolchain
 /// `siblings` are the directories of the other workspace packages in the
 /// build that ships this package: the members it selects and the workspace
 /// packages they build from, which unify their dependencies' features with
-/// its own. It is empty for a package built alone, as every package
-/// published to crates.io is: `cargo install` builds the `weforge` client,
-/// and a dependent builds a library.
+/// its own. The retained packaging rules leave it empty for `weforge`
+/// and its libraries, whose manifests carry `publish = true`, modeling
+/// each as a package built alone.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Package {
     pub(crate) name: String,

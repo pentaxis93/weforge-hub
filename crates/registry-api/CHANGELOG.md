@@ -8,7 +8,7 @@ by its own rule.
 
 ## 0.1.0
 
-Not yet released. Speaks `weforge-registry-v1`.
+2026-10-13. Speaks `weforge-registry-v1`.
 
 - The constants and paths of `/registry/v1`.
 - `signed_text`, `sign` and `verify`: the text a client signs and its SSHSIG

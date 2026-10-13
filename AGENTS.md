@@ -21,5 +21,5 @@ at `seed.weforge.build` takes a revision when WeForge Operations
 (`rad:z3ndq6bqb61mu7hUwfwFjZDZNJEJb`) pins its release tag, by the
 [seed-release procedure](docs/release.md#a-seed-release). The `weforge` command
 is built and signed here and published on weforge.build by WeForge Operations,
-by the [command-release procedure](docs/release.md#a-command-release), which
-has not yet been run.
+by the [command-release procedure](docs/release.md#a-command-release),
+first run on 2026-10-13.

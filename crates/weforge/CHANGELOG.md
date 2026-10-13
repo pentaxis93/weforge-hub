@@ -7,7 +7,7 @@ raises the minor version.
 
 ## 0.1.0
 
-Not yet released.
+2026-10-13.
 
 - `weforge init [DIRECTORY]` adds a project to WeForge: it runs
   `git init` and `rad init` where they are missing and registers the

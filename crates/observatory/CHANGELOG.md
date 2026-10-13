@@ -5,6 +5,13 @@ the program: before 1.0, a change that breaks the
 [observatory contract](../../contracts/observatory.md) raises the minor
 version.
 
+## 0.1.1
+
+Not yet released.
+
+- Builds with the 0.1.0 releases of `weforge-conventions` and
+  `weforge-registry-api`.
+
 ## 0.1.0
 
 2026-10-12.

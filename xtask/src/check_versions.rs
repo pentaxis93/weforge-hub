@@ -122,13 +122,12 @@ fn builds_from(package: &Value, by_directory: &BTreeMap<PathBuf, &Value>) -> BTr
 /// through normal and build dependencies, optional ones included, and
 /// those of the other packages its release build selects with it.
 ///
-/// A published package has no siblings: whoever builds it from crates.io
-/// builds it alone, as `cargo install` builds the `weforge` client and a
-/// dependent builds a library, and no other member of this workspace
-/// selects its features there. Only the unpublished packages, the seed's
-/// programs, ship from one build of several packages: the seed's release
-/// build, which selects both programs and builds the workspace packages
-/// they depend on with them. A member outside it, such as `xtask` or a test
+/// The retained packaging rules give packages marked `publish = true`
+/// no siblings, modeling `weforge` and its libraries as built alone with
+/// no other workspace member selecting their features. The seed's programs
+/// ship from one build of several packages: the seed's release build,
+/// which selects both programs and builds the workspace packages they
+/// depend on with them. A member outside it, such as `xtask` or a test
 /// crate, is no program's input.
 ///
 /// A root manifest that patches or replaces a dependency with a local path
@@ -731,8 +730,8 @@ mod tests {
 
     /// The seed's release build selects its two programs and builds the
     /// workspace packages they depend on with them; no other member is in
-    /// it. A published package, the client or a library, ships from
-    /// crates.io and is built alone.
+    /// it. The retained packaging rules model the client and its libraries,
+    /// marked `publish = true`, as built alone.
     #[test]
     fn the_siblings_are_the_other_packages_of_the_seed_s_release_build() {
         let packages = packages(&workspace_metadata()).unwrap();

@@ -83,21 +83,24 @@ registry API's v1 fixtures, `crates/registry-api/tests/v1/`, append-only.
 The [release guide](docs/release.md#versions) gives the rules, and each
 failure names its fix. Pass `--main <ref>` to check against another line.
 
-`cargo xtask check-publish` answers whether `cargo publish` would succeed for
-the three packages this repository publishes to crates.io:
-`weforge-conventions`, `weforge-registry-api` and `weforge`. It uploads
-nothing. It checks each package's metadata and file list, then runs Cargo's
-publish dry run, which reads the crates.io index. Where there is no network,
-`cargo xtask check-publish --offline` works from Cargo's local copy of the
-index. It makes every check but one: it does not resolve the dependencies
-against the live crates.io index. A published package holds its `src/`,
-`README.md`, `CHANGELOG.md` and `LICENSE`, and the command's `assets/` and
-`build.rs`; a new file elsewhere in one of those crates must stay out of its
-manifest's `include` list. The [release guide](docs/release.md) describes the
-check's `--build` form, the version policy and the release procedure. When a
-change alters what a versioned package does (the three published crates,
-`registry` or `observatory`), add it to that package's `CHANGELOG.md`, under
-its top heading.
+`cargo xtask check-publish` is Cargo's publish dry run retained as a
+packaging check for `weforge-conventions`, `weforge-registry-api` and
+`weforge` while weforge issue `6f98ec79`, “Retire the crates.io publishing
+machinery”, is open. WeForge does not publish these packages to crates.io.
+The check uploads nothing. It checks each package's metadata and file list,
+then runs the dry run, which reads the crates.io index. Where there is no
+network, `cargo xtask check-publish --offline` works from Cargo's local copy
+of the index without resolving dependencies against the live index.
+A packaged crate holds its `src/`, `README.md`, `CHANGELOG.md` and `LICENSE`,
+and the command's `assets/` and `build.rs`; a new file elsewhere in one of
+those crates must stay out of its manifest's `include` list. The check's
+`--build` form also builds each package alone from its packaged files.
+The [release guide](docs/release.md#cratesio) explains the retained tooling;
+it also describes the [version policy](docs/release.md#versions) and the
+[release procedure](docs/release.md#a-command-release). When a change alters
+what a versioned package does (`weforge`, `weforge-conventions`,
+`weforge-registry-api`, `registry` or `observatory`), add it to that package's
+`CHANGELOG.md`, under its top heading.
 
 ## Native suites
 

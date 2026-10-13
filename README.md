@@ -49,10 +49,11 @@ there is no Git repository it creates one and waits for the first commit.
 On first use it installs Radicle, creates an identity and starts a local node
 where they are missing. With `--json` it runs without prompts.
 
-Until the command's first release, build it from this repository using the
-client README's [Install section](crates/weforge/README.md#install). In a new
-directory, the first run initializes Git and stops with `initial-commit-required`.
-Create a file and commit it before continuing:
+Install it with `curl -fsSL https://weforge.build/install.sh | sh`; the
+client README's [Install section](crates/weforge/README.md#install) says what
+the script checks and how to build from source. In a new directory, the first
+run initializes Git and stops with `initial-commit-required`. Create a file
+and commit it before continuing:
 
 ```sh
 weforge init my-project
@@ -76,7 +77,7 @@ A coding tool can follow the setup instructions at
 This repository holds WeForge's software: the `weforge` command and the
 programs that run the WeForge seed. They share one Cargo workspace, so a change
 that crosses them is one change. The seed's programs and the command keep their
-own interfaces and release boundaries. The command has not yet been released.
+own interfaces and release boundaries.
 
 | Package | Purpose |
 | --- | --- |

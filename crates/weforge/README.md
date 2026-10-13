@@ -26,15 +26,15 @@ cd existing-project && weforge init
 
 ## Install
 
-`weforge` has not been released yet, so `cargo install weforge` does not work.
-Until the first release, build it from a checkout of its repository,
-`rad:zyT4ocmuv2yx1aT2B9CQVwtVoFzr`. From the repository root:
-
 ```sh
-cargo install --locked --path crates/weforge
+curl -fsSL https://weforge.build/install.sh | sh
 ```
 
-Cargo builds the command and installs it as `~/.cargo/bin/weforge`.
+The script installs `weforge` in `~/.local/bin` after checking the archive's
+checksum and its signature by a delegate of this repository. Builds exist
+for Linux on x86_64 and ARM64 and for macOS; the ARM64 Linux and macOS builds
+are untested. On Windows, use WSL2. To build from a checkout instead, run
+`cargo install --locked --path crates/weforge`, which needs what follows.
 
 The build needs Rust 1.98.0 or later and a C compiler, which builds the C
 libraries the command links. An older Cargo refuses the build and names the
@@ -189,7 +189,7 @@ verification remains open. The macOS code is compile-checked for Apple Silicon
 by `cargo xtask check-macos` and has never been run. Public native checks use a
 loopback registry, disposable identities and foreground seed services. A live
 run against `seed.weforge.build`, which has served the registry since
-2026-09-26, has not been made yet. The command has not been released.
+2026-09-26, has not been made yet.
 
 ## For contributors
 

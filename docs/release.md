@@ -5,10 +5,9 @@ command, published as signed archives on weforge.build, and the seed's
 `registry` and `observatory`, deployed to the seed by WeForge Operations.
 Every release follows one of the procedures below, and each makes a tag.
 
-**The command has not been released.** Its procedure,
-[A command release](#a-command-release), has not been run. The seed's
-programs are released by their own procedure, and their tags and changelogs
-record each release.
+The command's first release is 0.1.0, dated 2026-10-13, by
+[A command release](#a-command-release). The seed's programs are released
+by their own procedure, and their tags and changelogs record each release.
 
 ## Three kinds of version
 
@@ -74,9 +73,10 @@ a program reaches. The build leaves out every package's
 `dev-dependencies`, so a dependency only tests use belongs there: it then
 chooses no feature for a program, though it still counts for its own
 package through that package's manifest and `Cargo.lock` entry. An optional
-dependency counts even when no build enables it. The packages published to crates.io,
-`weforge` and its two libraries, are built alone, by `cargo install` or by
-a dependent's build, and for them those tables do not count.
+dependency counts even when no build enables it. The retained packaging
+rules treat `weforge` and its two libraries, whose manifests carry
+`publish = true`, as packages built alone, so for them those tables do not
+count. This remains until the [crates.io tooling is retired](#cratesio).
 
 **Raising.** The first change to a package after its version was tagged
 sets `-dev`: from `0.1.0` to `0.1.1-dev`, or to `0.2.0-dev` when the change
@@ -234,8 +234,8 @@ curl -fsSL https://weforge.build/install.sh | sh
 This repository builds and signs a release on the build host, which holds a
 delegate's key. WeForge Operations (`rad:z3ndq6bqb61mu7hUwfwFjZDZNJEJb`)
 records each file's checksum and publishes the files on weforge.build. The
-key never leaves the build host. crates.io holds the name only; see
-[Reserving the name on crates.io](#reserving-the-name-on-cratesio).
+key never leaves the build host. WeForge does not use crates.io for
+publication; see [crates.io](#cratesio).
 
 ### What a release contains
 
@@ -400,159 +400,30 @@ released. These passages change in the first release's own patch:
 | --- | --- | --- |
 | [`crates/weforge/README.md`](../crates/weforge/README.md) | The Install section's first paragraph and its command, down to "installs it as `~/.cargo/bin/weforge`". | The install command, then "The script installs `weforge` in `~/.local/bin` after checking the archive's checksum and its signature by a delegate of this repository. Builds exist for Linux on x86_64 and ARM64 and for macOS; the ARM64 Linux and macOS builds are untested. On Windows, use WSL2. To build from a checkout instead, run `cargo install --locked --path crates/weforge`, which needs what follows." The prerequisites and the `--locked` paragraph stay. |
 | [`crates/weforge/README.md`](../crates/weforge/README.md) | "The command has not been released." under "What has been verified". | Remove it, and bring the paragraph's account of the live run up to date. |
-| [`crates/conventions/README.md`](../crates/conventions/README.md) | "It has not been released yet: version 0.1.0 is not on crates.io." | Remove it. |
-| [`crates/registry-api/README.md`](../crates/registry-api/README.md) | "It has not been released yet: version 0.1.0 is not on crates.io." | Remove it. |
+| [`crates/conventions/README.md`](../crates/conventions/README.md) | The publication rationale and "It has not been released yet: version 0.1.0 is not on crates.io." | Say that the crate is internal to WeForge's programs and is not published on crates.io, and that version 0.1.0 is released with the `weforge` command and is not published on crates.io. |
+| [`crates/registry-api/README.md`](../crates/registry-api/README.md) | "It has not been released yet: version 0.1.0 is not on crates.io." | Say that its Rust interface is not yet a public API, and that version 0.1.0 is released with the `weforge` command and is not published on crates.io. |
 | Each crate's `CHANGELOG.md` | "Not yet released." under 0.1.0. | The release date. |
 | [`README.md`](../README.md) | "Until the command's first release, build it from this repository …" and "The command has not yet been released." | "Install it with `curl -fsSL https://weforge.build/install.sh \| sh`; the client README's Install section says what the script checks and how to build from source.", keeping the link to that section, and remove the second sentence. |
 | [`AGENTS.md`](../AGENTS.md) | "…which has not yet been run." | "…first run on" and the release date. |
 | This guide | "**The command has not been released.**" and the rest of its paragraph. | The command's first release, with its date. |
 
-## Reserving the name on crates.io
+## crates.io
 
-Once, at the first release, `weforge` and its two libraries are published to
-[crates.io](https://crates.io) so that nobody else takes the name. They are
-not an install path: no document tells users to run `cargo install weforge`,
-and later versions are not published there.
+WeForge does not publish to crates.io. The command ships as signed archives
+by [A command release](#a-command-release). A one-off publication would go
+stale for anyone using `cargo install`. The conventions library is internal
+to WeForge's programs, and the registry-api library's Rust interface is not
+yet a public API.
 
-### What is published
-
-The reservation publishes three packages, in this order, because a
-published crate may depend only on published crates:
-
-| Order | Package | Directory | What it is |
-| --- | --- | --- | --- |
-| 1 | `weforge-conventions` | `crates/conventions` | The conventions WeForge's programs share. |
-| 2 | `weforge-registry-api` | `crates/registry-api` | The registry API contract in Rust. |
-| 3 | `weforge` | `crates/weforge` | The command. |
-
-Every other package of the workspace keeps `publish = false`. The list is
-`PUBLISHED` in [`xtask/src/publish.rs`](../xtask/src/publish.rs), and a test
-there fails when a manifest and the list disagree.
-
-Each package carries its `src/`, its `README.md`, `CHANGELOG.md` and
-`LICENSE`, and for the command its `assets/` and `build.rs`. Tests, test programs and the
-command's `docs/` stay in the repository. `LICENSE` in each crate directory
-is a symbolic link to the repository's [LICENSE](../LICENSE); Cargo packages
-the text.
-
-### The check
-
-`cargo xtask check-publish` answers whether the publish would succeed from
-this tree. It uploads nothing and needs no crates.io account.
-
-```sh
-cargo xtask check-publish
-```
-
-It checks that each published package allows publication and has a
-description, licence, repository link and README; that its file list is what
-[What is published](#what-is-published) says; and, through Cargo's publish
-dry run, that the packages can be assembled and every dependency resolves.
-Cargo's lines `warning: ignoring test …` and `warning: ignoring example …`
-are expected: they name the targets left out of the package. So is
-`warning: aborting upload due to dry run`.
-
-| Form | What it adds | Needs |
-| --- | --- | --- |
-| `cargo xtask check-publish` | The everyday form. Takes about ten seconds. | Network access to `index.crates.io`. |
-| `cargo xtask check-publish --offline` | Packages without Cargo's dry run, from Cargo's local copy of the index. | No network. The dependencies must already be in Cargo's cache, as they are after any build. |
-| `cargo xtask check-publish --build` | Also builds each package from its packaged files, which catches a source file that reaches outside its crate, and checks that the packaged `weforge --version` names the commit Cargo recorded in the package. | The network, about three minutes at two build jobs from an empty target directory without debug information and longer with it, and about 0.8 GB there without debug information or 2 GB with it. |
-
-Without network access the everyday form fails after three attempts with
-`failed to update registry crates-io`. The `--build` form writes the command
-it built to `debug/weforge` in the target directory, replacing the one an
-ordinary build wrote there, after removing that file so that only the
-packaged build can satisfy the check.
-
-### Before the first release
-
-Once, the owner:
-
-1. signs in to [crates.io](https://crates.io) with a GitHub account;
-2. verifies an email address in the account settings, which crates.io
-   requires before a first publish;
-3. creates an API token there; and
-4. gives it to Cargo on the machine that will publish:
-
-   ```sh
-   cargo login
-   ```
-
-   Cargo asks for the token and stores it in `~/.cargo/credentials.toml`.
-   No other host needs it.
-
-Check that the three names are still free. All three were on 2026-10-03. If
-`weforge` has been taken, the package takes another name and the command
-stays `weforge`.
-
-### The reservation
-
-From the tagged commit of the first release, after the build form of the
-publish check passes (`cargo xtask check-publish --build`), publish the
-three packages in order:
-
-```sh
-cargo publish -p weforge-conventions
-cargo publish -p weforge-registry-api
-cargo publish -p weforge
-```
-
-Cargo returns from each once the package is in the index. If it reports a
-timeout, wait until `cargo search` shows the package before the next
-command. `cargo publish` refuses a tree with uncommitted changes; do not pass
-`--allow-dirty`.
-
-### When a release fails part way
-
-Each upload is independent and permanent. If the first or second succeeds
-and a later one fails, the libraries are published without the command,
-which is harmless: nobody depends on them yet. The tags are already made and
-stay where they are, because a tag records the commit the release is made
-from, not a finished upload. Fix the cause, check out the tagged commit and
-resume at the crate that failed, from the same tag. Do not publish an already
-published version again; Cargo refuses it.
-
-If the fix changes a crate that was already published, that crate needs a
-new version, and so does the command's dependency on it. That is a new
-release, with its own patch and tag, and the one case where a second version
-reaches crates.io: the reservation is complete only once `weforge` itself
-is there.
-
-### Yanking
-
-Yanking a version stops new projects selecting it; projects that already
-have it in a lockfile keep working. The reservation is never replaced, so
-yank only a version that must not be used, such as one published with a
-secret by mistake:
-
-```sh
-cargo yank --version 0.1.0 weforge
-```
-
-`cargo yank --version 0.1.0 --undo weforge` reverses it. Yanking deletes
-nothing: a secret published by mistake stays public and must be revoked.
-
-### The clean build
-
-The nearest rehearsal of a build from crates.io is to build the packages
-on a machine that has only what the client README's Install section lists.
-On 2026-10-03 the build form of the check passed that way in new Fedora 44
-and Debian 12 VMs, and the `weforge` it built answered `--version` and
-`--help`:
-
-| Distribution | Installed beside Rust 1.98.0 |
-| --- | --- |
-| Fedora 44 | `gcc` |
-| Debian 12 | `gcc`, `libc6-dev` |
-
-The command's C dependencies (libgit2, zlib, liblzma, SQLite and ring's
-cryptography) are compiled from sources their crates carry, so the build
-needs a C compiler and no library packages, `make`, CMake or `git`. The
-binary links only the C library and GCC's runtime library, `libgcc_s`.
-
-Repeat the run when a dependency with C code is added or the list of
-supported distributions changes. It does not exercise the download from
-crates.io, which first happens at the release.
+The three packages still carry `publish = true`, and
+`cargo xtask check-publish` remains among the
+[everyday checks](../CONTRIBUTING.md#everyday-checks). It checks package
+metadata and file lists and runs Cargo's publish dry run to resolve
+dependencies, without uploading anything. Its `--build` form also checks
+that each package builds alone from its packaged files; `--offline` uses
+Cargo's local index without the publish dry run. This machinery remains
+until weforge issue `6f98ec79df6b0d1090f72baffd9f03f86988d380`, “Retire the
+crates.io publishing machinery”, retires it.
 
 ## Field tests
 

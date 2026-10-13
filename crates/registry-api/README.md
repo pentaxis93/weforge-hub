@@ -11,8 +11,8 @@ Ed25519 key. The
 is the authority, and this crate implements it.
 
 Two programs use the crate: `registry serve`, the service, and the `weforge`
-command, a client. Use it to write another client of the registry. It has not
-been released yet: version 0.1.0 is not on crates.io.
+command, a client. Its Rust interface is not yet a public API. Version 0.1.0
+is released with the `weforge` command and is not published on crates.io.
 
 ## What the crate holds
 

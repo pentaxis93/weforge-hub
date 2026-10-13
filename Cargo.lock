@@ -1440,7 +1440,7 @@ dependencies = [
 
 [[package]]
 name = "observatory"
-version = "0.1.0"
+version = "0.1.1-dev"
 dependencies = [
  "clap",
  "radicle",
@@ -1934,7 +1934,7 @@ dependencies = [
 
 [[package]]
 name = "registry"
-version = "0.1.0"
+version = "0.1.1-dev"
 dependencies = [
  "axum",
  "clap",
@@ -3082,7 +3082,7 @@ dependencies = [
 
 [[package]]
 name = "weforge"
-version = "0.1.0-dev"
+version = "0.1.0"
 dependencies = [
  "clap",
  "radicle",
@@ -3105,7 +3105,7 @@ dependencies = [
 
 [[package]]
 name = "weforge-conventions"
-version = "0.1.0-dev"
+version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -3115,7 +3115,7 @@ dependencies = [
 
 [[package]]
 name = "weforge-registry-api"
-version = "0.1.0-dev"
+version = "0.1.0"
 dependencies = [
  "base64ct",
  "radicle-core",

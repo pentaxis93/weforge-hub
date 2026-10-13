@@ -25,13 +25,13 @@ publish = false
 axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "tokio"] }
 base64ct = { version = "1.8", features = ["alloc"] }
 clap = { version = "4.5", features = ["derive", "string"] }
-conventions = { package = "weforge-conventions", version = "0.1.0-dev", path = "crates/conventions" }
+conventions = { package = "weforge-conventions", version = "0.1.0", path = "crates/conventions" }
 getrandom = "0.3"
 git2 = { version = "0.21", default-features = false }
 observatory = { path = "crates/observatory" }
 radicle = { version = "0.25.1", default-features = false }
 registry = { path = "crates/registry" }
-registry-api = { package = "weforge-registry-api", version = "0.1.0-dev", path = "crates/registry-api" }
+registry-api = { package = "weforge-registry-api", version = "0.1.0", path = "crates/registry-api" }
 registry-core = { path = "crates/registry-core" }
 registry-testing = { path = "crates/registry-testing" }
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls-native-roots"] }

@@ -4,9 +4,9 @@ The conventions [WeForge](https://weforge.build)'s programs share, as a Rust
 library: how a program ends, what it writes where, the form of an error code,
 what a signal does and how a program names its version.
 
-The crate exists for WeForge's own programs, the `weforge` command and the
-programs that run the WeForge seed. It is published because the `weforge`
-command depends on it. It has not been released yet: version 0.1.0 is not on
+The crate is internal to WeForge's programs, the `weforge` command and the
+programs that run the WeForge seed, and is not published on crates.io.
+Version 0.1.0 is released with the `weforge` command and is not published on
 crates.io.
 
 ## The conventions

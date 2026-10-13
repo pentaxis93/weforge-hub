@@ -1,6 +1,6 @@
 [package]
 name = "weforge-conventions"
-version = "0.1.0-dev"
+version = "0.1.0"
 description = "The conventions WeForge's programs share: how a program ends, what it writes where, the form of an error code, what a signal does and how a program names its version"
 edition.workspace = true
 rust-version.workspace = true
