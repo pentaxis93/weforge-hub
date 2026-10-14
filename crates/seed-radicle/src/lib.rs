@@ -321,6 +321,9 @@ impl Profile {
     }
 
     /// Ask the running node to fetch the repository before the deadline.
+    /// With a `requester`, the fetch prefers that node and is complete once
+    /// its copy has arrived; without one, Radicle chooses the peers and its
+    /// replication target.
     ///
     /// Success means only that `rad sync --fetch` exited successfully. Callers
     /// must perform a later read to establish that a usable copy exists.
@@ -332,6 +335,7 @@ impl Profile {
     pub fn fetch(
         &self,
         rid: &Rid,
+        requester: Option<&Nid>,
         deadline: Instant,
         cancellation: &CancellationToken,
     ) -> Result<(), Error> {
@@ -339,17 +343,21 @@ impl Profile {
         if seconds == 0 {
             return Err(Error::TimedOut);
         }
-        self.run_rad(
-            [
-                "sync",
-                "--fetch",
-                "--timeout",
-                &format!("{seconds}s"),
-                &rid.to_string(),
-            ],
-            deadline,
-            cancellation,
-        )
+        let mut arguments = vec!["sync".to_owned(), "--fetch".to_owned()];
+        if let Some(requester) = requester {
+            arguments.extend([
+                "--seed".to_owned(),
+                requester.to_string(),
+                "--replicas".to_owned(),
+                "1".to_owned(),
+            ]);
+        }
+        arguments.extend([
+            "--timeout".to_owned(),
+            format!("{seconds}s"),
+            rid.to_string(),
+        ]);
+        self.run_rad(arguments, deadline, cancellation)
     }
 
     /// Remove only this profile's literal `storage/<rid>` directory.
@@ -387,12 +395,16 @@ impl Profile {
         contents::read(&self.home, &repository, deadline, cancellation)
     }
 
-    fn run_rad<const N: usize>(
+    fn run_rad<I, S>(
         &self,
-        arguments: [&str; N],
+        arguments: I,
         deadline: Instant,
         cancellation: &CancellationToken,
-    ) -> Result<(), Error> {
+    ) -> Result<(), Error>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<std::ffi::OsStr>,
+    {
         process::run(&self.rad_bin, &self.home, arguments, deadline, cancellation)
     }
 }
@@ -408,7 +420,7 @@ mod tests {
 
     use test_fixture::write_executable;
 
-    use super::{CancellationToken, Error, Profile, Rid, Scope, SeedingPolicy};
+    use super::{CancellationToken, Error, Nid, Profile, Rid, Scope, SeedingPolicy};
 
     static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
 
@@ -633,12 +645,38 @@ mod tests {
             fs::read_to_string(home.join("args")).unwrap(),
             format!("unseed\n{rid}\n")
         );
-        profile.fetch(&rid, deadline(), &cancellation).unwrap();
+        profile
+            .fetch(&rid, None, deadline(), &cancellation)
+            .unwrap();
         let arguments = fs::read_to_string(home.join("args")).unwrap();
         let lines = arguments.lines().collect::<Vec<_>>();
         assert_eq!(lines[0..3], ["sync", "--fetch", "--timeout"]);
         assert!(lines[3].ends_with('s'));
         assert_eq!(lines[4], rid.to_string());
+        assert_eq!(lines.len(), 5);
+        // A verification fetch prefers the requester and is done once that
+        // one copy arrives, instead of waiting for Radicle's three replicas.
+        let requester = Nid::from_str("z6MkrLMdcAhB15W2gjP2KYUrqJjr3VmP3HvpZPw3WcZxUr4t").unwrap();
+        profile
+            .fetch(&rid, Some(&requester), deadline(), &cancellation)
+            .unwrap();
+        let arguments = fs::read_to_string(home.join("args")).unwrap();
+        let lines = arguments.lines().collect::<Vec<_>>();
+        assert_eq!(
+            lines[0..7],
+            [
+                "sync",
+                "--fetch",
+                "--seed",
+                &requester.to_string(),
+                "--replicas",
+                "1",
+                "--timeout"
+            ]
+        );
+        assert!(lines[7].ends_with('s'));
+        assert_eq!(lines[8], rid.to_string());
+        assert_eq!(lines.len(), 9);
         fs::remove_dir_all(home).unwrap();
     }
 

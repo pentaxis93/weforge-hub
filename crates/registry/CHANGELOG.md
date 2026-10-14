@@ -12,6 +12,12 @@ Not yet released.
 
 - Builds with the 0.1.0 releases of `weforge-conventions` and
   `weforge-registry-api`.
+- Verifying an add fetches with `--seed <requester> --replicas 1`, so the
+  fetch is complete once the requester's copy has arrived. It used to inherit
+  Radicle's default of three replicas, and a slow or unreachable third peer
+  could consume the request's whole budget while the requester's copy had
+  arrived seconds in; the client then saw `incomplete` for a registration
+  that completed on the retry a minute later.
 
 ## 0.1.0
 

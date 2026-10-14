@@ -314,8 +314,15 @@ impl Registry {
                         "native policy readback is not allow/all".to_owned(),
                     ));
                 }
+                // Verification needs the requester's copy, so that one fetch
+                // is enough; a restore takes whatever peers Radicle chooses.
                 let fetched = node
-                    .fetch(&request.rid, deadline, cancellation)
+                    .fetch(
+                        &request.rid,
+                        request.requested_by.as_ref(),
+                        deadline,
+                        cancellation,
+                    )
                     .map_err(fetch_error);
                 if step == Step::Restore {
                     if let Err(error) = fetched
@@ -476,6 +483,7 @@ mod tests {
         fn fetch(
             &self,
             _rid: &Rid,
+            _requester: Option<&Nid>,
             _deadline: Instant,
             _cancel: &CancellationToken,
         ) -> Result<(), NodeError> {
@@ -531,6 +539,7 @@ mod tests {
         fn fetch(
             &self,
             rid: &Rid,
+            _requester: Option<&Nid>,
             _deadline: Instant,
             _cancel: &CancellationToken,
         ) -> Result<(), NodeError> {
@@ -574,6 +583,7 @@ mod tests {
         fn fetch(
             &self,
             _rid: &Rid,
+            _requester: Option<&Nid>,
             _deadline: Instant,
             _cancel: &CancellationToken,
         ) -> Result<(), NodeError> {
@@ -636,6 +646,7 @@ mod tests {
         fn fetch(
             &self,
             _rid: &Rid,
+            _requester: Option<&Nid>,
             _deadline: Instant,
             _cancel: &CancellationToken,
         ) -> Result<(), NodeError> {
@@ -664,6 +675,84 @@ mod tests {
         ));
         fs::create_dir(&directory).unwrap();
         directory.join("ledger.sqlite3")
+    }
+
+    /// A node that records which requester each fetch was asked to prefer
+    /// and holds a public identity whose delegate is `delegate`.
+    struct RequesterNode {
+        requesters: Mutex<Vec<Option<Nid>>>,
+        delegate: Nid,
+    }
+
+    impl Identities for RequesterNode {
+        fn identity(&self, _rid: &Rid) -> Result<CanonicalIdentity, NodeError> {
+            Ok(CanonicalIdentity {
+                delegates: vec![self.delegate],
+                visibility: Visibility::Public,
+            })
+        }
+    }
+
+    impl Node for RequesterNode {
+        fn seed(
+            &self,
+            _rid: &Rid,
+            _deadline: Instant,
+            _cancel: &CancellationToken,
+        ) -> Result<(), NodeError> {
+            Ok(())
+        }
+
+        fn policy(&self, rid: &Rid) -> Result<Option<SeedPolicy>, NodeError> {
+            Ok(Some(SeedPolicy {
+                rid: *rid,
+                policy: SeedingPolicy::Allow { scope: Scope::All },
+            }))
+        }
+
+        fn fetch(
+            &self,
+            _rid: &Rid,
+            requester: Option<&Nid>,
+            _deadline: Instant,
+            _cancel: &CancellationToken,
+        ) -> Result<(), NodeError> {
+            self.requesters.lock().unwrap().push(requester.copied());
+            Ok(())
+        }
+
+        fn unseed(
+            &self,
+            _rid: &Rid,
+            _deadline: Instant,
+            _cancel: &CancellationToken,
+        ) -> Result<(), NodeError> {
+            Ok(())
+        }
+
+        fn delete_storage(&self, _rid: &Rid) -> Result<bool, NodeError> {
+            Ok(true)
+        }
+    }
+
+    #[test]
+    fn a_verifying_fetch_prefers_the_requester() {
+        let path = path("requester");
+        let registry = Registry::open(&path).unwrap();
+        let rid = Rid::from_str(RID2).unwrap();
+        let nid = Nid::from_str(NID).unwrap();
+        let cancel = CancellationToken::new();
+        registry.add(&rid, &nid, &cancel).unwrap();
+        let node = RequesterNode {
+            requesters: Mutex::new(Vec::new()),
+            delegate: nid,
+        };
+
+        let report = registry.reconcile(&node, seconds(2), &cancel).unwrap();
+
+        assert_eq!(report.outcomes[0].result, ResultKind::Verified);
+        assert_eq!(*node.requesters.lock().unwrap(), vec![Some(nid)]);
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 
     #[test]
@@ -1004,6 +1093,7 @@ mod tests {
         fn fetch(
             &self,
             rid: &Rid,
+            _requester: Option<&Nid>,
             _deadline: Instant,
             _cancel: &CancellationToken,
         ) -> Result<(), NodeError> {
@@ -1353,6 +1443,7 @@ mod tests {
         fn fetch(
             &self,
             _rid: &Rid,
+            _requester: Option<&Nid>,
             _deadline: Instant,
             _cancel: &CancellationToken,
         ) -> Result<(), NodeError> {
@@ -1442,6 +1533,7 @@ mod tests {
         fn fetch(
             &self,
             _rid: &Rid,
+            _requester: Option<&Nid>,
             deadline: Instant,
             _cancel: &CancellationToken,
         ) -> Result<(), NodeError> {

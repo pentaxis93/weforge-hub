@@ -101,9 +101,11 @@ pub trait Node: Identities {
         cancellation: &CancellationToken,
     ) -> Result<(), NodeError>;
     fn policy(&self, rid: &Rid) -> Result<Option<SeedPolicy>, NodeError>;
+    /// Fetch the repository, preferring `requester` when verifying its add.
     fn fetch(
         &self,
         rid: &Rid,
+        requester: Option<&Nid>,
         deadline: Instant,
         cancellation: &CancellationToken,
     ) -> Result<(), NodeError>;
@@ -139,10 +141,11 @@ impl Node for Profile {
     fn fetch(
         &self,
         rid: &Rid,
+        requester: Option<&Nid>,
         deadline: Instant,
         cancellation: &CancellationToken,
     ) -> Result<(), NodeError> {
-        Profile::fetch(self, rid, deadline, cancellation)
+        Profile::fetch(self, rid, requester, deadline, cancellation)
     }
 
     fn unseed(

@@ -306,8 +306,13 @@ is set, it runs:
 
 ```text
 rad seed --scope all --no-fetch RID
-rad sync --fetch --timeout <remaining>s RID
+rad sync --fetch --seed <requester> --replicas 1 --timeout <remaining>s RID
 ```
+
+The fetch prefers the requester's node and is complete once that one copy
+has arrived: verification reads the copy the requester offers, and waiting
+for Radicle's default of three replicas made a slow or unreachable third
+peer consume the whole budget.
 
 After the fetch, it reads the node's own `refs/rad/id` identity document through
 `radicle` to obtain delegates and visibility. Replacing command-based reads

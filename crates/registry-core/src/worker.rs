@@ -238,7 +238,13 @@ mod tests {
             }))
         }
 
-        fn fetch(&self, rid: &Rid, _: Instant, _: &CancellationToken) -> Result<(), NodeError> {
+        fn fetch(
+            &self,
+            rid: &Rid,
+            _: Option<&Nid>,
+            _: Instant,
+            _: &CancellationToken,
+        ) -> Result<(), NodeError> {
             self.record(rid);
             if self.failing.contains(rid) {
                 std::thread::sleep(self.failure_delay);

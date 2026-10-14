@@ -26,13 +26,16 @@ The registry acts through the selected `rad` binary using these command forms:
 ```text
 rad seed --scope all --no-fetch RID
 rad unseed RID
+rad sync --fetch --seed <requester> --replicas 1 --timeout <remaining>s RID
 rad sync --fetch --timeout <remaining>s RID
 ```
 
+The first `sync` form verifies an add: it prefers the requester's node and
+is complete once that copy has arrived. The second restores a registered
+repository, and leaves peer selection and the replication target to Radicle.
 Each child receives an explicit profile and hardened environment. A sync exit
 of zero does not prove the repository is usable: the reconciler subsequently
-reads its identity and checks delegates and public visibility. Peer selection
-belongs to Radicle; the `registry` program has no caller-selected peer option.
+reads its identity and checks delegates and public visibility.
 Radicle 1.10.3 has no native repository-delete command, so removal safely checks
 and deletes the literal `PROFILE/storage/<RID without rad:>` directory after
 unseeding. Keep the profile dedicated to the registry.
