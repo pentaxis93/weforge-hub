@@ -7,7 +7,7 @@ version.
 
 ## 0.1.1
 
-Not yet released.
+2026-10-14.
 
 - Builds with the 0.1.0 releases of `weforge-conventions` and
   `weforge-registry-api`.
