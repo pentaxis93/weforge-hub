@@ -30,12 +30,14 @@ each previous start, so `stats.json` is at most a few minutes old. It carries
 the counts the [observatory contract](../contracts/observatory.md) defines.
 
 The service mounts the ledger directory and the Radicle profile read-only,
-hides the profile's keys, and may write only the output directory. It can
-create no sockets at all: it needs no network, and it never runs `rad`, so it
-needs no UNIX socket either. Allowing `AF_UNIX` would let it, as the profile's
-owner, connect to the node's control socket and command the node, which the
-read-only profile does not prevent. `UMask=0022` leaves each file readable by
-the web server.
+hides the profile's keys and, on an OSTree host, `/sysroot`, and may write only
+the output directory. It runs in a user namespace of its own, which keeps the
+running node's key and memory out of its reach. It can create no sockets at
+all: it needs no network, and it never runs `rad`, so it needs no UNIX socket
+either. Allowing `AF_UNIX` would let it, as the profile's owner, connect to the
+node's control socket and command the node, which the read-only profile does
+not prevent. Running as the node, it can still signal the node, which a
+restart undoes. `UMask=0022` leaves each file readable by the web server.
 
 ## Serve
 

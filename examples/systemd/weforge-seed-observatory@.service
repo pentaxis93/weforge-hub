@@ -11,6 +11,9 @@ TimeoutStartSec=4min
 UMask=0022
 NoNewPrivileges=true
 PrivateTmp=true
+# Its own user namespace keeps the running node's memory and its view of
+# the private key, /proc/PID/mem and /proc/PID/root, out of reach.
+PrivateUsers=yes
 PrivateDevices=true
 PrivateNetwork=true
 ProtectSystem=strict
@@ -18,6 +21,9 @@ ProtectHome=true
 ReadWritePaths=/var/lib/weforge-seed/observatory
 ReadOnlyPaths=/var/lib/weforge-seed/ledger /var/lib/radicle
 InaccessiblePaths=/var/lib/radicle/keys
+# An OSTree host, such as Fedora CoreOS, also shows the profile under its
+# physical root, /sysroot; the - skips a host without one.
+InaccessiblePaths=-/sysroot
 ProtectKernelTunables=true
 ProtectKernelModules=true
 ProtectControlGroups=true

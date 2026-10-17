@@ -6,7 +6,8 @@ verified as that section describes.
 
 ## Supported environment
 
-- x86_64 Linux with systemd as PID 1;
+- x86_64 Linux with systemd as PID 1 and user namespaces enabled, which the
+  sandboxed services run in;
 - Radicle CLI and node 1.10.3, with `radicle-node` installed beside `rad`;
 - radicle-httpd 0.28.0;
 - Git for the observatory's commit counts, the commit a build from a checkout

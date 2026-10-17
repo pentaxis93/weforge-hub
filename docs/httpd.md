@@ -17,12 +17,21 @@ boundary: it reads whatever the node stores, whatever modes the node gives its
 files, and needs no grants, no Git safe-directory list and no status relay.
 
 Running as the node also gives HTTPD the node's reach on the host, and two
-limits contain it. Its systemd sandbox mounts the profile read-only and hides
-the private key file, so HTTPD reads repositories, configuration and the public
-key but writes nothing to the profile itself. The host's
-`kernel.yama.ptrace_scope` of at least 1 keeps processes that run as the node
-from reading one another's memory, so neither HTTPD nor the registry can take
-the key from the running node.
+limits contain it. The first is the sandbox's mounts: the systemd sandbox
+mounts the profile read-only and masks the private key file, so HTTPD reads
+repositories, configuration and the public key but writes nothing to the
+profile itself. A mask hides a path, not a file. On an OSTree host, such as
+Fedora CoreOS, `/var`, and `/srv` with it, is mounted from the physical root
+at `/sysroot`, where the key appears again, so the unit masks `/sysroot` as
+well.
+
+The second is a user namespace. `PrivateUsers=yes` runs HTTPD in one of its
+own, with the node's account mapped to itself. Its file access is unchanged,
+but the kernel refuses it every ptrace-checked access to processes outside
+that namespace, the node and the worker included. HTTPD therefore cannot open
+the key through the running node's `/proc/PID/root`, the node's own view of
+the filesystem, or read the node's memory through `/proc/PID/mem`. The
+registry and observatory run the same way.
 
 HTTPD reaches the node's control socket, which it needs for the node's status.
 That socket also accepts commands, so a compromised HTTPD could make the node
@@ -54,19 +63,6 @@ in both units. This guide does not configure a firewall, TLS, a reverse proxy,
 backups or repository policy, and it leaves the node listener on TCP 8776 to
 the operator.
 
-Keep processes that run as the node from reading one another's memory. Sysctl
-files apply in file-name order across `/usr/lib/sysctl.d` and `/etc/sysctl.d`,
-and the last setting wins, so name the file to sort after any distribution
-default, such as Fedora's `10-default-yama-scope.conf`, which sets 0. Apply all
-files in their boot order, so that a file which loses shows now rather than at
-the next boot:
-
-```sh
-printf 'kernel.yama.ptrace_scope = 1\n' > /etc/sysctl.d/60-radicle-seed.conf
-sysctl --system
-test "$(sysctl -n kernel.yama.ptrace_scope)" -ge 1
-```
-
 Create `radicle-node-example` and the node's profile, then initialize only that
 profile. This creates the node's key pair and configuration:
 
@@ -97,7 +93,15 @@ systemctl enable --now radicle-httpd.service
 A queued systemd start is not proof that a service initialized; also check
 `systemctl is-active radicle-node.service radicle-httpd.service` and their
 journals. `curl -s http://127.0.0.1:8080/api/v1/node` reports the node's ID
-and `"state": "running"`.
+and `"state": "running"`. HTTPD must run in a user namespace other than the
+host's:
+
+```sh
+pid=$(systemctl show -P MainPID radicle-httpd.service)
+test "$pid" -gt 0 &&
+  test "$(readlink "/proc/$pid/ns/user")" != "$(readlink /proc/1/ns/user)" &&
+  echo 'HTTPD runs in a user namespace of its own'
+```
 
 ## Native test
 

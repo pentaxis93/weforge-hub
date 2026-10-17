@@ -17,10 +17,16 @@ UMask=0077
 LimitNOFILE=65536
 NoNewPrivileges=true
 PrivateTmp=true
+# Its own user namespace keeps the running node's memory and its view of
+# the private key, /proc/PID/mem and /proc/PID/root, out of reach.
+PrivateUsers=yes
 ProtectSystem=strict
 ProtectHome=true
 ReadOnlyPaths=/srv/radicle-example
 InaccessiblePaths=/srv/radicle-example/keys/radicle
+# An OSTree host, such as Fedora CoreOS, also shows the profile under its
+# physical root, /sysroot; the - skips a host without one.
+InaccessiblePaths=-/sysroot
 ProtectKernelTunables=true
 ProtectKernelModules=true
 ProtectControlGroups=true

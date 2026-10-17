@@ -28,11 +28,12 @@ ledger and the command line, and the
 
 Use the [supported environment](compatibility.md#supported-environment),
 including the reviewed Radicle 1.10.3 CLI/node pair. The registry runs as the
-node does, so the host must keep it out of the running node's memory with
-`kernel.yama.ptrace_scope` of at least 1, as the
-[HTTPD guide](httpd.md#installation) sets. From the checkout, build both of the
-seed's programs together, as the [seed guide](seed.md#quick-start) explains,
-and install the `registry` binary at its stable entry point:
+node does, in a user namespace of its own that keeps the running node's key and
+memory out of its reach, as the
+[HTTPD guide](httpd.md#why-httpd-runs-as-part-of-the-node) explains. From the
+checkout, build both of the seed's programs together, as the
+[seed guide](seed.md#quick-start) explains, and install the `registry` binary
+at its stable entry point:
 
 ```sh
 CARGO_BUILD_JOBS=2 cargo build --locked --release -p registry -p observatory
@@ -169,14 +170,16 @@ The service's own first line, which follows systemd's `Started` line, is
 `{"event":"registry-listening",…}`, written once it listens. It names the
 address and the version and commit of the build that is running.
 
-The unit runs as `seed` with the profile read-only, `keys/` inaccessible, and
-write access only to the ledger's directory, `/var/lib/weforge-seed/ledger`,
-which holds the ledger, its rollback journal and the reconcile lock. If your
-ledger lives elsewhere, point both `--ledger` and `ReadWritePaths=` at it. The
-service can reach only localhost, and it can create only IPv4 and IPv6
-sockets. It never runs `rad` and needs no UNIX socket; allowing `AF_UNIX`
-would let it, as the profile's owner, connect to the node's control socket and
-command the node, which the read-only profile does not prevent.
+The unit runs as `seed` in a user namespace of its own, with the profile
+read-only, `keys/` and, on an OSTree host, `/sysroot` inaccessible, and write
+access only to the ledger's directory, `/var/lib/weforge-seed/ledger`, which
+holds the ledger, its rollback journal and the reconcile lock. If your ledger lives elsewhere, point both
+`--ledger` and `ReadWritePaths=` at it. The service can reach only localhost,
+and it can create only IPv4 and IPv6 sockets. It never runs `rad` and needs no
+UNIX socket; allowing `AF_UNIX` would let it, as the profile's owner, connect
+to the node's control socket and command the node, which the read-only profile
+does not prevent. Running as the node, it can still signal the node, which a
+restart undoes.
 
 ## Route it through Caddy
 
