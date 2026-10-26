@@ -101,6 +101,8 @@ programs are released.
 To run a seed like WeForge's, start with [the WeForge seed](docs/seed.md).
 [CONTRIBUTING.md](CONTRIBUTING.md) describes the checks every change passes and
 how to submit a Radicle patch.
+Decisions that bind more than one WeForge repository are recorded in
+[`docs/adr/`](docs/adr/).
 
 The repository is published on Radicle as `rad:zyT4ocmuv2yx1aT2B9CQVwtVoFzr`.
 
