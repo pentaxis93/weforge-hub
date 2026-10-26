@@ -332,6 +332,8 @@ fn signature_verification_rejects_modified_archive_and_unpinned_signer() {
         .and_then(|candidate| fs::canonicalize(candidate).ok())
         .unwrap();
     let processes = weforge::process::Processes::new(temp.path());
+    let failing = temp.path().join("failing-verifier");
+    test_fixture::write_executable(&failing, "#!/bin/sh\nexit 1\n");
 
     tools::verify_signature_with(
         &archive,
@@ -345,7 +347,7 @@ fn signature_verification_rejects_modified_archive_and_unpinned_signer() {
         &archive,
         &signature,
         std::slice::from_ref(&trusted_public),
-        Path::new("/bin/false"),
+        &failing,
         &processes,
     )
     .unwrap_err();

@@ -5,6 +5,14 @@ command: before 1.0, a change that breaks the
 [client contract](https://weforge.build/nodes/seed.weforge.build/rad:zyT4ocmuv2yx1aT2B9CQVwtVoFzr/tree/main/contracts/weforge.md)
 raises the minor version.
 
+## 0.1.1
+
+Not yet released.
+
+- The command is unchanged. Its tests find the system's Git, OpenSSH and
+  shell tools on `PATH`, not in `/usr/bin` and `/bin`, so they pass on hosts
+  such as NixOS that keep nothing there.
+
 ## 0.1.0
 
 2026-10-13.

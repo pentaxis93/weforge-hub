@@ -614,7 +614,10 @@ fn cli_preserves_session_environment_for_user_manager_and_git() {
     let git = bin.join("git");
     test_fixture::write_executable(
         &git,
-        "#!/bin/sh\nif [ \"$1\" != --version ]; then test \"$SSH_AUTH_SOCK\" = /test/agent || exit 73; fi\nexec /usr/bin/git \"$@\"\n",
+        &format!(
+            "#!/bin/sh\nif [ \"$1\" != --version ]; then test \"$SSH_AUTH_SOCK\" = /test/agent || exit 73; fi\nexec {} \"$@\"\n",
+            weforge::report::shell_quote(&test_fixture::system_program("git").to_string_lossy())
+        ),
     );
     let out = f
         .command()
@@ -921,11 +924,10 @@ fn tools_reports_each_tool_and_changes_nothing_on_rerun() {
 }
 
 fn explicit_tool_path(f: &Fixture) -> std::ffi::OsString {
-    std::env::join_paths([
-        f.temp.path().join("weforge-tools"),
-        std::path::PathBuf::from("/usr/bin"),
-        std::path::PathBuf::from("/bin"),
-    ])
+    std::env::join_paths(
+        std::iter::once(f.temp.path().join("weforge-tools"))
+            .chain(test_fixture::system_dirs(f.temp.path())),
+    )
     .unwrap()
 }
 
@@ -950,11 +952,9 @@ fn tools_reports_the_blocking_tool_and_preserves_an_occupied_install_path() {
         .command()
         .env(
             "PATH",
-            std::env::join_paths([
-                radicle.as_path(),
-                std::path::Path::new("/usr/bin"),
-                std::path::Path::new("/bin"),
-            ])
+            std::env::join_paths(
+                std::iter::once(radicle).chain(test_fixture::system_dirs(f.temp.path())),
+            )
             .unwrap(),
         )
         .args(["tools", "--json"])

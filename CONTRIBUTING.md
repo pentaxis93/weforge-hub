@@ -21,6 +21,9 @@ Contributions to the command should serve the intent in its
 - OpenSSH `ssh-keygen` for the registry's signature tests and the `weforge`
   command's identity tests, plus `ssh-agent` for the command's tests;
 - pseudo-terminals, which the `weforge` command's prompt tests open;
+- Git, OpenSSH and the shell utilities, which the suites that keep an
+  installed Radicle out find on `PATH` rather than assume at `/usr/bin` or
+  `/bin`;
 - util-linux `unshare` with unprivileged user namespaces, or root, for the
   registry's native suite, which mounts the seed profile read-only;
 - the pinned Radicle 1.10.3 CLI and sibling `radicle-node` for native

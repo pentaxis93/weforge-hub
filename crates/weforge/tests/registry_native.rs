@@ -143,11 +143,7 @@ fn tools() -> Tools {
         artifact_version.trim()
     );
     for program in ["git", "ssh-keygen"] {
-        assert!(
-            Path::new("/usr/bin").join(program).is_file()
-                || Path::new("/bin").join(program).is_file(),
-            "missing prerequisite: {program} in /usr/bin or /bin"
-        );
+        test_fixture::system_program(program);
     }
     Tools {
         radicle,
@@ -163,12 +159,13 @@ fn free_port() -> u16 {
         .port()
 }
 
-fn search_path(tools: &Tools) -> String {
-    format!(
-        "{}:{}:/usr/bin:/bin",
-        tools.radicle.display(),
-        tools.artifact.display()
+fn search_path(tools: &Tools, scratch: &Path) -> std::ffi::OsString {
+    std::env::join_paths(
+        [tools.radicle.clone(), tools.artifact.clone()]
+            .into_iter()
+            .chain(test_fixture::system_dirs(scratch)),
     )
+    .expect("tool directories join as a PATH")
 }
 
 fn lines_from(stream: impl Read + Send + 'static) -> Arc<Mutex<Vec<String>>> {
@@ -338,7 +335,7 @@ impl Site {
             .env("HOME", &profile.home)
             .env("RAD_HOME", &profile.rad_home)
             .env("RAD_PASSPHRASE", "")
-            .env("PATH", search_path(&self.tools))
+            .env("PATH", search_path(&self.tools, &self.root))
             .stdin(Stdio::null());
         command
     }
@@ -391,7 +388,7 @@ impl Site {
             .env("HOME", &self.seed.home)
             .env("RAD_HOME", &self.seed.rad_home)
             .env("RAD_PASSPHRASE", "")
-            .env("PATH", search_path(&self.tools))
+            .env("PATH", search_path(&self.tools, &self.root))
             .stdin(Stdio::null())
             .stdout(log.try_clone().unwrap())
             .stderr(log)
@@ -422,7 +419,7 @@ impl Site {
             .args(arguments)
             .env_clear()
             .env("HOME", &self.seed.home)
-            .env("PATH", search_path(&self.tools))
+            .env("PATH", search_path(&self.tools, &self.root))
             .stdin(Stdio::null());
         command
     }
@@ -565,7 +562,7 @@ impl Site {
             .env_clear()
             .env("HOME", &profile.home)
             .env("RAD_HOME", &profile.rad_home)
-            .env("PATH", search_path(&self.tools))
+            .env("PATH", search_path(&self.tools, &self.root))
             .env("IROH_RELAYS", "127.0.0.1:9")
             .env("IROH_PKARR_URLS", "https://127.0.0.1:9/pkarr")
             .env("GIT_CONFIG_NOSYSTEM", "1")
@@ -651,7 +648,7 @@ impl Site {
                 .env("HOME", &profile.home)
                 .env("RAD_HOME", &profile.rad_home)
                 .env("RAD_PASSPHRASE", "")
-                .env("PATH", search_path(&self.tools))
+                .env("PATH", search_path(&self.tools, &self.root))
                 .stdin(Stdio::null())
                 .stdout(log.try_clone().unwrap())
                 .stderr(log)
@@ -720,7 +717,7 @@ impl Site {
             .arg(self.seed_storage(rid))
             .args(["cat-file", "-e", &format!("{commit}^{{commit}}")])
             .env_clear()
-            .env("PATH", "/usr/bin:/bin")
+            .env("PATH", test_fixture::system_path(&self.root))
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("HOME", &self.seed.home)
             .status()
@@ -837,7 +834,7 @@ impl Site {
             .args(arguments)
             .current_dir(cwd)
             .env_clear()
-            .env("PATH", "/usr/bin:/bin")
+            .env("PATH", test_fixture::system_path(&self.root))
             .env("HOME", &self.creator.home)
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .output()

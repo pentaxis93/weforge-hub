@@ -295,7 +295,7 @@ fn tempdir_from_archive(archive: &std::path::Path) -> TempDir {
         archive,
         &archive.with_extension("xz.sig"),
         &keys,
-        std::path::Path::new("/usr/bin/ssh-keygen"),
+        &test_fixture::system_program("ssh-keygen"),
         &processes,
     )
     .unwrap();
@@ -357,11 +357,9 @@ fn managed_artifact_tools_resolve_through_rad_plugin_dispatch() {
         .unwrap();
     }
     let mut env = weforge::setup::Environment::new(temp.path().to_path_buf(), home.clone());
-    let path = std::env::join_paths([
-        bin.as_path(),
-        std::path::Path::new("/usr/bin"),
-        std::path::Path::new("/bin"),
-    ])
+    let path = std::env::join_paths(
+        std::iter::once(bin.clone()).chain(test_fixture::system_dirs(temp.path())),
+    )
     .unwrap();
     env.processes.variables.insert("PATH".into(), path);
     env.host = Some(weforge::platform::Host {
@@ -383,12 +381,11 @@ fn managed_artifact_tools_resolve_through_rad_plugin_dispatch() {
     assert_eq!(outcome("rad-artifact"), ToolOutcome::Installed);
     assert_eq!(outcome("rad-artifact-node"), ToolOutcome::Installed);
 
-    let dispatch = std::env::join_paths([
-        home.join(".local/bin").as_path(),
-        bin.as_path(),
-        std::path::Path::new("/usr/bin"),
-        std::path::Path::new("/bin"),
-    ])
+    let dispatch = std::env::join_paths(
+        [home.join(".local/bin"), bin.clone()]
+            .into_iter()
+            .chain(test_fixture::system_dirs(temp.path())),
+    )
     .unwrap();
     let out = std::process::Command::new(bin.join("rad"))
         .args(["artifact", "--version"])
@@ -421,11 +418,10 @@ fn protected_runner_requires_passphrase_on_each_start_and_preserves_key() {
     );
     let key = fs::read(profile.join("keys/radicle")).unwrap();
     let rad = find(&bundle, "rad");
-    let path = std::env::join_paths([
-        rad.parent().unwrap(),
-        std::path::Path::new("/usr/bin"),
-        std::path::Path::new("/bin"),
-    ])
+    let path = std::env::join_paths(
+        std::iter::once(rad.parent().unwrap().to_path_buf())
+            .chain(test_fixture::system_dirs(temp.path())),
+    )
     .unwrap();
     let mut processes = weforge::process::Processes::new(&home);
     processes.variables.insert("PATH".into(), path.clone());

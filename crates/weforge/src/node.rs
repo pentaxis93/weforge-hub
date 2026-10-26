@@ -189,21 +189,28 @@ mod tests {
         let profile = temp.path();
         let status = profile.join("rad-artifact");
         let daemon = profile.join("rad-artifact-node");
+        // An absolute sleep: a script that cannot run it would end at once,
+        // and the test would pass without a status that hangs.
+        let sleep =
+            crate::report::shell_quote(&test_fixture::system_program("sleep").to_string_lossy());
         test_fixture::write_executable(
             &status,
-            "#!/bin/sh\nif [ \"$1\" = node ] && [ \"$2\" = status ]; then exec sleep 5; fi\nexit 1\n",
+            &format!(
+                "#!/bin/sh\nif [ \"$1\" = node ] && [ \"$2\" = status ]; then exec {sleep} 5; fi\nexit 1\n"
+            ),
         );
         test_fixture::write_executable(
             &daemon,
-            "#!/bin/sh\necho $$ > \"$RAD_HOME/daemon.pid\"\nexec sleep 30\n",
+            &format!("#!/bin/sh\necho $$ > \"$RAD_HOME/daemon.pid\"\nexec {sleep} 30\n"),
         );
         let mut processes = Processes::new(profile);
         processes
             .variables
             .insert("RAD_HOME".into(), profile.as_os_str().to_owned());
-        processes
-            .variables
-            .insert("PATH".into(), "/usr/bin:/bin".into());
+        processes.variables.insert(
+            "PATH".into(),
+            test_fixture::system_path(&profile.join("path")),
+        );
         let tools = BTreeMap::from([
             ("rad-artifact".to_owned(), status),
             ("rad-artifact-node".to_owned(), daemon),

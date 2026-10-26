@@ -158,7 +158,7 @@ Prerequisites:
   `rad-artifact --version` prints `radicle-artifact 0.20.0`. `init
   --no-startup` starts the creator's artifact daemon for the session, which
   the suite stops.
-- `git` and `ssh-keygen` in `/usr/bin` or `/bin`.
+- `git` and `ssh-keygen` on `PATH`.
 
 Every case is ignored by default and stops with a "missing prerequisite"
 message when a prerequisite is missing. The command runs the cases one at a

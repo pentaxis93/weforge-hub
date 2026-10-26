@@ -23,14 +23,15 @@ use weforge::{
 
 const TARGET: &str = "x86_64-unknown-linux-musl";
 
-/// The given directories, then the system's Git and OpenSSH, never the
-/// operator's inherited PATH.
-fn search_path(directories: &[&Path]) -> OsString {
+/// The given directories, then the system's Git and OpenSSH, never a Radicle
+/// on the operator's inherited PATH. `scratch` holds the system directories
+/// that leave Radicle out.
+fn search_path(scratch: &Path, directories: &[&Path]) -> OsString {
     std::env::join_paths(
         directories
             .iter()
             .map(|directory| directory.to_path_buf())
-            .chain([PathBuf::from("/usr/bin"), PathBuf::from("/bin")]),
+            .chain(test_fixture::system_dirs(scratch)),
     )
     .unwrap()
 }
@@ -75,7 +76,7 @@ fn install(
     home: &Path,
     manifest: &tools::ToolchainManifest,
 ) -> Result<tools::ArtifactInstall, weforge::report::Error> {
-    let path = search_path(&[]);
+    let path = search_path(home.parent().unwrap(), &[]);
     tools::install_artifact_tools_with(
         home,
         &manifest.artifact_tools,
@@ -95,7 +96,7 @@ fn toolchain_env(temp: &TempDir, directories: &[&Path]) -> (PathBuf, Environment
     let mut env = Environment::new(temp.path().to_path_buf(), home.clone());
     env.processes
         .variables
-        .insert("PATH".into(), search_path(directories));
+        .insert("PATH".into(), search_path(temp.path(), directories));
     env.host = Some(Host {
         platform: Platform::LinuxApt,
         architecture: Architecture::X86_64,
@@ -381,7 +382,7 @@ fn artifact_pair_is_discovered_only_as_an_accepted_same_directory_pair() {
     support::artifact_tools(&pair);
     let accepted = vec!["0.20.0".to_owned()];
 
-    let path = search_path(&[&old, &split, &split_node, &pair]);
+    let path = search_path(temp.path(), &[&old, &split, &split_node, &pair]);
     let found = tools::discover_artifact_on_path(&path, &accepted, &processes(temp.path(), &path))
         .unwrap()
         .expect("the accepted same-directory pair");
@@ -389,7 +390,7 @@ fn artifact_pair_is_discovered_only_as_an_accepted_same_directory_pair() {
         assert_eq!(found[name], fs::canonicalize(pair.join(name)).unwrap());
     }
 
-    let path = search_path(&[&old, &split, &split_node]);
+    let path = search_path(temp.path(), &[&old, &split, &split_node]);
     assert!(
         tools::discover_artifact_on_path(&path, &accepted, &processes(temp.path(), &path))
             .unwrap()
@@ -558,7 +559,7 @@ fn composed_toolset_accepts_the_artifact_pair_and_rejects_half_a_pair() {
     fs::create_dir(&old).unwrap();
     support::artifact_tools(&pair);
     support::artifact_tools_at(&old, "0.18.0");
-    let path = search_path(&[&radicle]);
+    let path = search_path(temp.path(), &[&radicle]);
     let processes = processes(temp.path(), &path);
     let five = tools::discover_on_path(&path, &processes).unwrap().paths;
     assert_eq!(five.len(), 5);

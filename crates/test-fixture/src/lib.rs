@@ -10,7 +10,7 @@
 
 pub mod conformance;
 
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fmt::Write as _;
 use std::fs;
 use std::io::{Read as _, Write as _};
@@ -78,6 +78,92 @@ pub fn write_executable(path: &Path, contents: &str) {
         .expect("send executable contents");
     let status = writer.wait().expect("wait for executable writer");
     assert!(status.success(), "write {}: {status}", path.display());
+}
+
+/// The programs `weforge` manages: its `RADICLE_TOOLS` other than Git and
+/// OpenSSH, and its `ARTIFACT_TOOLS`. This crate cannot depend on `weforge`.
+const RADICLE_PROGRAMS: [&str; 5] = [
+    "rad",
+    "radicle-node",
+    "git-remote-rad",
+    "rad-artifact",
+    "rad-artifact-node",
+];
+
+/// The host's own tools, such as Git, OpenSSH and the shell utilities, with
+/// no Radicle program among them: the absolute directories of the inherited
+/// `PATH`, in order, each that holds a Radicle program replaced by a
+/// directory under `scratch` linking to everything else it holds. Tests that
+/// must not see an installed Radicle put these after their fixture
+/// directories, rather than `/usr/bin` and `/bin`, which a host such as NixOS
+/// does not populate.
+pub fn system_dirs(scratch: &Path) -> Vec<PathBuf> {
+    system_dirs_of(&std::env::var_os("PATH").unwrap_or_default(), scratch)
+}
+
+/// [`system_dirs`] as a `PATH` value.
+pub fn system_path(scratch: &Path) -> OsString {
+    std::env::join_paths(system_dirs(scratch)).expect("system directories join as a PATH")
+}
+
+/// The executable `name` that the inherited `PATH` finds first.
+pub fn system_program(name: &str) -> PathBuf {
+    assert!(
+        !RADICLE_PROGRAMS.contains(&name),
+        "{name} is a Radicle program, never a system tool"
+    );
+    program_on(&std::env::var_os("PATH").unwrap_or_default(), name)
+        .unwrap_or_else(|| panic!("missing prerequisite: {name} on PATH"))
+}
+
+fn system_dirs_of(path: &OsStr, scratch: &Path) -> Vec<PathBuf> {
+    std::env::split_paths(path)
+        .filter(|directory| directory.is_absolute())
+        .enumerate()
+        .map(|(index, directory)| {
+            if !RADICLE_PROGRAMS
+                .iter()
+                .any(|program| directory.join(program).is_file())
+            {
+                return directory;
+            }
+            let without = scratch.join("system-path").join(index.to_string());
+            if !without.is_dir() {
+                // Filled under a name of its own and renamed into place, so
+                // a concurrent caller never sees it half made.
+                let partial = scratch.join("system-path").join(format!(
+                    "{index}.{}.{}",
+                    std::process::id(),
+                    NEXT_TEMP.fetch_add(1, Ordering::Relaxed)
+                ));
+                fs::create_dir_all(&partial).expect("create a directory without Radicle");
+                for entry in fs::read_dir(&directory).expect("read a PATH directory") {
+                    let name = entry.expect("read a PATH entry").file_name();
+                    if !RADICLE_PROGRAMS.iter().any(|program| name == *program) {
+                        std::os::unix::fs::symlink(directory.join(&name), partial.join(&name))
+                            .expect("link a system tool");
+                    }
+                }
+                if fs::rename(&partial, &without).is_err() {
+                    assert!(without.is_dir(), "place a directory without Radicle");
+                    fs::remove_dir_all(&partial).expect("remove a duplicate directory");
+                }
+            }
+            without
+        })
+        .collect()
+}
+
+fn program_on(path: &OsStr, name: &str) -> Option<PathBuf> {
+    use std::os::unix::fs::PermissionsExt as _;
+    std::env::split_paths(path)
+        .filter(|directory| directory.is_absolute())
+        .map(|directory| directory.join(name))
+        .find(|candidate| {
+            fs::metadata(candidate).is_ok_and(|metadata| {
+                metadata.is_file() && metadata.permissions().mode() & 0o111 != 0
+            })
+        })
 }
 
 pub fn rad() -> PathBuf {
@@ -490,5 +576,63 @@ pub fn http(
         status,
         headers,
         body: body.to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt as _;
+
+    fn program(directory: &Path, name: &str, mode: u32) {
+        fs::create_dir_all(directory).expect("create a fixture directory");
+        fs::write(directory.join(name), "").expect("write a fixture program");
+        fs::set_permissions(directory.join(name), fs::Permissions::from_mode(mode))
+            .expect("set a fixture program's mode");
+    }
+
+    #[test]
+    fn system_dirs_keep_every_tool_but_radicle_in_the_inherited_order() {
+        let temp = TempDir::new();
+        let scratch = temp.0.join("scratch");
+        let installed = temp.0.join("installed");
+        let tools = temp.0.join("tools");
+        let artifact = temp.0.join("artifact");
+        program(&installed, "rad", 0o755);
+        program(&installed, "git", 0o755);
+        program(&tools, "git", 0o755);
+        program(&tools, "ssh-keygen", 0o644);
+        program(&artifact, "rad-artifact-node", 0o755);
+        let absent = temp.0.join("absent");
+        let path = std::env::join_paths([
+            installed.as_path(),
+            Path::new("relative"),
+            tools.as_path(),
+            artifact.as_path(),
+            absent.as_path(),
+        ])
+        .expect("fixture directories join as a PATH");
+
+        let dirs = system_dirs_of(&path, &scratch);
+        assert_eq!(dirs.len(), 4, "{dirs:?}");
+        assert!(dirs[0].starts_with(&scratch));
+        assert_eq!(
+            fs::read_link(dirs[0].join("git")).expect("git is linked"),
+            installed.join("git")
+        );
+        assert!(!dirs[0].join("rad").exists());
+        assert_eq!(dirs[1], tools);
+        assert!(dirs[2].starts_with(&scratch));
+        assert_eq!(fs::read_dir(&dirs[2]).expect("read").count(), 0);
+        assert_eq!(dirs[3], absent);
+        assert_eq!(
+            system_dirs_of(&path, &scratch),
+            dirs,
+            "a second call reuses the links"
+        );
+
+        assert_eq!(program_on(&path, "git"), Some(installed.join("git")));
+        assert_eq!(program_on(&path, "ssh-keygen"), None, "not executable");
+        assert_eq!(program_on(&path, "cat"), None);
     }
 }

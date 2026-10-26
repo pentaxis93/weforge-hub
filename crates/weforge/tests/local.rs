@@ -419,11 +419,15 @@ fn the_environment_runs_the_selected_git_and_native_helper() {
     let f = support::Fixture::new();
     let bad = f.temp.path().join("earlier");
     fs::create_dir(&bad).unwrap();
+    let system_git =
+        weforge::report::shell_quote(&test_fixture::system_program("git").to_string_lossy());
     support::executable(
         &bad.join("git"),
-        r#"if [ "$1" = --version ]; then echo 'git version 2.0.0'; exit 0; fi
+        &format!(
+            r#"if [ "$1" = --version ]; then echo 'git version 2.0.0'; exit 0; fi
 : > "$HOME/.wrong-git"
-exec /usr/bin/git "$@""#,
+exec {system_git} "$@""#
+        ),
     );
     support::executable(
         &bad.join("radicle-node"),
@@ -433,7 +437,7 @@ exit 9"#,
     );
     let bin = f.temp.path().join("weforge-tools");
     let selected_git = bin.join("git");
-    support::executable(&selected_git, "exec /usr/bin/git \"$@\"");
+    support::executable(&selected_git, &format!("exec {system_git} \"$@\""));
     let base = fs::read_to_string(bin.join("rad")).unwrap();
     test_fixture::write_executable(
         &bin.join("rad"),
