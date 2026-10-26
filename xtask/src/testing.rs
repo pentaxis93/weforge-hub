@@ -6,8 +6,10 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use crate::git::Git;
 
@@ -21,6 +23,20 @@ pub(crate) struct Repo {
     directory: PathBuf,
     pub(crate) work: PathBuf,
     pub(crate) remote: PathBuf,
+    agent: Option<Agent>,
+}
+
+/// A running `ssh-agent`, killed when dropped.
+struct Agent {
+    child: Child,
+    socket: PathBuf,
+}
+
+impl Drop for Agent {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
 }
 
 impl Repo {
@@ -38,6 +54,7 @@ impl Repo {
             directory,
             work,
             remote,
+            agent: None,
         };
         let remote = repo.remote.to_str().expect("UTF-8 path").to_owned();
         repo.git(&[
@@ -81,8 +98,55 @@ impl Repo {
         repo
     }
 
+    /// A handle on the work tree. Its commands reach the repository's
+    /// agent, or none: never the one the host's environment names.
     pub(crate) fn handle(&self) -> Git {
-        Git::new(&self.work)
+        Git::new(&self.work).with_env("SSH_AUTH_SOCK", self.agent_socket().as_os_str())
+    }
+
+    /// The socket of the repository's agent; where it would be, when none
+    /// runs, so that nothing listens there.
+    fn agent_socket(&self) -> PathBuf {
+        self.agent.as_ref().map_or_else(
+            || self.directory.join("agent.sock"),
+            |agent| agent.socket.clone(),
+        )
+    }
+
+    /// Start an `ssh-agent` holding the signer's key and have Git sign with
+    /// it, as it signs with the Radicle key: `user.signingKey` becomes
+    /// `key::` and the public line, which this returns. The agent stops when
+    /// the repository is dropped.
+    pub(crate) fn agent(&mut self) -> String {
+        assert!(self.agent.is_none(), "the agent is already running");
+        let socket = self.directory.join("agent.sock");
+        let child = Command::new("ssh-agent")
+            .args(["-D", "-a"])
+            .arg(&socket)
+            .stdout(Stdio::null())
+            .spawn()
+            .expect("run ssh-agent");
+        self.agent = Some(Agent { child, socket });
+        let socket = self.agent_socket();
+        let started = Instant::now();
+        while !socket.exists() {
+            assert!(
+                started.elapsed() < Duration::from_secs(5),
+                "ssh-agent made no socket"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+        let key = self.directory.join("keys").join("signer");
+        let status = Command::new("ssh-add")
+            .arg("-q")
+            .arg(&key)
+            .env("SSH_AUTH_SOCK", &socket)
+            .status()
+            .expect("run ssh-add");
+        assert!(status.success(), "ssh-add failed with {status}");
+        let public = self.public_key();
+        self.git(&["config", "user.signingKey", &format!("key::{public}")]);
+        public
     }
 
     /// Run `git` in the work tree, which must succeed; its trimmed stdout.
@@ -92,6 +156,7 @@ impl Repo {
             .current_dir(&self.work)
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("SSH_AUTH_SOCK", self.agent_socket())
             .output()
             .expect("run git");
         assert!(

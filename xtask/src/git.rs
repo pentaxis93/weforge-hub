@@ -1,5 +1,6 @@
 //! Git, run in one repository with a bound on each command.
 
+use std::ffi::OsString;
 use std::fs::{self, OpenOptions};
 use std::io::{ErrorKind, Write};
 use std::os::unix::fs::OpenOptionsExt;
@@ -13,13 +14,22 @@ const TIMEOUT: Duration = Duration::from_mins(2);
 
 pub(crate) struct Git {
     root: PathBuf,
+    environment: Vec<(OsString, OsString)>,
 }
 
 impl Git {
     pub(crate) fn new(root: &Path) -> Self {
         Self {
             root: root.to_path_buf(),
+            environment: Vec::new(),
         }
+    }
+
+    /// This handle, with `key` set to `value` for every command it runs.
+    #[cfg(test)]
+    pub(crate) fn with_env(mut self, key: &str, value: &std::ffi::OsStr) -> Self {
+        self.environment.push((key.into(), value.into()));
+        self
     }
 
     pub(crate) fn root(&self) -> &Path {
@@ -33,7 +43,8 @@ impl Git {
                 .args(arguments)
                 .current_dir(&self.root)
                 .env("GIT_TERMINAL_PROMPT", "0")
-                .env("LC_ALL", "C"),
+                .env("LC_ALL", "C")
+                .envs(self.environment.iter().map(|(key, value)| (key, value))),
             TIMEOUT,
         )
     }
@@ -68,6 +79,24 @@ impl Git {
             _ => Err(format!(
                 "git {} failed with {}: {}",
                 arguments.join(" "),
+                output.status,
+                String::from_utf8_lossy(&output.stderr).trim()
+            )),
+        }
+    }
+
+    /// The value of the configuration `key`, or `None` when it is unset.
+    pub(crate) fn config(&self, key: &str) -> Result<Option<String>, String> {
+        let output = self.output(&["config", "--get", key])?;
+        match output.status.code() {
+            Some(0) => Ok(Some(
+                String::from_utf8_lossy(&output.stdout)
+                    .trim_end_matches('\n')
+                    .to_owned(),
+            )),
+            Some(1) => Ok(None),
+            _ => Err(format!(
+                "git config --get {key} failed with {}: {}",
                 output.status,
                 String::from_utf8_lossy(&output.stderr).trim()
             )),
