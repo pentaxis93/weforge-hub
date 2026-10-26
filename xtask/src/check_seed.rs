@@ -872,7 +872,7 @@ mod tests {
             }
         );
         for refused in [
-            &["--expect", "registry-0.1.0-dev.1"][..],
+            &["--expect", "registry-0.1.0-rc.1"][..],
             &["--expect", "observatory-0.1.0"],
             &["--url", "seed.example"],
             &["--stats", "stats.json"],

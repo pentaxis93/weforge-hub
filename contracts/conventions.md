@@ -92,7 +92,7 @@ other option:
 
 The line is the program's name, its package version, which follows the
 [release grammar](../docs/release.md#versions) (`X.Y.Z`, `X.Y.Z-dev` or
-`X.Y.Z-dev.N`), and, in parentheses, the commit its build came from: 40
+`X.Y.Z-rc.N`), and, in parentheses, the commit its build came from: 40
 lowercase hexadecimal digits, followed by `-dirty` when the build's Git tree
 had uncommitted changes to tracked files. A build that knows no commit, such
 as one from a Git archive without `WEFORGE_COMMIT`, the build-time variable

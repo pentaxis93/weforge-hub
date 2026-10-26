@@ -317,8 +317,8 @@ mod tests {
         assert_eq!(
             tag(&repo, Some(&changed_library)).unwrap_err(),
             [
-                "app changed since app-0.1.0 (crates/lib/src/lib.rs); set its version to \
-              0.1.1-dev, or 0.2.0-dev if the change breaks its contract"
+                "app changed since app-0.1.0 (crates/lib/src/lib.rs); set the version to \
+              0.1.1-dev, or 0.2.0-dev if the change breaks a contract"
             ]
         );
     }

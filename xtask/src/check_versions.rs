@@ -266,7 +266,7 @@ pub(crate) fn defects(git: &Git, packages: &[Package], main: &str) -> Result<Vec
             .and_then(Version::parse)
         else {
             defects.push(format!(
-                "{manifest} has no version in the grammar X.Y.Z, X.Y.Z-dev or X.Y.Z-dev.N"
+                "{manifest} has no version in the grammar X.Y.Z, X.Y.Z-dev or X.Y.Z-rc.N"
             ));
             continue;
         };
@@ -531,8 +531,8 @@ mod tests {
         repo.write("crates/lib/src/lib.rs", "//! Changed.\n");
         assert_eq!(
             one(&repo),
-            "app changed since app-0.1.0 (crates/lib/src/lib.rs); set its version to \
-             0.1.1-dev, or 0.2.0-dev if the change breaks its contract"
+            "app changed since app-0.1.0 (crates/lib/src/lib.rs); set the version to \
+             0.1.1-dev, or 0.2.0-dev if the change breaks a contract"
         );
         repo.set_version("crates/app", "0.1.1-dev");
         assert_eq!(check(&repo), Vec::<String>::new());

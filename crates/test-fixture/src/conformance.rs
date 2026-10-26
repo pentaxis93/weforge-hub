@@ -156,7 +156,7 @@ pub fn assert_undelivered_result_fails(mut command: Command, program: &str) -> S
 /// Assert that `output` is a program's answer to `--version`: exit status
 /// 0, nothing on stderr, and on stdout the version line of
 /// `contracts/conventions.md`, `<program> <version>`, the version being
-/// `X.Y.Z`, `X.Y.Z-dev` or `X.Y.Z-dev.N`, followed by ` (<commit>)` when the
+/// `X.Y.Z`, `X.Y.Z-dev` or `X.Y.Z-rc.N`, followed by ` (<commit>)` when the
 /// build knows its commit. Returns that commit, with its `-dirty` when it
 /// has one.
 pub fn assert_version(output: &Output, program: &str) -> Option<String> {
@@ -191,7 +191,7 @@ fn version_line<'a>(text: &'a str, program: &str) -> Option<(&'a str, Option<&'a
 }
 
 /// Whether `version` follows the release grammar: `X.Y.Z`, `X.Y.Z-dev` or
-/// `X.Y.Z-dev.N`, numbers without leading zeros and N above 0
+/// `X.Y.Z-rc.N`, numbers without leading zeros and N above 0
 /// (docs/release.md#versions).
 fn release_version(version: &str) -> bool {
     let number = |text: &str| {
@@ -209,7 +209,7 @@ fn release_version(version: &str) -> bool {
         && match suffix {
             None | Some("dev") => true,
             Some(suffix) => suffix
-                .strip_prefix("dev.")
+                .strip_prefix("rc.")
                 .is_some_and(|n| number(n) && n != "0"),
         }
 }
@@ -247,7 +247,7 @@ mod tests {
             "observatory 0.1.0\n".to_owned(),
             "registry  0.1.0\n".to_owned(),
             "registry 0.1\n".to_owned(),
-            "registry 0.1.0-rc.1\n".to_owned(),
+            "registry 0.1.0-dev.1\n".to_owned(),
             "registry 0.1.0 (1b7605c)\n".to_owned(),
             format!("registry 0.1.0 ({})\n", COMMIT.to_uppercase()),
             format!("registry 0.1.0 {COMMIT}\n"),
@@ -260,7 +260,7 @@ mod tests {
 
     #[test]
     fn a_version_line_carries_one_of_the_three_forms() {
-        for version in ["0.1.0", "0.2.0-dev", "0.2.0-dev.1", "10.20.30-dev.12"] {
+        for version in ["0.1.0", "0.2.0-dev", "0.2.0-rc.1", "10.20.30-rc.12"] {
             assert!(release_version(version), "{version}");
             let line = format!("registry {version} ({COMMIT})\n");
             assert_eq!(
@@ -272,11 +272,12 @@ mod tests {
             "0.1",
             "01.1.0",
             "0.1.0-alpha",
-            "0.1.0-dev.0",
-            "0.1.0-dev.01",
-            "0.1.0-dev.",
+            "0.1.0-dev.1",
+            "0.1.0-rc.0",
+            "0.1.0-rc.01",
+            "0.1.0-rc.",
             "0.1.0+build",
-            "0.1.0-dev.1.2",
+            "0.1.0-rc.1.2",
         ] {
             assert!(!release_version(version), "{version}");
         }

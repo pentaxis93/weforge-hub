@@ -23,14 +23,14 @@ pub(crate) const VERSIONED: [&str; 6] = [
 pub(crate) enum Form {
     /// `X.Y.Z-dev`: work toward `X.Y.Z`, never tagged.
     Unreleased,
-    /// `X.Y.Z-dev.N`: development release N of `X.Y.Z`.
-    Development(u64),
+    /// `X.Y.Z-rc.N`: release candidate N of `X.Y.Z`.
+    Candidate(u64),
     /// `X.Y.Z`.
     Release,
 }
 
-/// A version in the grammar `X.Y.Z`, `X.Y.Z-dev` or `X.Y.Z-dev.N`, ordered
-/// as `SemVer` orders those forms: `0.2.0-dev < 0.2.0-dev.1 < 0.2.0`.
+/// A version in the grammar `X.Y.Z`, `X.Y.Z-dev` or `X.Y.Z-rc.N`, ordered
+/// as `SemVer` orders those forms: `0.2.0-dev < 0.2.0-rc.1 < 0.2.0`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct Version {
     pub(crate) major: u64,
@@ -60,7 +60,7 @@ impl Version {
             None => Form::Release,
             Some("dev") => Form::Unreleased,
             Some(suffix) => {
-                Form::Development(number(suffix.strip_prefix("dev.")?).filter(|n| *n > 0)?)
+                Form::Candidate(number(suffix.strip_prefix("rc.")?).filter(|n| *n > 0)?)
             }
         };
         Some(Self {
@@ -79,15 +79,15 @@ impl Version {
         }
     }
 
-    /// Whether it is a released form, `X.Y.Z-dev.N` or `X.Y.Z`.
+    /// Whether it is a released form, `X.Y.Z-rc.N` or `X.Y.Z`.
     pub(crate) fn is_released(self) -> bool {
         self.form != Form::Unreleased
     }
 
-    /// What to set after a change to a package released at this version.
-    /// A release moves to the next patch's `-dev`, or the next minor's for a
-    /// change that breaks the package's contract (the next major's from
-    /// 1.0). A development release returns to its base's `-dev`.
+    /// What to set after a change to the repository released at this
+    /// version. A release moves to the next patch's `-dev`, or the next
+    /// minor's for a change that breaks a contract (the next major's from
+    /// 1.0). A release candidate returns to its base's `-dev`.
     pub(crate) fn raise_advice(self) -> String {
         let unreleased = |major, minor, patch| Self {
             major,
@@ -97,7 +97,7 @@ impl Version {
         };
         if self.form != Form::Release {
             return format!(
-                "set its version to {}",
+                "set the version to {}",
                 unreleased(self.major, self.minor, self.patch)
             );
         }
@@ -107,7 +107,7 @@ impl Version {
         } else {
             unreleased(self.major + 1, 0, 0)
         };
-        format!("set its version to {compatible}, or {breaking} if the change breaks its contract")
+        format!("set the version to {compatible}, or {breaking} if the change breaks a contract")
     }
 }
 
@@ -133,7 +133,7 @@ impl fmt::Display for Version {
         write!(formatter, "{}.{}.{}", self.major, self.minor, self.patch)?;
         match self.form {
             Form::Unreleased => formatter.write_str("-dev"),
-            Form::Development(n) => write!(formatter, "-dev.{n}"),
+            Form::Candidate(n) => write!(formatter, "-rc.{n}"),
             Form::Release => Ok(()),
         }
     }
@@ -159,12 +159,12 @@ fn number(text: &str) -> Option<u64> {
 }
 
 /// A form's place among versions with one base: a release above every
-/// development release, so that two versions compare equal only when they
+/// release candidate, so that two versions compare equal only when they
 /// are.
 fn rank(form: Form) -> (bool, u64) {
     match form {
         Form::Unreleased => (false, 0),
-        Form::Development(n) => (false, n),
+        Form::Candidate(n) => (false, n),
         Form::Release => (true, 0),
     }
 }
@@ -271,7 +271,7 @@ mod tests {
     fn package_defects(name: &str, version: &str, changelog: Option<&str>) -> Vec<String> {
         let Some(parsed) = Version::parse(version) else {
             return vec![format!(
-                "{name}'s version {version} is not X.Y.Z, X.Y.Z-dev or X.Y.Z-dev.N \
+                "{name}'s version {version} is not X.Y.Z, X.Y.Z-dev or X.Y.Z-rc.N \
                  (docs/release.md#versions)"
             )];
         };
@@ -346,8 +346,8 @@ mod tests {
         for (text, form) in [
             ("0.1.0", Form::Release),
             ("0.2.0-dev", Form::Unreleased),
-            ("0.2.0-dev.1", Form::Development(1)),
-            ("10.20.30-dev.12", Form::Development(12)),
+            ("0.2.0-rc.1", Form::Candidate(1)),
+            ("10.20.30-rc.12", Form::Candidate(12)),
         ] {
             let parsed = version(text);
             assert_eq!(parsed.form, form, "{text}");
@@ -362,11 +362,11 @@ mod tests {
             "0.01.0",
             "0.1.0-",
             "0.1.0-alpha",
-            "0.1.0-rc.1",
-            "0.1.0-dev.",
-            "0.1.0-dev.0",
-            "0.1.0-dev.01",
-            "0.1.0-dev.1.2",
+            "0.1.0-dev.1",
+            "0.1.0-rc.",
+            "0.1.0-rc.0",
+            "0.1.0-rc.01",
+            "0.1.0-rc.1.2",
             "0.1.0-dev-dev",
             "0.1.0+build",
             "0.1.0-dev+build",
@@ -381,10 +381,10 @@ mod tests {
             "0.1.0",
             "0.1.1-dev",
             "0.2.0-dev",
-            "0.2.0-dev.1",
-            "0.2.0-dev.2",
-            "0.2.0-dev.10",
-            "0.2.0-dev.18446744073709551615",
+            "0.2.0-rc.1",
+            "0.2.0-rc.2",
+            "0.2.0-rc.10",
+            "0.2.0-rc.18446744073709551615",
             "0.2.0",
             "1.0.0-dev",
         ];
@@ -396,8 +396,8 @@ mod tests {
                 pair[1]
             );
         }
-        assert_eq!(version("0.2.0-dev.3").base(), version("0.2.0"));
-        assert!(version("0.2.0-dev.3").is_released());
+        assert_eq!(version("0.2.0-rc.3").base(), version("0.2.0"));
+        assert!(version("0.2.0-rc.3").is_released());
         assert!(!version("0.2.0-dev").is_released());
     }
 
@@ -405,15 +405,15 @@ mod tests {
     fn a_changed_release_is_raised_to_the_next_development_line() {
         assert_eq!(
             version("0.1.0").raise_advice(),
-            "set its version to 0.1.1-dev, or 0.2.0-dev if the change breaks its contract"
+            "set the version to 0.1.1-dev, or 0.2.0-dev if the change breaks a contract"
         );
         assert_eq!(
             version("1.4.2").raise_advice(),
-            "set its version to 1.4.3-dev, or 2.0.0-dev if the change breaks its contract"
+            "set the version to 1.4.3-dev, or 2.0.0-dev if the change breaks a contract"
         );
         assert_eq!(
-            version("0.2.0-dev.1").raise_advice(),
-            "set its version to 0.2.0-dev"
+            version("0.2.0-rc.1").raise_advice(),
+            "set the version to 0.2.0-dev"
         );
     }
 
@@ -445,7 +445,7 @@ mod tests {
     fn a_changelog_agrees_with_its_manifest() {
         let unreleased = "# Changelog\n\nIntro.\n\n## 0.2.0\n\nNot yet released.\n\n- A.\n";
         assert!(changelog_defects("registry", version("0.2.0-dev"), unreleased).is_empty());
-        assert!(changelog_defects("registry", version("0.2.0-dev.3"), unreleased).is_empty());
+        assert!(changelog_defects("registry", version("0.2.0-rc.3"), unreleased).is_empty());
         let released = "# Changelog\n\n## 0.2.0\n\n2026-10-12. Speaks v1.\n";
         assert!(changelog_defects("registry", version("0.2.0"), released).is_empty());
 
@@ -487,9 +487,9 @@ mod tests {
     #[test]
     fn a_package_off_the_grammar_or_without_a_changelog_is_named() {
         assert_eq!(
-            package_defects("registry", "0.1.0-rc.1", Some("## 0.1.0\n")),
+            package_defects("registry", "0.1.0-dev.1", Some("## 0.1.0\n")),
             [
-                "registry's version 0.1.0-rc.1 is not X.Y.Z, X.Y.Z-dev or X.Y.Z-dev.N \
+                "registry's version 0.1.0-dev.1 is not X.Y.Z, X.Y.Z-dev or X.Y.Z-rc.N \
               (docs/release.md#versions)"
             ]
         );

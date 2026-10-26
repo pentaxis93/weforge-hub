@@ -158,8 +158,8 @@ pub(crate) fn package_tags(
 
 /// Why `version`, which has no tag, cannot be `package`'s version given
 /// its `tags`, or `None` when it can. An unreleased version's base is above
-/// every release and at least the highest development release's base. A
-/// development release is above every tag and is the next of its base. A
+/// every release and at least the highest release candidate's base. A
+/// release candidate is above every tag and is the next of its base. A
 /// release is above every tag.
 pub(crate) fn order_defect(package: &str, version: Version, tags: &[Tag]) -> Option<String> {
     let highest = tags.iter().max_by_key(|tag| tag.version);
@@ -178,7 +178,7 @@ pub(crate) fn order_defect(package: &str, version: Version, tags: &[Tag]) -> Opt
     };
     let not_above = |blocking: &Tag| {
         format!(
-            "{package} {version} is not above {}, already released; set its version to {}",
+            "{package} {version} is not above {}, already released; set the version to {}",
             blocking.name,
             next()
         )
@@ -192,24 +192,24 @@ pub(crate) fn order_defect(package: &str, version: Version, tags: &[Tag]) -> Opt
             })
             .max_by_key(|tag| tag.version)
             .map(not_above),
-        Form::Development(n) => {
+        Form::Candidate(n) => {
             if let Some(blocking) = highest.filter(|tag| tag.version >= version) {
                 return Some(not_above(blocking));
             }
             let last = tags
                 .iter()
                 .filter_map(|tag| match tag.version.form {
-                    Form::Development(m) if tag.version.base() == version.base() => Some(m),
+                    Form::Candidate(m) if tag.version.base() == version.base() => Some(m),
                     _ => None,
                 })
                 .max()
                 .unwrap_or(0);
             (n != last + 1).then(|| {
                 format!(
-                    "{package} {version} is not the next development release of {}: that is {}",
+                    "{package} {version} is not the next release candidate of {}: that is {}",
                     version.base(),
                     Version {
-                        form: Form::Development(last + 1),
+                        form: Form::Candidate(last + 1),
                         ..version
                     }
                 )
@@ -253,47 +253,47 @@ mod tests {
     }
 
     #[test]
-    fn an_unreleased_base_is_above_every_release_and_at_least_every_development_base() {
+    fn an_unreleased_base_is_above_every_release_and_at_least_every_candidate_base() {
         assert_eq!(defect("0.1.0-dev", &[]), None);
-        assert_eq!(defect("0.2.0-dev", &["0.2.0-dev.1"]), None);
-        assert_eq!(defect("0.2.0-dev", &["0.1.0", "0.2.0-dev.2"]), None);
+        assert_eq!(defect("0.2.0-dev", &["0.2.0-rc.1"]), None);
+        assert_eq!(defect("0.2.0-dev", &["0.1.0", "0.2.0-rc.2"]), None);
         assert_eq!(
-            defect("0.2.0-dev", &["0.3.0-dev.1"]).unwrap(),
-            "registry 0.2.0-dev is not above registry-0.3.0-dev.1, already released; \
-             set its version to 0.3.0-dev"
+            defect("0.2.0-dev", &["0.3.0-rc.1"]).unwrap(),
+            "registry 0.2.0-dev is not above registry-0.3.0-rc.1, already released; \
+             set the version to 0.3.0-dev"
         );
         assert_eq!(
-            defect("0.2.0-dev", &["0.2.0-dev.1", "0.2.0"]).unwrap(),
+            defect("0.2.0-dev", &["0.2.0-rc.1", "0.2.0"]).unwrap(),
             "registry 0.2.0-dev is not above registry-0.2.0, already released; \
-             set its version to 0.2.1-dev"
+             set the version to 0.2.1-dev"
         );
         assert!(defect("0.1.0-dev", &["0.2.0"]).is_some());
     }
 
     #[test]
-    fn a_development_release_is_above_every_tag_and_numbered_in_turn() {
-        assert_eq!(defect("0.1.0-dev.1", &[]), None);
-        assert_eq!(defect("0.2.0-dev.1", &["0.1.0"]), None);
-        assert_eq!(defect("0.2.0-dev.3", &["0.2.0-dev.1", "0.2.0-dev.2"]), None);
+    fn a_release_candidate_is_above_every_tag_and_numbered_in_turn() {
+        assert_eq!(defect("0.1.0-rc.1", &[]), None);
+        assert_eq!(defect("0.2.0-rc.1", &["0.1.0"]), None);
+        assert_eq!(defect("0.2.0-rc.3", &["0.2.0-rc.1", "0.2.0-rc.2"]), None);
         assert_eq!(
-            defect("0.2.0-dev.1", &["0.3.0-dev.1"]).unwrap(),
-            "registry 0.2.0-dev.1 is not above registry-0.3.0-dev.1, already released; \
-             set its version to 0.3.0-dev"
+            defect("0.2.0-rc.1", &["0.3.0-rc.1"]).unwrap(),
+            "registry 0.2.0-rc.1 is not above registry-0.3.0-rc.1, already released; \
+             set the version to 0.3.0-dev"
         );
         assert_eq!(
-            defect("0.2.0-dev.3", &["0.2.0-dev.1"]).unwrap(),
-            "registry 0.2.0-dev.3 is not the next development release of 0.2.0: \
-             that is 0.2.0-dev.2"
+            defect("0.2.0-rc.3", &["0.2.0-rc.1"]).unwrap(),
+            "registry 0.2.0-rc.3 is not the next release candidate of 0.2.0: \
+             that is 0.2.0-rc.2"
         );
         // Repeating an earlier number, or reusing a released base.
-        assert!(defect("0.2.0-dev.1", &["0.2.0-dev.1", "0.2.0-dev.2"]).is_some());
-        assert!(defect("0.2.0-dev.1", &["0.2.0"]).is_some());
-        assert!(defect("0.1.0-dev.2", &[]).is_some());
+        assert!(defect("0.2.0-rc.1", &["0.2.0-rc.1", "0.2.0-rc.2"]).is_some());
+        assert!(defect("0.2.0-rc.1", &["0.2.0"]).is_some());
+        assert!(defect("0.1.0-rc.2", &[]).is_some());
     }
 
     #[test]
     fn a_release_is_above_every_tag() {
-        assert_eq!(defect("0.2.0", &["0.1.0", "0.2.0-dev.4"]), None);
+        assert_eq!(defect("0.2.0", &["0.1.0", "0.2.0-rc.4"]), None);
         assert_eq!(
             defect("0.2.5", &["0.3.0"]).unwrap(),
             "registry 0.2.5 is not above registry-0.3.0, already released"
@@ -316,7 +316,7 @@ mod tests {
         repo.tag("registry-0.1.0", &first);
         repo.push_tag("registry-0.1.0");
         repo.git(&["tag", "--delete", "registry-0.1.0"]);
-        repo.lightweight_tag("registry-0.2.0-dev.1", &second);
+        repo.lightweight_tag("registry-0.2.0-rc.1", &second);
         // Not a release form, so not a release tag.
         repo.tag("registry-0.3.0-dev", &second);
         let tags = package_tags(&repo.handle(), Some("rad"), "registry").unwrap();
@@ -326,7 +326,7 @@ mod tests {
                 .collect::<Vec<_>>(),
             [
                 ("registry-0.1.0", true, first.as_str()),
-                ("registry-0.2.0-dev.1", false, second.as_str()),
+                ("registry-0.2.0-rc.1", false, second.as_str()),
             ]
         );
     }

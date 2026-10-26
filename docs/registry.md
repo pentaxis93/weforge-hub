@@ -354,7 +354,7 @@ Every add or remove request writes one `registry-request` line: a signed
 request to the registry service's journal, and an operator's `registry add`
 or `registry remove` to that command's stderr. Each line has its action, RID,
 verified signer, result, client address and the client's `User-Agent`, such as
-`weforge/0.2.0-dev.1`, and `via` says which path it came through, `http` or
+`weforge/0.2.0-rc.1`, and `via` says which path it came through, `http` or
 `cli`. The service writes its line once the request has finished, including a
 request whose client disconnected before the response could reach it, so the
 audit trail is complete even for connections that dropped:
