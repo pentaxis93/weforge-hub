@@ -1,7 +1,11 @@
 //! Git, run in one repository with a bound on each command.
 
+use std::fs::{self, OpenOptions};
+use std::io::{ErrorKind, Write};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 /// How long one Git command may run. Fetching reaches a remote.
@@ -85,5 +89,45 @@ impl Git {
             ));
         }
         Ok(Some(output.stdout))
+    }
+}
+
+static NEXT_SCRATCH: AtomicUsize = AtomicUsize::new(0);
+
+/// A file in the temporary directory that only this user reads, removed
+/// when dropped, for the input a Git setting names by path.
+pub(crate) struct ScratchFile {
+    pub(crate) path: PathBuf,
+}
+
+impl Drop for ScratchFile {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
+/// A new scratch file holding `bytes`.
+pub(crate) fn scratch_file(bytes: &[u8]) -> Result<ScratchFile, String> {
+    loop {
+        let path = std::env::temp_dir().join(format!(
+            "xtask-scratch-{}-{}",
+            std::process::id(),
+            NEXT_SCRATCH.fetch_add(1, Ordering::Relaxed)
+        ));
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)
+        {
+            Ok(mut file) => {
+                let scratch = ScratchFile { path };
+                file.write_all(bytes)
+                    .map_err(|error| format!("cannot write {}: {error}", scratch.path.display()))?;
+                return Ok(scratch);
+            }
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(format!("cannot create {}: {error}", path.display())),
+        }
     }
 }

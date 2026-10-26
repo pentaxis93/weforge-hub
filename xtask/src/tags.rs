@@ -20,6 +20,8 @@ pub(crate) struct Tag {
     pub(crate) object: String,
     /// The commit it resolves to.
     pub(crate) commit: String,
+    /// Whether the remote's fetched tags have it, so it is published.
+    pub(crate) published: bool,
 }
 
 /// The tag of `version`: `releases/0.1.0`.
@@ -113,6 +115,7 @@ pub(crate) fn release_tags(git: &Git, remote: Option<&str>) -> Result<Vec<Tag>, 
             annotated: kind == "tag" && peeled_kind == "commit",
             object: object.to_owned(),
             commit: if kind == "tag" { peeled } else { object }.to_owned(),
+            published: fetched,
         };
         match found.get(name) {
             Some((existing, existing_fetched)) if existing.commit != tag.commit => {
@@ -146,7 +149,11 @@ pub(crate) fn release_tags(git: &Git, remote: Option<&str>) -> Result<Vec<Tag>, 
                     remote.unwrap_or("the remote")
                 ));
             }
-            Some(_) => {}
+            Some(_) => {
+                if fetched && let Some((existing, _)) = found.get_mut(name) {
+                    existing.published = true;
+                }
+            }
             None => {
                 found.insert(name.to_owned(), (tag, fetched));
             }
@@ -240,6 +247,7 @@ mod tests {
                     annotated: true,
                     object: "1".repeat(40),
                     commit: "0".repeat(40),
+                    published: false,
                 }
             })
             .collect()

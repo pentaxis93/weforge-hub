@@ -5,7 +5,7 @@
 #![allow(dead_code)]
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -56,6 +56,14 @@ impl Repo {
         ] {
             repo.git(&["config", key, value]);
         }
+        let key = repo.directory.join("keys").join("signer");
+        generate_key(&key);
+        repo.git(&["config", "gpg.format", "ssh"]);
+        repo.git(&[
+            "config",
+            "user.signingKey",
+            key.to_str().expect("UTF-8 path"),
+        ]);
         repo.git(&["remote", "add", "rad", &remote]);
         repo.git(&[
             "config",
@@ -128,8 +136,104 @@ impl Repo {
         self.git(&["rev-parse", "HEAD"])
     }
 
+    /// An annotated tag signed with the listed key.
     pub(crate) fn tag(&self, name: &str, commit: &str) {
+        self.git(&[
+            "tag",
+            "--annotate",
+            "--sign",
+            "--message",
+            name,
+            name,
+            commit,
+        ]);
+    }
+
+    /// An annotated tag with no signature.
+    pub(crate) fn unsigned_tag(&self, name: &str, commit: &str) {
         self.git(&["tag", "--annotate", "--message", name, name, commit]);
+    }
+
+    /// An annotated tag signed with the private key at `key`.
+    pub(crate) fn tag_with(&self, name: &str, commit: &str, key: &Path) {
+        let setting = format!("user.signingKey={}", key.to_str().expect("UTF-8 path"));
+        self.git(&[
+            "-c",
+            &setting,
+            "tag",
+            "--annotate",
+            "--sign",
+            "--message",
+            name,
+            name,
+            commit,
+        ]);
+    }
+
+    /// An annotated tag with a PGP signature, made by a stand-in
+    /// `gpg.program` that signs with a fixed block and reports every
+    /// signature good: a verifier that would accept it, were it asked.
+    /// The program stays configured in the repository.
+    pub(crate) fn pgp_tag(&self, name: &str, commit: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        let program = self.directory.join("keys").join("gpg");
+        fs::write(
+            &program,
+            "#!/bin/sh\n\
+             case \"$*\" in\n\
+             *--verify*)\n\
+             echo '[GNUPG:] NEWSIG'\n\
+             echo '[GNUPG:] GOODSIG 0000000000000000 stand-in'\n\
+             echo '[GNUPG:] VALIDSIG 0000000000000000 2026-01-01 1767225600 0 4 0 1 8 00 0000000000000000'\n\
+             ;;\n\
+             *)\n\
+             cat >/dev/null\n\
+             echo '[GNUPG:] SIG_CREATED D 1 8 00 1767225600 0000000000000000' >&2\n\
+             printf -- '-----BEGIN PGP SIGNATURE-----\\n\\nc3RhbmQtaW4=\\n-----END PGP SIGNATURE-----\\n'\n\
+             ;;\n\
+             esac\n",
+        )
+        .expect("write the stand-in");
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).expect("make it run");
+        self.git(&[
+            "config",
+            "gpg.program",
+            program.to_str().expect("UTF-8 path"),
+        ]);
+        self.git(&[
+            "-c",
+            "gpg.format=openpgp",
+            "-c",
+            "user.signingKey=stand-in",
+            "tag",
+            "--annotate",
+            "--sign",
+            "--message",
+            name,
+            name,
+            commit,
+        ]);
+    }
+
+    /// The public line, key type and key, of the signer the workspace's
+    /// install script lists and [`Repo::tag`] signs with.
+    pub(crate) fn public_key(&self) -> String {
+        public_line(&self.directory.join("keys").join("signer"))
+    }
+
+    /// The private key of a signer the install script does not list,
+    /// generated on first use.
+    pub(crate) fn stranger_key_path(&self) -> PathBuf {
+        let key = self.directory.join("keys").join("stranger");
+        if !key.exists() {
+            generate_key(&key);
+        }
+        key
+    }
+
+    /// The public line of [`Repo::stranger_key_path`]'s key.
+    pub(crate) fn stranger_key(&self) -> String {
+        public_line(&self.stranger_key_path())
     }
 
     pub(crate) fn lightweight_tag(&self, name: &str, commit: &str) {
@@ -152,8 +256,9 @@ impl Repo {
     }
 
     /// A workspace of two packages at `0.1.0-dev`, which both inherit from
-    /// the root manifest: `app`, which builds from `lib`, and `lib`; and a
-    /// `README.md`. Committed and pushed as `main`.
+    /// the root manifest: `app`, which builds from `lib`, and `lib`; a
+    /// `README.md`; and `release/install.sh`, which lists the signing key as
+    /// the one that signs releases. Committed and pushed as `main`.
     pub(crate) fn workspace(&self) -> String {
         self.write("Cargo.toml", ROOT_MANIFEST);
         for (name, dependencies) in [("app", "lib.workspace = true\n"), ("lib", "")] {
@@ -167,6 +272,14 @@ impl Repo {
             self.write(&format!("crates/{name}/src/lib.rs"), "//! A package.\n");
         }
         self.write("README.md", "A workspace.\n");
+        self.write(
+            "release/install.sh",
+            &format!(
+                "#!/bin/sh\nallowed_signers() {{\n  cat <<'EOF'\n# BEGIN allowed signers\n\
+                 # signer\nweforge {}\n# END allowed signers\nEOF\n}}\n",
+                self.public_key()
+            ),
+        );
         let commit = self.commit("workspace");
         self.push_main();
         commit
@@ -177,6 +290,26 @@ impl Drop for Repo {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.directory);
     }
+}
+
+/// An ed25519 key pair at `key` and `key.pub`, with no passphrase.
+fn generate_key(key: &Path) {
+    fs::create_dir_all(key.parent().expect("a parent")).expect("create the key directory");
+    let status = Command::new("ssh-keygen")
+        .args(["-q", "-t", "ed25519", "-N", "", "-f"])
+        .arg(key)
+        .status()
+        .expect("run ssh-keygen");
+    assert!(status.success(), "ssh-keygen failed with {status}");
+}
+
+/// The `ssh-ed25519 AAAA...` fields of the public key beside `key`.
+fn public_line(key: &Path) -> String {
+    let line = fs::read_to_string(key.with_extension("pub")).expect("read the public key");
+    line.split_whitespace()
+        .take(2)
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 const ROOT_MANIFEST: &str = "[workspace]

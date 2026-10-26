@@ -6,7 +6,7 @@
 use std::ffi::OsString;
 use std::process::ExitCode;
 
-use crate::check_versions::{Side, released_defects, version_at, workspace};
+use crate::check_versions::{Side, released_defects, signers_at, version_at, workspace};
 use crate::git::Git;
 use crate::tags;
 use crate::versions::Version;
@@ -126,9 +126,10 @@ fn run_tag(git: &Git, commit: Option<&str>, main: &str) -> Result<Outcome, Vec<S
         )));
     }
     let name = tags::tag_name(version);
+    let allowed = signers_at(git, Side::Commit(&commit)).map_err(refuse)?;
     let created = if let Some(existing) = tags.iter().find(|tag| tag.version == version) {
         if let Some(defect) =
-            released_defects(git, existing, Side::Commit(&commit)).map_err(refuse)?
+            released_defects(git, existing, Side::Commit(&commit), &allowed).map_err(refuse)?
         {
             return Err(refuse(defect));
         }
@@ -150,12 +151,13 @@ fn run_tag(git: &Git, commit: Option<&str>, main: &str) -> Result<Outcome, Vec<S
     })
 }
 
-/// Create the annotated release tag of `version` on `commit`.
+/// Create the annotated, signed release tag of `version` on `commit`.
 fn create(git: &Git, version: Version, commit: &str) -> Result<(), String> {
     let name = tags::tag_name(version);
     git.text(&[
         "tag",
         "--annotate",
+        "--sign",
         "--message",
         &format!("Release {version}"),
         &name,
@@ -282,6 +284,24 @@ mod tests {
             repo.git(&["rev-parse", "refs/remotes/rad/tags/releases/0.1.0^{commit}"]),
             release
         );
+    }
+
+    #[test]
+    fn a_release_commit_without_the_signers_block_is_refused() {
+        let repo = Repo::new();
+        repo.workspace();
+        repo.set_version("0.1.0");
+        repo.write("release/install.sh", "#!/bin/sh\n");
+        repo.commit("release 0.1.0 without signers");
+        repo.push_main();
+        assert_eq!(
+            tag(&repo, None).unwrap_err(),
+            [
+                "release/install.sh has no block between `# BEGIN allowed signers` and \
+                 `# END allowed signers`, which names the keys that sign releases"
+            ]
+        );
+        assert!(repo.git(&["tag", "--list"]).is_empty());
     }
 
     #[test]

@@ -9,7 +9,7 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use crate::git::Git;
+use crate::git::{Git, scratch_file};
 use crate::tags::{self, Tag};
 use crate::versions::{self, GRAMMAR, Version};
 
@@ -18,6 +18,13 @@ pub(crate) const FIXTURES: &str = "crates/registry-api/tests/v1/";
 
 /// The root manifest, whose `[workspace.package]` carries the version.
 const MANIFEST: &str = "Cargo.toml";
+
+/// The install script, whose block of allowed signers names the keys that
+/// sign releases.
+pub(crate) const INSTALL_SCRIPT: &str = "release/install.sh";
+
+const BEGIN_SIGNERS: &str = "# BEGIN allowed signers";
+const END_SIGNERS: &str = "# END allowed signers";
 
 const DEFAULT_MAIN: &str = "rad/main";
 const USAGE: &str = "usage: cargo xtask check-versions [--main REF]";
@@ -132,6 +139,8 @@ pub(crate) fn defects(git: &Git, main: &str) -> Result<Vec<String>, String> {
             remote.unwrap_or("its remote")
         ));
     }
+    // The block must be there to be maintained, whatever the version.
+    signers_at(git, Side::WorkingTree)?;
     let mut defects = Vec::new();
     let tags = tags::release_tags(git, remote)?;
     match working_version(git)? {
@@ -140,7 +149,11 @@ pub(crate) fn defects(git: &Git, main: &str) -> Result<Vec<String>, String> {
         )),
         Some(version) => {
             if let Some(tag) = tags.iter().find(|tag| tag.version == version) {
-                defects.extend(released_defects(git, tag, Side::WorkingTree)?);
+                // A release is signed by a key its own install script lists,
+                // as cargo xtask tag checks, so a later edit to the block
+                // reads as a change since the tag, not a bad signature.
+                let allowed = signers_at(git, Side::Commit(&tag.commit))?;
+                defects.extend(released_defects(git, tag, Side::WorkingTree, &allowed)?);
             } else {
                 defects.extend(tags::order_defect(version, &tags));
                 if version.is_released() && reached(git, version, main)? {
@@ -162,6 +175,34 @@ pub(crate) fn defects(git: &Git, main: &str) -> Result<Vec<String>, String> {
         ));
     }
     Ok(defects)
+}
+
+/// The lines of `script` strictly between its begin and end markers, each
+/// newline-terminated, or `None` when either marker is missing.
+pub(crate) fn allowed_signers(script: &str) -> Option<String> {
+    let mut lines = script.lines();
+    lines.find(|line| *line == BEGIN_SIGNERS)?;
+    let mut block = String::new();
+    for line in lines {
+        if line == END_SIGNERS {
+            return Some(block);
+        }
+        block.push_str(line);
+        block.push('\n');
+    }
+    None
+}
+
+/// The allowed signers of the install script on `side`.
+pub(crate) fn signers_at(git: &Git, side: Side<'_>) -> Result<String, String> {
+    side.read(git, INSTALL_SCRIPT)?
+        .and_then(|bytes| allowed_signers(&String::from_utf8_lossy(&bytes)))
+        .ok_or_else(|| {
+            format!(
+                "{INSTALL_SCRIPT} has no block between `{BEGIN_SIGNERS}` and `{END_SIGNERS}`, \
+                 which names the keys that sign releases"
+            )
+        })
 }
 
 /// Whether `version` is on `main`: its root manifest says so there, or the
@@ -194,16 +235,20 @@ fn setter(git: &Git, version: Version) -> Result<Option<String>, String> {
 }
 
 /// What is wrong with a released version that `tag` names, seen from
-/// `now`: the tag must be annotated and on a commit whose root manifest
-/// carries that version, and that commit must be the last change to the
+/// `now`: the tag must be annotated, signed by a key in `allowed`, and on a
+/// commit whose root manifest carries that version, and that commit must be the last change to the
 /// repository at that version, so `now` must not differ from it in any
 /// tracked file.
 pub(crate) fn released_defects(
     git: &Git,
     tag: &Tag,
     now: Side<'_>,
+    allowed: &str,
 ) -> Result<Option<String>, String> {
     if let Some(defect) = tag_defect(git, tag)? {
+        return Ok(Some(defect));
+    }
+    if let Some(defect) = signature_defect(git, tag, allowed)? {
         return Ok(Some(defect));
     }
     let mut arguments = vec!["diff", "--quiet", tag.commit.as_str()];
@@ -244,6 +289,66 @@ fn tag_defect(git: &Git, tag: &Tag) -> Result<Option<String>, String> {
             tag.version
         )
     }))
+}
+
+/// Whether `tag` carries an SSH signature by one of the `allowed` signers.
+/// Git finds the principal itself: the block holds only release keys, so a
+/// verified signature means a release key signed it. The tag is read by its
+/// object ID, which a tag fetched from the remote has without a local ref.
+///
+/// Git picks the verifier from the signature's own format, and the allowed
+/// signers file governs SSH signatures only, so a PGP or X.509
+/// signature by a key in the local keyring would pass. The programs that
+/// verify those two are set to `false`, which fails them, so that only an
+/// SSH signature can pass.
+fn signature_defect(git: &Git, tag: &Tag, allowed: &str) -> Result<Option<String>, String> {
+    let file = scratch_file(allowed.as_bytes())?;
+    let path = file
+        .path
+        .to_str()
+        .ok_or_else(|| "the temporary directory's path is not UTF-8".to_owned())?;
+    let signers = format!("gpg.ssh.allowedSignersFile={path}");
+    let arguments = [
+        "-c",
+        &signers,
+        "-c",
+        "gpg.program=false",
+        "-c",
+        "gpg.openpgp.program=false",
+        "-c",
+        "gpg.x509.program=false",
+        "verify-tag",
+        &tag.object,
+    ];
+    let output = git.output(&arguments)?;
+    match output.status.code() {
+        Some(0) => return Ok(None),
+        Some(1) => {}
+        _ => {
+            return Err(format!(
+                "git {} failed with {}: {}",
+                arguments.join(" "),
+                output.status,
+                String::from_utf8_lossy(&output.stderr).trim()
+            ));
+        }
+    }
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let reason = stderr
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .map_or_else(String::new, |line| format!(" (git: {line})"));
+    let advice = if tag.published {
+        "it is published, and a published tag never moves; release a new version instead"
+    } else {
+        "delete it and tag again with cargo xtask tag"
+    };
+    Ok(Some(format!(
+        "{} is not signed by a key between the allowed signers lines of \
+         {INSTALL_SCRIPT}{reason}; {advice}",
+        tag.name
+    )))
 }
 
 /// The release tag at `version`, resolved as `check-versions` and `tag`
@@ -303,7 +408,7 @@ fn fixture_defects(git: &Git, main: &str) -> Result<Vec<String>, String> {
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
-    use super::{FIXTURES, defects, parse, release_tag};
+    use super::{FIXTURES, allowed_signers, defects, parse, release_tag};
     use crate::testing::Repo;
     use crate::versions::Version;
 
@@ -416,6 +521,144 @@ mod tests {
         );
         repo.set_version("0.2.0-dev");
         assert_eq!(check(&repo), Vec::<String>::new());
+    }
+
+    #[test]
+    fn the_allowed_signers_are_the_lines_between_the_markers() {
+        let script = "#!/bin/sh\nallowed_signers() {\n  cat <<'EOF'\n# BEGIN allowed signers\n\
+                      # babbie\nweforge ssh-ed25519 AAAA\n# END allowed signers\nEOF\n}\n";
+        assert_eq!(
+            allowed_signers(script).as_deref(),
+            Some("# babbie\nweforge ssh-ed25519 AAAA\n")
+        );
+        assert_eq!(allowed_signers("# BEGIN allowed signers\n"), None);
+        assert_eq!(allowed_signers(""), None);
+    }
+
+    /// The start of the signature defect of a tag on `releases/0.1.0`, before
+    /// any reason Git gave, and the advice that ends it.
+    const UNSIGNED: &str = "releases/0.1.0 is not signed by a key between the allowed signers \
+                            lines of release/install.sh";
+    const RETAG: &str = "; delete it and tag again with cargo xtask tag";
+    const PUBLISHED: &str =
+        "; it is published, and a published tag never moves; release a new version instead";
+
+    /// The only defect of `repo` is a signature defect that ends with `advice`.
+    fn unsigned(repo: &Repo, advice: &str) -> String {
+        let defect = one(repo);
+        assert!(defect.starts_with(UNSIGNED), "{defect}");
+        assert!(defect.ends_with(advice), "{defect}");
+        defect
+    }
+
+    #[test]
+    fn a_tag_signed_by_a_listed_key_passes_and_any_other_fails() {
+        let repo = Repo::new();
+        repo.workspace();
+        repo.set_version("0.1.0");
+        let release = repo.commit("release 0.1.0");
+        repo.push_main();
+        repo.tag("releases/0.1.0", &release);
+        assert_eq!(check(&repo), Vec::<String>::new());
+        repo.git(&["tag", "--delete", "releases/0.1.0"]);
+        repo.unsigned_tag("releases/0.1.0", &release);
+        let defect = unsigned(&repo, RETAG);
+        assert!(defect.contains(" (git: "), "{defect}");
+        repo.git(&["tag", "--delete", "releases/0.1.0"]);
+        let stranger = repo.stranger_key_path();
+        repo.tag_with("releases/0.1.0", &release, &stranger);
+        unsigned(&repo, RETAG);
+    }
+
+    #[test]
+    fn a_published_tag_with_a_bad_signature_is_replaced_by_a_new_version() {
+        let repo = Repo::new();
+        repo.workspace();
+        repo.set_version("0.1.0");
+        let release = repo.commit("release 0.1.0");
+        repo.push_main();
+        let stranger = repo.stranger_key_path();
+        repo.tag_with("releases/0.1.0", &release, &stranger);
+        unsigned(&repo, RETAG);
+        repo.push_tag("releases/0.1.0");
+        unsigned(&repo, PUBLISHED);
+        repo.git(&["tag", "--delete", "releases/0.1.0"]);
+        unsigned(&repo, PUBLISHED);
+    }
+
+    #[test]
+    fn a_pgp_signature_fails_even_when_the_local_verifier_accepts_it() {
+        let repo = Repo::new();
+        repo.workspace();
+        repo.set_version("0.1.0");
+        let release = repo.commit("release 0.1.0");
+        repo.push_main();
+        repo.pgp_tag("releases/0.1.0", &release);
+        // The stand-in program, still configured, calls the signature good.
+        assert!(
+            repo.handle()
+                .test(&["verify-tag", "releases/0.1.0"])
+                .unwrap()
+        );
+        unsigned(&repo, RETAG);
+    }
+
+    #[test]
+    fn a_tag_only_the_remote_has_is_verified_by_its_object_id() {
+        let repo = Repo::new();
+        repo.workspace();
+        repo.set_version("0.1.0");
+        let release = repo.commit("release 0.1.0");
+        repo.push_main();
+        repo.tag("releases/0.1.0", &release);
+        repo.push_tag("releases/0.1.0");
+        repo.git(&["tag", "--delete", "releases/0.1.0"]);
+        assert_eq!(check(&repo), Vec::<String>::new());
+        repo.git(&["push", "--quiet", "rad", "--delete", "releases/0.1.0"]);
+        repo.git(&["update-ref", "-d", "refs/remotes/rad/tags/releases/0.1.0"]);
+        repo.unsigned_tag("releases/0.1.0", &release);
+        repo.push_tag("releases/0.1.0");
+        repo.git(&["tag", "--delete", "releases/0.1.0"]);
+        unsigned(&repo, PUBLISHED);
+    }
+
+    #[test]
+    fn an_install_script_without_the_signers_block_is_an_error() {
+        let repo = Repo::new();
+        repo.workspace();
+        repo.set_version("0.1.0");
+        let release = repo.commit("release 0.1.0");
+        repo.push_main();
+        repo.tag("releases/0.1.0", &release);
+        repo.write("release/install.sh", "#!/bin/sh\n");
+        let error = defects(&repo.handle(), "rad/main").unwrap_err();
+        assert_eq!(
+            error,
+            "release/install.sh has no block between `# BEGIN allowed signers` and \
+             `# END allowed signers`, which names the keys that sign releases"
+        );
+        // The tag is verified against its own commit's signers, so an edit
+        // to the block since then is a change to raise for.
+        repo.write(
+            "release/install.sh",
+            "# BEGIN allowed signers\n# END allowed signers\n",
+        );
+        let defect = one(&repo);
+        assert!(
+            defect.starts_with("the repository changed since releases/0.1.0 (release/install.sh)"),
+            "{defect}"
+        );
+        // An empty block accepts no key.
+        repo.git(&["tag", "--delete", "releases/0.1.0"]);
+        repo.set_version("0.1.1");
+        let empty = repo.commit("release 0.1.1 with no signers");
+        repo.push_main();
+        repo.tag("releases/0.1.1", &empty);
+        let defect = one(&repo);
+        assert!(
+            defect.starts_with("releases/0.1.1 is not signed by a key between the allowed signers"),
+            "{defect}"
+        );
     }
 
     #[test]
