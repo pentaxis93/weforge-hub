@@ -1,0 +1,87 @@
+#!/bin/sh
+# Records the weforge command's release archives in the Radicle release record.
+#
+#   release/register   register release/artifacts/<version>/*.tar.gz in the
+#                      release record of releases/<version>, after checking
+#                      that weforge.build serves the same bytes
+#
+# Run it with releases/<version> checked out, once weforge-infra has
+# published release/artifacts/<version>/. <version> is the one in the root
+# Cargo.toml. It downloads every archive and compares it with the local file
+# before it registers any, so a failure leaves the record as it was. Each
+# archive's CID comes from rad-artifact cid, the one register records.
+# WEFORGE_RAD_ARTIFACT_BIN is rad-artifact (default rad-artifact on PATH) and
+# WEFORGE_DOWNLOAD_URL where the releases are published, as for install.sh,
+# with any trailing slash trimmed.
+# Needs git, curl, cmp and rad-artifact.
+set -eu
+
+fatal() {
+  echo "fatal: $*" >&2
+  exit 1
+}
+
+if [ "$#" -ne 0 ]; then
+  echo "usage: release/register" >&2
+  exit 2
+fi
+
+rid=rad:zyT4ocmuv2yx1aT2B9CQVwtVoFzr
+targets="x86_64-unknown-linux-musl aarch64-unknown-linux-musl x86_64-apple-darwin aarch64-apple-darwin"
+
+command -v git >/dev/null || fatal "git is not installed"
+cd "$(git rev-parse --show-toplevel)"
+rad_artifact=${WEFORGE_RAD_ARTIFACT_BIN:-rad-artifact}
+base=${WEFORGE_DOWNLOAD_URL:-https://weforge.build/releases/weforge}
+base=${base%/}
+
+version=$(awk '/^\[workspace.package\]/ { s = 1; next } /^\[/ { s = 0 } s && /^version = / { gsub(/^version = "|"$/, ""); print; exit }' Cargo.toml)
+[ -n "$version" ] || fatal "Cargo.toml has no [workspace.package] version"
+tag=releases/$version
+[ "$(git cat-file -t "$tag" 2>/dev/null)" = tag ] ||
+  fatal "there is no annotated tag $tag; see docs/release.md"
+[ "$(git rev-parse "$tag^{commit}")" = "$(git rev-parse HEAD)" ] ||
+  fatal "HEAD is not $tag; run git checkout $tag"
+
+dir=release/artifacts/$version
+for target in $targets; do
+  [ -f "$dir/weforge-$version-$target.tar.gz" ] ||
+    fatal "$dir has no weforge-$version-$target.tar.gz"
+done
+set -- "$dir"/*.tar.gz
+[ "$#" -eq 4 ] || fatal "$dir holds archives besides the four for $version"
+
+for tool in curl cmp "$rad_artifact"; do
+  command -v "$tool" >/dev/null || fatal "$tool is not installed"
+done
+
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+
+# Pass one: every archive is served with the bytes of the local file, and
+# gets its CID. Nothing is registered until all four pass.
+for target in $targets; do
+  name=weforge-$version-$target.tar.gz
+  url=$base/$version/$name
+  curl --proto '=https,file' -fsSL -o "$work/$name" "$url" ||
+    fatal "could not download $url"
+  cmp -s "$dir/$name" "$work/$name" ||
+    fatal "$url does not serve the bytes of $dir/$name"
+  cid=$("$rad_artifact" cid "$dir/$name") ||
+    fatal "rad-artifact could not compute the cid of $dir/$name"
+  [ -n "$cid" ] || fatal "rad-artifact printed no cid for $dir/$name"
+  echo "$cid" >"$work/$name.cid"
+done
+
+# Pass two: register each archive and where it is served. register runs as a
+# plain command so a failure stops the script; its --json summary goes to the
+# terminal.
+for target in $targets; do
+  name=weforge-$version-$target.tar.gz
+  read -r cid <"$work/$name.cid"
+  "$rad_artifact" register "$dir/$name" --repo "$rid" --revision "$tag" \
+    --name "$name" --json --no-input
+  "$rad_artifact" location add --repo "$rid" --cid "$cid" --revision "$tag" \
+    "$base/$version/$name"
+done
+"$rad_artifact" show "$tag" --repo "$rid" --pretty

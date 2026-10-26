@@ -1,0 +1,222 @@
+#!/bin/sh
+# Tests release/register against a fake rad-artifact and fake releases on the
+# local file system.
+#
+#   release/test-register
+#
+# Needs sh, git, curl, cmp, sed and awk.
+set -eu
+
+here=$(cd "$(dirname "$0")" && pwd)
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+targets="x86_64-unknown-linux-musl aarch64-unknown-linux-musl x86_64-apple-darwin aarch64-apple-darwin"
+rid=rad:zyT4ocmuv2yx1aT2B9CQVwtVoFzr
+passed=0
+failed=0
+
+# A fake rad-artifact: cid prints bafk<file name> and writes nothing, so it
+# is not logged; every other command appends its arguments to $work/log, and
+# register fails for the file named in FAKE_REGISTER_FAILS.
+cat >"$work/rad-artifact" <<EOT
+#!/bin/sh
+if [ "\$1" = cid ]; then
+  [ -n "\${FAKE_CID_EMPTY:-}" ] || echo "bafk\$(basename "\$2")"
+  exit 0
+fi
+echo "\$*" >>"$work/log"
+if [ "\$1" = register ] && [ "\$(basename "\$2")" = "\${FAKE_REGISTER_FAILS:-}" ]; then
+  echo "register failed" >&2
+  exit 1
+fi
+EOT
+chmod 755 "$work/rad-artifact"
+
+# repo DIR [VERSION]: a Git checkout at DIR whose HEAD is the annotated tag
+# releases/VERSION, with four archives under release/artifacts/VERSION.
+repo() {
+  mkdir -p "$1/release/artifacts/$2"
+  printf '[workspace.package]\nversion = "%s"\n\n[workspace.dependencies]\nversion = "9.9.9"\n' "$2" \
+    >"$1/Cargo.toml"
+  for target in $targets; do
+    printf 'archive of %s\n' "$target" >"$1/release/artifacts/$2/weforge-$2-$target.tar.gz"
+  done
+  git init -q "$1"
+  git -C "$1" add Cargo.toml
+  git -C "$1" -c user.name=test -c user.email=test@example.com -c commit.gpgSign=false \
+    commit -q -m release
+  git -C "$1" -c user.name=test -c user.email=test@example.com -c tag.gpgSign=false \
+    tag -a -m "weforge $2" "releases/$2"
+}
+
+# served DIR: a published copy of the archives of $good.
+served() {
+  mkdir -p "$1/0.2.0"
+  cp "$good/release/artifacts/0.2.0/"*.tar.gz "$1/0.2.0/"
+}
+
+good=$work/good
+repo "$good" 0.2.0
+first=weforge-0.2.0-x86_64-unknown-linux-musl.tar.gz
+third=weforge-0.2.0-x86_64-apple-darwin.tar.gz
+
+published=$work/published
+served "$published"
+
+altered=$work/altered
+served "$altered"
+printf x >>"$altered/0.2.0/$third"
+
+missing=$work/missing
+served "$missing"
+rm "$missing/0.2.0/$third"
+
+few=$work/few
+cp -R "$good" "$few"
+rm "$few/release/artifacts/0.2.0/$third"
+
+extra=$work/extra
+cp -R "$good" "$extra"
+cp "$extra/release/artifacts/0.2.0/$first" "$extra/release/artifacts/0.2.0/weforge-0.2.0-riscv64.tar.gz"
+
+moved=$work/moved
+cp -R "$good" "$moved"
+git -C "$moved" -c user.name=test -c user.email=test@example.com -c commit.gpgSign=false \
+  commit -q --allow-empty -m later
+
+untagged=$work/untagged
+cp -R "$good" "$untagged"
+git -C "$untagged" tag -d releases/0.2.0 >/dev/null
+
+lightweight=$work/lightweight
+cp -R "$good" "$lightweight"
+git -C "$lightweight" tag -d releases/0.2.0 >/dev/null
+git -C "$lightweight" tag releases/0.2.0
+
+# run CHECKOUT ROOT [VARIABLE=VALUE...]: runs release/register in CHECKOUT
+# with releases served from ROOT. Leaves its standard output in $out, its
+# standard error in $err and its exit status in $status; empties $work/log.
+run() {
+  checkout=$1
+  root=$2
+  shift 2
+  : >"$work/log"
+  set +e
+  out=$(cd "$checkout" && env "WEFORGE_RAD_ARTIFACT_BIN=$work/rad-artifact" \
+    "WEFORGE_DOWNLOAD_URL=file://$root" "$@" sh "$here/register" 2>"$work/err")
+  status=$?
+  set -e
+  err=$(cat "$work/err")
+}
+
+# expect DESCRIPTION COMMAND...: one passing case when COMMAND succeeds.
+expect() {
+  description=$1
+  shift
+  if "$@"; then
+    passed=$((passed + 1))
+  else
+    failed=$((failed + 1))
+    printf 'FAIL: %s\n--- output ---\n%s\n--- error ---\n%s\n--- log ---\n%s\n--------------\n' \
+      "$description" "$out" "$err" "$(cat "$work/log")" >&2
+  fi
+}
+exited() { [ "$status" -eq "$1" ]; }
+fails_with() { [ "$status" -eq 1 ] && [ "$err" = "$1" ]; }
+# curl says why before register says what it could not do.
+fails_last_with() { [ "$status" -eq 1 ] && [ "$(printf '%s\n' "$err" | tail -n 1)" = "$1" ]; }
+logged_nothing() { [ ! -s "$work/log" ]; }
+logged() { [ "$(cat "$work/log")" = "$1" ]; }
+
+# What a registration of the four archives writes to the log.
+tag=releases/0.2.0
+base=file://$published
+expected=
+for target in $targets; do
+  name=weforge-0.2.0-$target.tar.gz
+  expected="${expected}register release/artifacts/0.2.0/$name --repo $rid --revision $tag --name $name --json --no-input
+location add --repo $rid --cid bafk$name --revision $tag $base/0.2.0/$name
+"
+done
+expected="${expected}show $tag --repo $rid --pretty"
+
+run "$good" "$published"
+expect "published archives: exits 0" exited 0
+expect "published archives: registers each and adds its location" logged "$expected"
+expect "published archives: writes nothing to stderr" test -z "$err"
+
+run "$good" "$published" "WEFORGE_DOWNLOAD_URL=file://$published/"
+expect "a download URL ending in a slash: exits 0" exited 0
+expect "a download URL ending in a slash: records the locations without it" logged "$expected"
+
+run "$good" "$altered"
+expect "altered archive: exits 1" exited 1
+expect "altered archive: names the archive and its served copy" \
+  fails_with "fatal: file://$altered/0.2.0/$third does not serve the bytes of release/artifacts/0.2.0/$third"
+expect "altered archive: registers nothing" logged_nothing
+
+run "$good" "$missing"
+expect "missing download: exits 1" exited 1
+expect "missing download: names the URL" \
+  fails_last_with "fatal: could not download file://$missing/0.2.0/$third"
+expect "missing download: registers nothing" logged_nothing
+
+run "$moved" "$published"
+expect "HEAD past the tag: exits 1" exited 1
+expect "HEAD past the tag: says to check out the tag" \
+  fails_with "fatal: HEAD is not releases/0.2.0; run git checkout releases/0.2.0"
+expect "HEAD past the tag: registers nothing" logged_nothing
+
+run "$untagged" "$published"
+expect "no tag: exits 1" exited 1
+expect "no tag: says there is no annotated tag" \
+  fails_with "fatal: there is no annotated tag releases/0.2.0; see docs/release.md"
+expect "no tag: registers nothing" logged_nothing
+
+run "$lightweight" "$published"
+expect "lightweight tag: exits 1" exited 1
+expect "lightweight tag: says there is no annotated tag" \
+  fails_with "fatal: there is no annotated tag releases/0.2.0; see docs/release.md"
+
+run "$few" "$published"
+expect "three archives: exits 1" exited 1
+expect "three archives: names the directory and the archive" \
+  fails_with "fatal: release/artifacts/0.2.0 has no $third"
+expect "three archives: registers nothing" logged_nothing
+
+run "$extra" "$published"
+expect "a fifth archive: exits 1" exited 1
+expect "a fifth archive: names the directory" \
+  fails_with "fatal: release/artifacts/0.2.0 holds archives besides the four for 0.2.0"
+expect "a fifth archive: registers nothing" logged_nothing
+
+run "$good" "$published" FAKE_CID_EMPTY=1
+expect "cid prints nothing: exits 1" exited 1
+expect "cid prints nothing: says so" \
+  fails_with "fatal: rad-artifact printed no cid for release/artifacts/0.2.0/$first"
+expect "cid prints nothing: registers nothing" logged_nothing
+
+second=weforge-0.2.0-aarch64-unknown-linux-musl.tar.gz
+run "$good" "$published" "FAKE_REGISTER_FAILS=$second"
+expect "register fails: exits 1" exited 1
+expect "register fails: stops before that archive's location" \
+  logged "register release/artifacts/0.2.0/$first --repo $rid --revision $tag --name $first --json --no-input
+location add --repo $rid --cid bafk$first --revision $tag $base/0.2.0/$first
+register release/artifacts/0.2.0/$second --repo $rid --revision $tag --name $second --json --no-input"
+
+run "$good" "$published" "WEFORGE_RAD_ARTIFACT_BIN=$work/no-such-tool"
+expect "no rad-artifact: exits 1" exited 1
+expect "no rad-artifact: names the tool" \
+  fails_with "fatal: $work/no-such-tool is not installed"
+
+: >"$work/log"
+set +e
+out=$(cd "$good" && sh "$here/register" extra 2>"$work/err")
+status=$?
+set -e
+err=$(cat "$work/err")
+expect "an argument: exits 2" exited 2
+expect "an argument: prints usage" test "$err" = "usage: release/register"
+
+printf '%s passed, %s failed\n' "$passed" "$failed"
+[ "$failed" -eq 0 ]
