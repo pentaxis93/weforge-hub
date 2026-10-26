@@ -46,8 +46,8 @@ cargo build --release -p registry -p observatory
 
 Build exactly these two packages. Cargo unifies the features of a dependency
 across every package in one build, so a wider selection, such as the whole
-workspace, builds binaries from inputs a release does not record; the
-[release guide](release.md#versions) gives the rule. The build produces
+workspace, can build these programs with features this selection does not
+choose, and so build different binaries. The build produces
 `target/release/registry` and `target/release/observatory`.
 Each program names the commit it was built from:
 `target/release/registry --version` prints `registry <version> (<commit>)`,
@@ -78,7 +78,10 @@ The native tests are ignored by default; the
 Radicle binaries. [CONTRIBUTING.md](../CONTRIBUTING.md) also explains how to
 submit a Radicle patch.
 
-A release of the seed's programs passes the everyday checks and the native
-suites before its merge. It is then tagged, and WeForge Operations pins the
-tag, deploys it and checks the deployed seed, as the
-[release guide](release.md#a-seed-release) describes.
+A release passes the everyday checks and the native suites before its merge.
+It is then tagged. WeForge's seed runs a release once weforge-infra
+(`rad:z4UfkCMB1pmskpWMQUutj8yr7aLF3`) pins and deploys it.
+[Deploying the seed](release.md#deploying-the-seed) describes the deployment
+going forward: the seed pinned by the release tag `releases/<version>` and
+checked with `cargo xtask check-seed`. Both wait on the change to weforge-infra
+requested in [Hand off](release.md#6-hand-off).

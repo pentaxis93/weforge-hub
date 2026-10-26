@@ -17,6 +17,9 @@ Not yet released.
 - Every release registers its `weforge` archives in a Radicle release
   record against the tag, with their weforge.build URLs, which is what
   weforge.build counts.
+- The version line in `contracts/conventions.md` takes the grammar
+  `X.Y.Z`, `X.Y.Z-dev` or `X.Y.Z-rc.N`; its candidate form was
+  `X.Y.Z-dev.N`.
 - The crates.io publishing machinery is retired: no package is publishable
   and `cargo xtask check-publish` is gone.
 - `weforge status [RID]` reports how WeForge sees a repository: whether the

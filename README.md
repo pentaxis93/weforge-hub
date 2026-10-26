@@ -75,9 +75,10 @@ A coding tool can follow the setup instructions at
 ## This repository
 
 This repository holds WeForge's software: the `weforge` command and the
-programs that run the WeForge seed. They share one Cargo workspace, so a change
-that crosses them is one change. The seed's programs and the command keep their
-own interfaces and release boundaries.
+programs that run the WeForge seed. They share one Cargo workspace and one
+version, so a change that crosses them is one change, and one release tag names
+the revision of them all. The seed's programs and the command each keep the
+interface their [contracts](contracts/) define.
 
 | Package | Purpose |
 | --- | --- |
@@ -91,14 +92,15 @@ own interfaces and release boundaries.
 | [`seed-httpd`](crates/seed-httpd/) | Native tests for radicle-httpd running as part of the seed node. |
 | [`test-fixture`](crates/test-fixture/) | Fixtures shared by the native and HTTP test suites. |
 | [`registry-testing`](crates/registry-testing/) | The registry's router serving a disposable site, for HTTP tests of the registry, the `weforge` command and `xtask`. |
-| [`xtask`](xtask/) | The `weforge` command's macOS check through `cargo xtask check-macos`, the version check and release tags through `cargo xtask check-versions` and `cargo xtask tag`, the read-only check of a deployed seed through `cargo xtask check-seed`, and the command's native registry suite against this tree's `registry` through `cargo xtask registry-native`. |
+| [`xtask`](xtask/) | The `weforge` command's macOS check through `cargo xtask check-macos`, the version check and the signed release tag through `cargo xtask check-versions` and `cargo xtask tag`, the read-only check of a deployed seed through `cargo xtask check-seed`, and the command's native registry suite against this tree's `registry` through `cargo xtask registry-native`. |
 
-[`release/`](release/) holds the command's release build, its install script
-and the script's tests.
+[`release/`](release/) holds the command's release build, its install script,
+the registration of a release's archives in its Radicle release record, and
+their tests.
 
 To build or work on the command, start with its [README](crates/weforge/README.md).
-The [release guide](docs/release.md) describes how the command and the seed's
-programs are released.
+The [release guide](docs/release.md) describes how the repository is released:
+one version, one signed tag, and the command's archives published and recorded.
 To run a seed like WeForge's, start with [the WeForge seed](docs/seed.md).
 [CONTRIBUTING.md](CONTRIBUTING.md) describes the checks every change passes and
 how to submit a Radicle patch.

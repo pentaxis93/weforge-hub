@@ -24,8 +24,12 @@ a patch.
 - network access to `static.rust-lang.org` for the first run of
   `cargo xtask check-macos`, and a host `ar`, which a native C build toolchain
   provides;
-- OpenSSH `ssh-keygen` for the registry's signature tests and the `weforge`
-  command's identity tests, plus `ssh-agent` for the command's tests;
+- OpenSSH `ssh-keygen` for the registry's signature tests, the `weforge`
+  command's identity tests and `cargo xtask check-versions`, which verifies a
+  release tag's signature, plus `ssh-agent` and `ssh-add` for the command's
+  tests and xtask's;
+- the Radicle `rad` CLI, with the Radicle key loaded in `ssh-agent`, for
+  `cargo xtask tag`;
 - pseudo-terminals, which the `weforge` command's prompt tests open;
 - Git, OpenSSH and the shell utilities, which the suites that keep an
   installed Radicle out find on `PATH` rather than assume at `/usr/bin` or
@@ -56,7 +60,8 @@ cargo xtask check-versions
 cargo xtask check-macos
 ```
 
-A change under `release/` also passes the install script's checks in
+A change under `release/` also passes the install script's checks and
+`release/test-register`, in
 [Changing the install script](docs/release.md#changing-the-install-script).
 
 The default suite covers the seed's libraries, CLI envelopes, reconciliation
@@ -83,13 +88,15 @@ official release's `rustc --version` and the SHA-256 from the archive's
 published `.sha256` file; `xtask`'s tests fail until the pin matches the
 toolchain.
 
-`cargo xtask check-versions` checks each versioned package's version
-against its release tags and `rad/main`, which it needs fetched: a
-released version must be tagged once it reaches `main`, and a tagged
-package must not change while it keeps that version. It also holds the
-registry API's v1 fixtures, `crates/registry-api/tests/v1/`, append-only.
-The [release guide](docs/release.md#versions) gives the rules, and each
-failure names its fix. Pass `--main <ref>` to check against another line.
+`cargo xtask check-versions` checks the version in the root `Cargo.toml`
+against the `releases/*` tags and `rad/main`, which it needs fetched. A
+released or candidate version must be tagged once it reaches `main`; a tagged
+commit is the last at its version, so the first change after a release raises
+the version; and a release tag's signature must verify against the allowed
+signers in `release/install.sh` at the tag's commit. It also holds the registry API's v1
+fixtures, `crates/registry-api/tests/v1/`, append-only. The
+[release guide](docs/release.md#versions) gives the rules, and each failure
+names its fix. Pass `--main <ref>` to check against another line.
 
 When a change alters what the `weforge` command or the seed's `registry` or
 `observatory` does, or the interface of a library another program builds on,
@@ -121,9 +128,9 @@ binaries fail an explicitly selected test; they do not silently skip it.
 The unfiltered `cargo test -- --ignored` also selects the `weforge` command's
 native suites, which need their own prerequisites. Those suites and their
 prerequisites are described in the command's
-[testing guide](crates/weforge/docs/testing.md#native-suites). A release of the
-seed's programs passes the seed's native suites and the everyday checks before
-its merge, as the [release guide](docs/release.md#a-seed-release) describes.
+[testing guide](crates/weforge/docs/testing.md#native-suites). A release
+passes the seed's native suites and the everyday checks before its merge, as
+the [release procedure](docs/release.md#1-patch) describes.
 
 ## Contract-first changes
 

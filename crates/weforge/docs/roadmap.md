@@ -12,9 +12,6 @@ built-in production endpoint, and native checks exercise the registry with
 disposable nodes. A live run against `seed.weforge.build`, which has served
 the registry since 2026-09-26, has not been made yet.
 
-Publish the command's first release as signed archives on weforge.build through
-[A command release](../../../docs/release.md#a-command-release).
-
 Verify prerequisite installation and node lifecycle on real Ubuntu/Debian
 x86_64 and ARM64 hosts and on WSL2. Login, protected key handling and WSL
 shutdown/restart need those environments; development container and adapter
@@ -38,7 +35,9 @@ node lifecycle verification above, and under launchd once macOS hosts exist.
 
 ## Implemented outcomes
 
-These capabilities are present in source; none has been distributed as a release.
+These capabilities are present in source. The command's first release, 0.1.0,
+was published as signed archives on weforge.build on 2026-10-13, and the
+[changelog](../../../CHANGELOG.md) records what each release contains.
 
 - Add a project to WeForge with `weforge init`, creating the Git and Radicle layers where they are missing and registering the repository.
 - Let a delegate register a repository already on Radicle.

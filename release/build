@@ -117,7 +117,7 @@ echo
 cat ./*.sha256
 echo
 if [ "$mode" = release ]; then
-  echo "Release $version is in $out. Hand it to WeForge Operations; see docs/release.md."
+  echo "Release $version is in $out. Hand it to weforge-infra; see docs/release.md."
 else
   echo "Rehearsal $version is in $out, signed with a throwaway key. Do not publish it."
 fi

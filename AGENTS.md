@@ -17,10 +17,10 @@ Checks, from the repository root:
     cargo xtask check-macos
 
 Delivery: none from this repository. A change is done once its patch is merged
-to `main`; command changes reach users with the next command release. The seed
-at `seed.weforge.build` takes a revision when WeForge Operations
-(`rad:z3ndq6bqb61mu7hUwfwFjZDZNJEJb`) pins its release tag, by the
-[seed-release procedure](docs/release.md#a-seed-release). The `weforge` command
-is built and signed here and published on weforge.build by WeForge Operations,
-by the [command-release procedure](docs/release.md#a-command-release),
-first run on 2026-10-13.
+to `main`; command changes reach users with the next final release, made by
+the [release procedure](docs/release.md#the-release-procedure). A release is
+tagged, its `weforge` archives are built and signed, and they are registered in
+its Radicle release record, here; weforge-infra
+(`rad:z4UfkCMB1pmskpWMQUutj8yr7aLF3`) publishes them on weforge.build, and the
+seed at `seed.weforge.build` takes a revision when weforge-infra pins it, as
+[Deploying the seed](docs/release.md#deploying-the-seed) describes.
