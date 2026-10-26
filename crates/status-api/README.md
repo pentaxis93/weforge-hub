@@ -14,7 +14,8 @@ is the authority, and this crate implements its shape.
 A service takes the crate as a Cargo git dependency pinned by the commit of
 this repository it was built against, so the writer and the reader compile
 against one definition. Its dependencies are `serde` and `time`. Its Rust
-interface is not yet a public API, and it is not published on crates.io.
+interface is not yet a public API. The crate is versioned and released with
+the repository and is not published on crates.io.
 
 ## What the crate holds
 

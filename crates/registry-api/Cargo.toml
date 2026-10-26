@@ -1,16 +1,12 @@
 [package]
 name = "weforge-registry-api"
-version = "0.2.0-dev"
+version.workspace = true
 description = "The WeForge registry API: its wire types, signed requests and evolution rules, shared by the registry service and its clients"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-readme = "README.md"
-keywords = ["weforge", "radicle", "registry", "sshsig"]
-categories = ["api-bindings", "authentication"]
-include = ["/src/", "/README.md", "/CHANGELOG.md", "/LICENSE"]
-publish = true
+publish.workspace = true
 
 [dependencies]
 base64ct.workspace = true

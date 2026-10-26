@@ -15,7 +15,6 @@ Checks, from the repository root:
     cargo test
     cargo xtask check-versions
     cargo xtask check-macos
-    cargo xtask check-publish
 
 Delivery: none from this repository. A change is done once its patch is merged
 to `main`; command changes reach users with the next command release. The seed

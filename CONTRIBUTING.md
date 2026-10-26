@@ -24,8 +24,6 @@ a patch.
 - network access to `static.rust-lang.org` for the first run of
   `cargo xtask check-macos`, and a host `ar`, which a native C build toolchain
   provides;
-- network access to `index.crates.io` for `cargo xtask check-publish`, or its
-  `--offline` form;
 - OpenSSH `ssh-keygen` for the registry's signature tests and the `weforge`
   command's identity tests, plus `ssh-agent` for the command's tests;
 - pseudo-terminals, which the `weforge` command's prompt tests open;
@@ -56,7 +54,6 @@ cargo clippy --all-targets -- -D warnings
 cargo test
 cargo xtask check-versions
 cargo xtask check-macos
-cargo xtask check-publish
 ```
 
 A change under `release/` also passes the install script's checks in
@@ -94,25 +91,12 @@ registry API's v1 fixtures, `crates/registry-api/tests/v1/`, append-only.
 The [release guide](docs/release.md#versions) gives the rules, and each
 failure names its fix. Pass `--main <ref>` to check against another line.
 
-`cargo xtask check-publish` is Cargo's publish dry run retained as a
-packaging check for `weforge-conventions`, `weforge-registry-api`,
-`weforge-status-api` and `weforge` while weforge issue `6f98ec79`, “Retire
-the crates.io publishing machinery”, is open. WeForge does not publish these
-packages to crates.io.
-The check uploads nothing. It checks each package's metadata and file list,
-then runs the dry run, which reads the crates.io index. Where there is no
-network, `cargo xtask check-publish --offline` works from Cargo's local copy
-of the index without resolving dependencies against the live index.
-A packaged crate holds its `src/`, `README.md`, `CHANGELOG.md` and `LICENSE`,
-and the command's `assets/` and `build.rs`; a new file elsewhere in one of
-those crates must stay out of its manifest's `include` list. The check's
-`--build` form also builds each package alone from its packaged files.
-The [release guide](docs/release.md#cratesio) explains the retained tooling;
-it also describes the [version policy](docs/release.md#versions) and the
-[release procedure](docs/release.md#a-command-release). When a change alters
-what a versioned package does (`weforge`, `weforge-conventions`,
-`weforge-registry-api`, `weforge-status-api`, `registry` or `observatory`),
-add it to that package's `CHANGELOG.md`, under its top heading.
+When a change alters what the `weforge` command or the seed's `registry` or
+`observatory` does, or the interface of a library another program builds on,
+such as `weforge-registry-api` or `weforge-status-api`, add it to the root
+[`CHANGELOG.md`](CHANGELOG.md), under its top heading. The repository has
+[one version](docs/release.md#versions), and no package is published to
+crates.io.
 
 ## Native suites
 

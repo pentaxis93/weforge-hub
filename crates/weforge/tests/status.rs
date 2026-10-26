@@ -70,7 +70,7 @@ fn status_address(stub: &StubRegistry) -> String {
 }
 
 fn advertise(stub: &StubRegistry, address: &str) {
-    let body = json!({"service": "registry", "version": "0.1.2", "commit": null,
+    let body = json!({"service": "registry", "version": "0.2.0", "commit": null,
                       "contracts": [registry_api::CONTRACT],
                       "services": {"pages": {"status": address}}})
     .to_string();

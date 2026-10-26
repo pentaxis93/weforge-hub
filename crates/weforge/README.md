@@ -251,7 +251,7 @@ The executable is written to `target/debug/weforge`.
   describes project direction and implemented outcomes.
 - The [testing guide](https://weforge.build/nodes/seed.weforge.build/rad:zyT4ocmuv2yx1aT2B9CQVwtVoFzr/tree/main/crates/weforge/docs/testing.md)
   describes the native and platform checks.
-- The [changelog](https://weforge.build/nodes/seed.weforge.build/rad:zyT4ocmuv2yx1aT2B9CQVwtVoFzr/tree/main/crates/weforge/CHANGELOG.md)
+- The [changelog](https://weforge.build/nodes/seed.weforge.build/rad:zyT4ocmuv2yx1aT2B9CQVwtVoFzr/tree/main/CHANGELOG.md)
   lists what each version changed.
 
 ## Licence

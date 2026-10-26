@@ -5,9 +5,8 @@ library: how a program ends, what it writes where, the form of an error code,
 what a signal does and how a program names its version.
 
 The crate is internal to WeForge's programs, the `weforge` command and the
-programs that run the WeForge seed, and is not published on crates.io.
-Version 0.1.0 is released with the `weforge` command and is not published on
-crates.io.
+programs that run the WeForge seed. It is versioned and released with the
+repository and is not published on crates.io.
 
 ## The conventions
 

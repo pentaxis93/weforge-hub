@@ -11,8 +11,9 @@ Ed25519 key. The
 is the authority, and this crate implements it.
 
 Two programs use the crate: `registry serve`, the service, and the `weforge`
-command, a client. Its Rust interface is not yet a public API. Version 0.1.0
-is released with the `weforge` command and is not published on crates.io.
+command, a client. Its Rust interface is not yet a public API. The crate is
+versioned and released with the repository and is not published on
+crates.io.
 
 ## What the crate holds
 
@@ -86,11 +87,11 @@ gives the full rule.
 
 ## Versions
 
-The crate's version describes its Rust interface. It is not the wire
-version: the wire contract is `weforge-registry-v1`, and a new version of the
-crate may speak the same wire contract. The
-[changelog](https://weforge.build/nodes/seed.weforge.build/rad:zyT4ocmuv2yx1aT2B9CQVwtVoFzr/tree/main/crates/registry-api/CHANGELOG.md)
-says which wire contract each version speaks.
+The crate carries the repository's version. It is not the wire version: the
+wire contract is `weforge-registry-v1`, and a new release may speak the same
+wire contract. The
+[changelog](https://weforge.build/nodes/seed.weforge.build/rad:zyT4ocmuv2yx1aT2B9CQVwtVoFzr/tree/main/CHANGELOG.md)
+records what each release changed.
 
 ## Licence
 

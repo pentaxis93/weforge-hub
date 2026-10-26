@@ -484,21 +484,23 @@ After an upgrade, check the deployment from any machine with a checkout of
 this repository, read-only:
 
 ```sh
-cargo xtask check-seed --expect registry-X.Y.Z
+cargo xtask check-seed --expect releases/X.Y.Z
 ```
 
-It checks that `GET /registry` names `registry-X.Y.Z`'s version and commit
-and serves `weforge-registry-v1`, that a challenge is issued, that this
-repository is registered and that a shallow clone through the public HTTPS
-path reaches a delegate's default-branch commit, and that the stats
-document the [observatory](observatory.md) publishes on the public site is
-one its contract describes. It prints one JSON summary and exits 0 only when
-every step passed. `--expect` reads the release tags from the seed over
-HTTPS, with `git` and no Radicle tool, and accepts only a release tag the
-seed has and `cargo xtask check-versions` would accept: annotated, on a
-commit carrying that version, and, where the clone has a local tag of that
-name, annotated too and on the same commit. Without `--expect` it checks a
-seed running any build. `--url` names another seed's public origin,
+It checks that `GET /registry` names the version and commit of the release
+tagged `releases/X.Y.Z` and serves `weforge-registry-v1`, that a challenge
+is issued, that this repository is registered and that a shallow clone
+through the public HTTPS path reaches a delegate's default-branch commit,
+and that the stats document the [observatory](observatory.md) publishes on
+the public site is one its contract describes. It prints one JSON summary
+and exits 0 only when every step passed. `--expect` also takes a release
+candidate's tag, `releases/X.Y.Z-rc.N`. It reads the release tags from the
+seed over HTTPS, with `git` and no Radicle tool, and accepts only a release
+tag the seed has that is annotated, on a commit carrying that version, and,
+where the clone has a local tag of that name, annotated too and on the same
+commit. It does not verify the tag's signature, which
+`cargo xtask check-versions` does. Without `--expect` it
+checks a seed running any build. `--url` names another seed's public origin,
 `https://seed.weforge.build` by default, and `--rid` a repository it holds.
 `--stats` names the stats document's full URL,
 `https://weforge.build/stats.json` by default. An option it cannot use, or

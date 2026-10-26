@@ -1,22 +1,19 @@
-//! Release versions: the grammar every versioned package's version follows,
-//! the packages that have one, and the checks that need no Git. Each
-//! manifest is held to the grammar, each changelog to its manifest, and each
-//! requirement on a published library to that library's version.
-//! docs/release.md's Versions section states the rules.
+//! Release versions: the grammar the repository's version follows, where
+//! the root manifest holds it, and the checks that need no Git. The version
+//! is held to the grammar, every member to inheriting it unpublished, every
+//! dependency on a member to a path without a version, and the changelog to
+//! the version. docs/release.md's Versions section states the rules.
 
 use std::cmp::Ordering;
 use std::fmt;
 
-/// The packages that have a release version and a `CHANGELOG.md`. Every
-/// other workspace package is never released and keeps `publish = false`.
-pub(crate) const VERSIONED: [&str; 6] = [
-    "weforge-conventions",
-    "weforge-registry-api",
-    "weforge-status-api",
-    "weforge",
-    "registry",
-    "observatory",
-];
+/// The forms a version takes, as a message names them.
+pub(crate) const GRAMMAR: &str = "X.Y.Z, X.Y.Z-dev or X.Y.Z-rc.N";
+
+/// The repository's changelog, at its root: the top heading is the
+/// version's base.
+#[cfg(test)]
+pub(crate) const CHANGELOG: &str = "CHANGELOG.md";
 
 /// The three forms of a version.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -139,11 +136,13 @@ impl fmt::Display for Version {
     }
 }
 
-/// The `version` string of a manifest's `[package]` table, read as TOML;
-/// `None` for a manifest that does not parse or a version it inherits.
-pub(crate) fn manifest_version(manifest: &str) -> Option<String> {
+/// The `version` string of the root manifest's `[workspace.package]`
+/// table, read as TOML; `None` for a manifest that does not parse or has
+/// none.
+pub(crate) fn workspace_version(manifest: &str) -> Option<String> {
     let manifest: toml::Table = toml::from_str(manifest).ok()?;
     manifest
+        .get("workspace")?
         .get("package")?
         .get("version")?
         .as_str()
@@ -176,23 +175,33 @@ mod tests {
 
     use serde_json::{Value, json};
 
-    use super::{Form, VERSIONED, Version, manifest_version};
+    use super::{CHANGELOG, Form, GRAMMAR, Version, workspace_version};
 
-    /// Where a changelog departs from the package's `version`.
-    fn changelog_defects(name: &str, version: Version, changelog: &str) -> Vec<String> {
+    /// The workspace version read by the grammar, or what is wrong with it.
+    fn grammar_defect(text: &str) -> Result<Version, String> {
+        Version::parse(text).ok_or_else(|| {
+            format!(
+                "Cargo.toml's [workspace.package] version {text} is not {GRAMMAR} \
+                 (docs/release.md#versions)"
+            )
+        })
+    }
+
+    /// Where the changelog departs from the workspace's `version`.
+    fn changelog_defects(version: Version, changelog: &str) -> Vec<String> {
         let base = version.base();
         let mut lines = changelog
             .lines()
             .skip_while(|line| !line.starts_with("## "));
         let Some(heading) = lines.next() else {
             return vec![format!(
-                "{name}'s CHANGELOG.md has no `## ` heading; its top one is `## {base}`"
+                "{CHANGELOG} has no `## ` heading; its top one is `## {base}`"
             )];
         };
         let mut defects = Vec::new();
         if heading != format!("## {base}") {
             defects.push(format!(
-                "{name}'s CHANGELOG.md begins with `{heading}`, not `## {base}`, \
+                "{CHANGELOG} begins with `{heading}`, not `## {base}`, \
                  the version {version} without its suffix"
             ));
         }
@@ -207,32 +216,10 @@ mod tests {
         };
         if !agrees {
             defects.push(format!(
-                "{name}'s CHANGELOG.md entry for {base} begins {first:?}, not with \
+                "{CHANGELOG} entry for {base} begins {first:?}, not with \
                  {expected}, as {version} needs"
             ));
         }
-        defects
-    }
-
-    /// Where the workspace, as `cargo metadata --no-deps` describes it,
-    /// departs from the version rules. The changelogs are read beside the
-    /// manifests.
-    fn workspace_defects(metadata: &Value) -> Vec<String> {
-        let Some(packages) = metadata["packages"].as_array() else {
-            return vec!["cargo metadata lists no packages".to_owned()];
-        };
-        let mut defects = publication_defects(packages);
-        for package in packages {
-            let name = package["name"].as_str().unwrap_or_default();
-            if !VERSIONED.contains(&name) {
-                continue;
-            }
-            let version = package["version"].as_str().unwrap_or_default();
-            let changelog = directory(package)
-                .and_then(|directory| std::fs::read_to_string(directory.join("CHANGELOG.md")).ok());
-            defects.extend(package_defects(name, version, changelog.as_deref()));
-        }
-        defects.extend(requirement_defects(packages));
         defects
     }
 
@@ -260,77 +247,80 @@ mod tests {
                 .is_ok_and(|day| (1..=31).contains(&day))
     }
 
-    /// The directory of a package's manifest.
-    fn directory(package: &Value) -> Option<&Path> {
-        Path::new(package["manifest_path"].as_str()?).parent()
-    }
-
-    /// What is wrong with one versioned package: its version off the
-    /// grammar, its changelog missing, or a changelog that disagrees with the
-    /// version.
-    fn package_defects(name: &str, version: &str, changelog: Option<&str>) -> Vec<String> {
-        let Some(parsed) = Version::parse(version) else {
-            return vec![format!(
-                "{name}'s version {version} is not X.Y.Z, X.Y.Z-dev or X.Y.Z-rc.N \
-                 (docs/release.md#versions)"
-            )];
-        };
-        match changelog {
-            Some(changelog) => changelog_defects(name, parsed, changelog),
-            None => vec![format!("{name} has no CHANGELOG.md beside its manifest")],
-        }
-    }
-
-    /// Every workspace package is in [`VERSIONED`] or `publish = false` and
-    /// absent from it, and every name in it is a workspace package.
-    fn publication_defects(packages: &[Value]) -> Vec<String> {
+    /// Every member, as `cargo metadata --no-deps` describes it, has the
+    /// workspace's `version` and is unpublished.
+    fn member_defects(version: &str, packages: &[Value]) -> Vec<String> {
         let mut defects = Vec::new();
         for package in packages {
             let name = package["name"].as_str().unwrap_or_default();
-            let unpublished = package["publish"].as_array().is_some_and(Vec::is_empty);
-            if !VERSIONED.contains(&name) && !unpublished {
+            let own = package["version"].as_str().unwrap_or_default();
+            if own != version {
                 defects.push(format!(
-                    "{name} is neither in VERSIONED in xtask/src/versions.rs nor `publish = false`"
+                    "{name}'s version is {own}, not the workspace's {version}; every member \
+                     inherits it with `version.workspace = true`"
                 ));
             }
-        }
-        for name in VERSIONED {
-            if !packages.iter().any(|package| package["name"] == name) {
+            if !package["publish"].as_array().is_some_and(Vec::is_empty) {
                 defects.push(format!(
-                    "VERSIONED names {name}, which is not a workspace package"
+                    "{name} is publishable; every member carries `publish.workspace = true`, \
+                     and the workspace sets `publish = false`"
                 ));
             }
         }
         defects
     }
 
-    /// A requirement on a published package, wherever it is written, is
-    /// exactly that package's version, as the root manifest's
-    /// `[workspace.dependencies]` gives it to every member.
+    /// Every member's manifest inherits the version rather than writing the
+    /// same one, so that a raise in the root manifest reaches it.
+    fn inheritance_defects(packages: &[Value]) -> Vec<String> {
+        let mut defects = Vec::new();
+        for package in packages {
+            let name = package["name"].as_str().unwrap_or_default();
+            let path = package["manifest_path"].as_str().unwrap_or_default();
+            let manifest = match std::fs::read_to_string(path) {
+                Ok(text) => toml::from_str::<toml::Table>(&text)
+                    .map_err(|error| format!("cannot read {path} as TOML: {error}")),
+                Err(error) => Err(format!("cannot read {path}: {error}")),
+            };
+            let inherited = match manifest {
+                Ok(manifest) => manifest
+                    .get("package")
+                    .and_then(|package| package.get("version"))
+                    .and_then(toml::Value::as_table)
+                    .is_some_and(|version| {
+                        version.len() == 1
+                            && version.get("workspace") == Some(&toml::Value::Boolean(true))
+                    }),
+                Err(defect) => {
+                    defects.push(defect);
+                    continue;
+                }
+            };
+            if !inherited {
+                defects.push(format!(
+                    "{name}'s Cargo.toml writes its own version; every member carries \
+                     `version.workspace = true`"
+                ));
+            }
+        }
+        defects
+    }
+
+    /// A dependency on a workspace member, wherever it is written, is a path
+    /// dependency with no version requirement: nothing resolves it from a
+    /// registry.
     fn requirement_defects(packages: &[Value]) -> Vec<String> {
         let mut defects = Vec::new();
-        for library in packages
-            .iter()
-            .filter(|package| package["publish"].is_null())
-        {
-            let name = library["name"].as_str().unwrap_or_default();
-            let version = library["version"].as_str().unwrap_or_default();
-            let Some(library_directory) = directory(library) else {
-                continue;
-            };
-            for dependent in packages {
-                for dependency in dependent["dependencies"].as_array().into_iter().flatten() {
-                    let on_library = dependency["path"]
-                        .as_str()
-                        .is_some_and(|path| Path::new(path) == library_directory);
-                    let required = dependency["req"].as_str().unwrap_or_default();
-                    if on_library && required != format!("^{version}") {
-                        defects.push(format!(
-                            "{} requires {name} {required}; the requirement in Cargo.toml's \
-                             [workspace.dependencies] is exactly {version}",
-                            dependent["name"].as_str().unwrap_or_default()
-                        ));
-                    }
+        for dependent in packages {
+            for dependency in dependent["dependencies"].as_array().into_iter().flatten() {
+                let required = dependency["req"].as_str().unwrap_or_default();
+                if dependency["path"].is_string() && required != "*" {
+                    defects.push(format!(
+                        "{} requires {} {required}; a dependency on a workspace member is a \
+                         path dependency without a version",
+                        dependent["name"].as_str().unwrap_or_default(),
+                        dependency["name"].as_str().unwrap_or_default()
+                    ));
                 }
             }
         }
@@ -418,66 +408,97 @@ mod tests {
     }
 
     #[test]
-    fn the_package_version_is_read_from_the_package_table_only() {
-        let manifest = "[package]\nname = \"registry\"\nversion = \"0.1.0-dev\"\n\n\
-                        [dependencies]\nfoo = { version = \"1\" }\n";
-        assert_eq!(manifest_version(manifest).as_deref(), Some("0.1.0-dev"));
-        for written in [
-            "[package]\n\"version\"\t=\t'0.1.0-dev' # the next release\n",
-            "package.version = \"0.1.0-dev\"\n",
-            "package = { name = \"registry\", version = \"0.1.0-dev\" }\n",
-        ] {
-            assert_eq!(
-                manifest_version(written).as_deref(),
-                Some("0.1.0-dev"),
-                "{written}"
-            );
-        }
+    fn the_workspace_version_is_read_from_the_workspace_package_table_only() {
+        let root =
+            "[workspace]\nmembers = [\"a\"]\n\n[workspace.package]\nversion = \"0.2.0-dev\"\n";
+        assert_eq!(workspace_version(root).as_deref(), Some("0.2.0-dev"));
         assert_eq!(
-            manifest_version("[package]\nversion.workspace = true\n"),
+            workspace_version("workspace.package.version = \"0.2.0-dev\"\n").as_deref(),
+            Some("0.2.0-dev")
+        );
+        assert_eq!(
+            workspace_version("[package]\nversion = \"0.2.0-dev\"\n"),
             None
         );
-        assert_eq!(manifest_version("[dependencies]\nversion = \"1\"\n"), None);
-        assert_eq!(manifest_version("[package\nversion = \"1\"\n"), None);
+        assert_eq!(workspace_version("[workspace\n"), None);
+    }
+
+    #[test]
+    fn every_member_inherits_the_version_and_is_unpublished() {
+        let packages = [
+            json!({"name": "app", "version": "0.2.0-dev", "publish": [],
+                   "manifest_path": "/w/crates/app/Cargo.toml", "dependencies": []}),
+            json!({"name": "lib", "version": "0.1.0", "publish": [],
+                   "manifest_path": "/w/crates/lib/Cargo.toml", "dependencies": []}),
+            json!({"name": "pub", "version": "0.2.0-dev", "publish": null,
+                   "manifest_path": "/w/crates/pub/Cargo.toml", "dependencies": []}),
+        ];
+        assert_eq!(
+            member_defects("0.2.0-dev", &packages),
+            [
+                "lib's version is 0.1.0, not the workspace's 0.2.0-dev; every member inherits \
+                 it with `version.workspace = true`",
+                "pub is publishable; every member carries `publish.workspace = true`, and the \
+                 workspace sets `publish = false`",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_dependency_on_a_member_carries_no_version_requirement() {
+        let packages = [
+            json!({"name": "app", "dependencies": [
+                {"name": "weforge-conventions", "req": "^0.1.0", "path": "/w/crates/conventions"},
+            ]}),
+            json!({"name": "other", "dependencies": [
+                {"name": "weforge-conventions", "req": "*", "path": "/w/crates/conventions"},
+                {"name": "serde", "req": "^1.0", "path": null},
+            ]}),
+        ];
+        assert_eq!(
+            requirement_defects(&packages),
+            [
+                "app requires weforge-conventions ^0.1.0; a dependency on a workspace member is \
+                 a path dependency without a version"
+            ]
+        );
     }
 
     #[test]
     fn a_changelog_agrees_with_its_manifest() {
         let unreleased = "# Changelog\n\nIntro.\n\n## 0.2.0\n\nNot yet released.\n\n- A.\n";
-        assert!(changelog_defects("registry", version("0.2.0-dev"), unreleased).is_empty());
-        assert!(changelog_defects("registry", version("0.2.0-rc.3"), unreleased).is_empty());
+        assert!(changelog_defects(version("0.2.0-dev"), unreleased).is_empty());
+        assert!(changelog_defects(version("0.2.0-rc.3"), unreleased).is_empty());
         let released = "# Changelog\n\n## 0.2.0\n\n2026-10-12. Speaks v1.\n";
-        assert!(changelog_defects("registry", version("0.2.0"), released).is_empty());
+        assert!(changelog_defects(version("0.2.0"), released).is_empty());
 
         assert_eq!(
-            changelog_defects("registry", version("0.2.0"), unreleased),
+            changelog_defects(version("0.2.0"), unreleased),
             [
-                "registry's CHANGELOG.md entry for 0.2.0 begins \"Not yet released.\", \
+                "CHANGELOG.md entry for 0.2.0 begins \"Not yet released.\", \
               not with the release date, YYYY-MM-DD, as 0.2.0 needs"
             ]
         );
         assert_eq!(
-            changelog_defects("registry", version("0.2.0-dev"), released),
+            changelog_defects(version("0.2.0-dev"), released),
             [
-                "registry's CHANGELOG.md entry for 0.2.0 begins \"2026-10-12. Speaks v1.\", \
+                "CHANGELOG.md entry for 0.2.0 begins \"2026-10-12. Speaks v1.\", \
               not with \"Not yet released.\", as 0.2.0-dev needs"
             ]
         );
         assert_eq!(
-            changelog_defects("registry", version("0.3.0-dev"), unreleased),
-            [
-                "registry's CHANGELOG.md begins with `## 0.2.0`, not `## 0.3.0`, \
-              the version 0.3.0-dev without its suffix"
-            ]
+            changelog_defects(version("0.3.0-dev"), unreleased),
+            ["CHANGELOG.md begins with `## 0.2.0`, not `## 0.3.0`, \
+              the version 0.3.0-dev without its suffix"]
         );
         assert_eq!(
-            changelog_defects("registry", version("0.2.0"), "# Changelog\n"),
-            ["registry's CHANGELOG.md has no `## ` heading; its top one is `## 0.2.0`"]
+            changelog_defects(version("0.2.0"), "# Changelog\n"),
+            ["CHANGELOG.md has no `## ` heading; its top one is `## 0.2.0`"]
         );
         for date in ["2026-13-01", "2026-10-32", "2026-1-01", "20261012"] {
             let text = format!("## 0.2.0\n\n{date}\n");
             assert_eq!(
-                changelog_defects("registry", version("0.2.0"), &text).len(),
+                changelog_defects(version("0.2.0"), &text).len(),
                 1,
                 "{date}"
             );
@@ -485,66 +506,34 @@ mod tests {
     }
 
     #[test]
-    fn a_package_off_the_grammar_or_without_a_changelog_is_named() {
+    fn a_version_off_the_grammar_is_named() {
         assert_eq!(
-            package_defects("registry", "0.1.0-dev.1", Some("## 0.1.0\n")),
-            [
-                "registry's version 0.1.0-dev.1 is not X.Y.Z, X.Y.Z-dev or X.Y.Z-rc.N \
-              (docs/release.md#versions)"
-            ]
+            grammar_defect("0.1.0-dev.1").unwrap_err(),
+            "Cargo.toml's [workspace.package] version 0.1.0-dev.1 is not X.Y.Z, X.Y.Z-dev or \
+             X.Y.Z-rc.N (docs/release.md#versions)"
         );
-        assert_eq!(
-            package_defects("registry", "0.1.0-dev", None),
-            ["registry has no CHANGELOG.md beside its manifest"]
-        );
-    }
-
-    #[test]
-    fn a_requirement_on_a_published_library_is_exactly_its_version() {
-        let packages = [
-            json!({"name": "weforge-conventions", "version": "0.1.0-dev", "publish": null,
-                   "manifest_path": "/w/crates/conventions/Cargo.toml", "dependencies": []}),
-            json!({"name": "registry", "version": "0.1.0-dev", "publish": [],
-                   "manifest_path": "/w/crates/registry/Cargo.toml",
-                   "dependencies": [{"name": "weforge-conventions", "req": "^0.1.0",
-                                     "path": "/w/crates/conventions"}]}),
-        ];
-        assert_eq!(
-            requirement_defects(&packages),
-            [
-                "registry requires weforge-conventions ^0.1.0; the requirement in \
-              Cargo.toml's [workspace.dependencies] is exactly 0.1.0-dev"
-            ]
-        );
-        let mut exact = packages.clone();
-        exact[1]["dependencies"][0]["req"] = json!("^0.1.0-dev");
-        assert!(requirement_defects(&exact).is_empty());
-    }
-
-    #[test]
-    fn every_package_is_versioned_or_unpublished() {
-        let packages = [
-            json!({"name": "registry", "publish": []}),
-            json!({"name": "registry-core", "publish": []}),
-            json!({"name": "stray", "publish": null}),
-        ];
-        assert_eq!(
-            publication_defects(&packages),
-            [
-                "stray is neither in VERSIONED in xtask/src/versions.rs nor `publish = false`",
-                "VERSIONED names weforge-conventions, which is not a workspace package",
-                "VERSIONED names weforge-registry-api, which is not a workspace package",
-                "VERSIONED names weforge-status-api, which is not a workspace package",
-                "VERSIONED names weforge, which is not a workspace package",
-                "VERSIONED names observatory, which is not a workspace package",
-            ]
-        );
+        assert_eq!(grammar_defect("0.2.0-rc.1").unwrap(), version("0.2.0-rc.1"));
     }
 
     #[test]
     fn the_workspace_follows_the_version_rules() {
-        let metadata =
-            crate::publish::metadata(Path::new(env!("CARGO_MANIFEST_DIR")), true).unwrap();
-        assert_eq!(workspace_defects(&metadata), Vec::<String>::new());
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let manifest = std::fs::read_to_string(root.join("Cargo.toml")).unwrap();
+        let text = workspace_version(&manifest)
+            .expect("the root Cargo.toml's [workspace.package] has a version");
+        let mut defects = Vec::new();
+        match grammar_defect(&text) {
+            Ok(parsed) => {
+                let changelog = std::fs::read_to_string(root.join(CHANGELOG)).unwrap();
+                defects.extend(changelog_defects(parsed, &changelog));
+            }
+            Err(defect) => defects.push(defect),
+        }
+        let metadata = crate::metadata(root, true).unwrap();
+        let packages = metadata["packages"].as_array().unwrap();
+        defects.extend(member_defects(&text, packages));
+        defects.extend(inheritance_defects(packages));
+        defects.extend(requirement_defects(packages));
+        assert_eq!(defects, Vec::<String>::new());
     }
 }

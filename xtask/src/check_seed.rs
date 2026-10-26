@@ -14,9 +14,8 @@ use serde_json::{Value, json};
 
 use crate::check_versions::{release_tag, workspace};
 use crate::git::Git;
-use crate::inputs::Package;
 use crate::tags;
-use crate::versions::{Form, Version};
+use crate::versions::Version;
 
 pub(crate) const DEFAULT_URL: &str = "https://seed.weforge.build";
 pub(crate) const DEFAULT_RID: &str = "rad:zyT4ocmuv2yx1aT2B9CQVwtVoFzr";
@@ -34,7 +33,7 @@ const SEED: &str = "xtask-check-seed";
 /// is far smaller.
 const BODY_LIMIT: u64 = 1 << 20;
 const USAGE: &str = "usage: cargo xtask check-seed [--url ORIGIN] [--rid RID] [--stats URL] \
-     [--expect registry-X.Y.Z]";
+     [--expect releases/X.Y.Z]";
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Options {
@@ -42,7 +41,8 @@ pub(crate) struct Options {
     pub(crate) rid: String,
     /// The full URL of the published stats document.
     pub(crate) stats: String,
-    /// The release tag the deployment must run, `registry-X.Y.Z`.
+    /// The release tag the deployment must run, `releases/X.Y.Z` or a
+    /// release candidate's `releases/X.Y.Z-rc.N`.
     pub(crate) expect: Option<String>,
 }
 
@@ -308,12 +308,12 @@ fn parse(arguments: impl Iterator<Item = OsString>) -> Result<Options, String> {
     }
     if let Some(tag) = &expect {
         let release = tag
-            .strip_prefix("registry-")
+            .strip_prefix(tags::PREFIX)
             .and_then(Version::parse)
-            .is_some_and(|version| version.form == Form::Release);
+            .is_some_and(Version::is_released);
         if !release {
             return Err(format!(
-                "--expect names a full release of the registry, registry-X.Y.Z; {USAGE}"
+                "--expect names a release tag, releases/X.Y.Z or releases/X.Y.Z-rc.N; {USAGE}"
             ));
         }
     }
@@ -413,19 +413,19 @@ impl Seed for Public {
     }
 }
 
-/// The release `tag` of `package` names, resolved as `check-versions` and
-/// `tag` resolve one, from the tags fetched from `source`, the seed's clone
-/// URL, into `refs/remotes/xtask-check-seed/tags/`: no disagreement between the local
-/// and the fetched tag, annotated, and on a commit whose manifest carries
-/// that version. The seed must have it: a tag only this clone has is
-/// refused, and so is any tag of a seed whose tags cannot be read.
-fn expected(git: &Git, package: &Package, tag: &str, source: &str) -> Result<Expected, String> {
+/// The release `tag` names, resolved as `check-versions` and `tag` resolve
+/// one, from the tags fetched from `source`, the seed's clone URL, into
+/// `refs/remotes/xtask-check-seed/tags/`: no disagreement between the local
+/// and the fetched tag, annotated, and on a commit whose root manifest
+/// carries that version. The seed must have it: a tag only this clone has
+/// is refused, and so is any tag of a seed whose tags cannot be read.
+fn expected(git: &Git, tag: &str, source: &str) -> Result<Expected, String> {
     let version = tag
-        .strip_prefix(&format!("{}-", package.name))
+        .strip_prefix(tags::PREFIX)
         .and_then(Version::parse)
-        .ok_or_else(|| format!("{tag} is not a release tag of {}", package.name))?;
+        .ok_or_else(|| format!("{tag} is not a release tag"))?;
     tags::fetch(git, source, SEED)?;
-    let found = release_tag(git, Some(SEED), package, version)?;
+    let found = release_tag(git, Some(SEED), version)?;
     let fetched = format!("refs/remotes/{SEED}/tags/{}", found.name);
     if !git.test(&["rev-parse", "--verify", "--quiet", &fetched])? {
         return Err(format!(
@@ -445,14 +445,7 @@ pub(crate) fn check(arguments: impl Iterator<Item = OsString>) -> ExitCode {
     let prepared = parse(arguments).and_then(|options| {
         let clone_url = clone_url(&options.url, &options.rid);
         let expected = match &options.expect {
-            Some(tag) => {
-                let (root, packages) = workspace()?;
-                let registry = packages
-                    .into_iter()
-                    .find(|package| package.name == "registry")
-                    .ok_or_else(|| "the workspace has no registry package".to_owned())?;
-                Some(expected(&Git::new(&root), &registry, tag, &clone_url)?)
-            }
+            Some(tag) => Some(expected(&Git::new(&workspace()?), tag, &clone_url)?),
             None => None,
         };
         let http = reqwest::blocking::Client::builder()
@@ -699,7 +692,7 @@ mod tests {
             ))
         };
         let release = |version: &str, commit: &str| Expected {
-            tag: format!("registry-{version}"),
+            tag: format!("releases/{version}"),
             version: version.to_owned(),
             commit: commit.to_owned(),
         };
@@ -713,14 +706,14 @@ mod tests {
             &summary(&mut fixture, Some(&release("9.9.9", &"0".repeat(40)))),
             "discovery",
         );
-        assert!(!ok && detail.contains("registry-9.9.9"), "{detail}");
+        assert!(!ok && detail.contains("releases/9.9.9"), "{detail}");
         // The release's commit with uncommitted changes is not the release.
         fixture.seed.discovery = answering(&format!("{commit}-dirty"));
         let (ok, detail) = outcome(
             &summary(&mut fixture, Some(&release("0.1.0", &commit))),
             "discovery",
         );
-        assert!(!ok && detail.contains("registry-0.1.0"), "{detail}");
+        assert!(!ok && detail.contains("releases/0.1.0"), "{detail}");
     }
 
     #[test]
@@ -772,50 +765,44 @@ mod tests {
     fn an_expected_release_resolves_only_as_a_valid_release_tag() {
         let repo = crate::testing::Repo::new();
         let unreleased = repo.workspace();
-        repo.set_version("crates/app", "0.1.0");
-        let release = repo.commit("release app 0.1.0");
+        repo.set_version("0.1.0");
+        let release = repo.commit("release 0.1.0");
         repo.push_main();
-        let app = crate::inputs::Package {
-            name: "app".to_owned(),
-            dir: "crates/app".to_owned(),
-            inputs: vec!["crates/app".to_owned(), "crates/lib".to_owned()],
-            siblings: Vec::new(),
-        };
         let seed = repo.remote.to_str().unwrap().to_owned();
-        let resolve = || super::expected(&repo.handle(), &app, "app-0.1.0", &seed);
+        let resolve = || super::expected(&repo.handle(), "releases/0.1.0", &seed);
         assert!(
             resolve()
                 .err()
                 .unwrap()
-                .contains("there is no tag app-0.1.0")
+                .contains("there is no tag releases/0.1.0")
         );
-        repo.lightweight_tag("app-0.1.0", &release);
+        repo.lightweight_tag("releases/0.1.0", &release);
         assert!(resolve().err().unwrap().contains("is a lightweight tag"));
-        repo.git(&["tag", "--delete", "app-0.1.0"]);
-        repo.tag("app-0.1.0", &unreleased);
+        repo.git(&["tag", "--delete", "releases/0.1.0"]);
+        repo.tag("releases/0.1.0", &unreleased);
         assert!(
             resolve()
                 .err()
                 .unwrap()
                 .contains("says 0.1.0-dev, not 0.1.0")
         );
-        repo.git(&["tag", "--delete", "app-0.1.0"]);
-        repo.tag("app-0.1.0", &release);
+        repo.git(&["tag", "--delete", "releases/0.1.0"]);
+        repo.tag("releases/0.1.0", &release);
         assert_eq!(
             resolve().err().unwrap(),
-            "the seed does not have the tag app-0.1.0, which only this clone has; push it \
+            "the seed does not have the tag releases/0.1.0, which only this clone has; push it \
              before checking a deployment against it"
         );
-        repo.push_tag("app-0.1.0");
+        repo.push_tag("releases/0.1.0");
         let found = resolve().unwrap();
         assert_eq!(
             (found.version.as_str(), found.commit.as_str()),
             ("0.1.0", release.as_str())
         );
         // The seed's tag alone is enough.
-        repo.git(&["tag", "--delete", "app-0.1.0"]);
+        repo.git(&["tag", "--delete", "releases/0.1.0"]);
         assert_eq!(resolve().unwrap().commit, release);
-        repo.tag("app-0.1.0", &unreleased);
+        repo.tag("releases/0.1.0", &unreleased);
         assert!(resolve().err().unwrap().contains("one of them is wrong"));
         std::fs::remove_dir_all(&repo.remote).unwrap();
         let error = resolve().err().unwrap();
@@ -861,19 +848,25 @@ mod tests {
                 "--stats",
                 "https://site.example/stats.json",
                 "--expect",
-                "registry-0.1.0"
+                "releases/0.1.0"
             ])
             .unwrap(),
             Options {
                 url: "https://seed.example".to_owned(),
                 rid: "rad:zyT4ocmuv2yx1aT2B9CQVwtVoFzr".to_owned(),
                 stats: "https://site.example/stats.json".to_owned(),
-                expect: Some("registry-0.1.0".to_owned()),
+                expect: Some("releases/0.1.0".to_owned()),
             }
         );
+        // A release candidate is deployable.
+        assert_eq!(
+            parsed(&["--expect", "releases/0.2.0-rc.1"]).unwrap().expect,
+            Some("releases/0.2.0-rc.1".to_owned())
+        );
         for refused in [
-            &["--expect", "registry-0.1.0-rc.1"][..],
-            &["--expect", "observatory-0.1.0"],
+            &["--expect", "releases/0.2.0-dev"][..],
+            &["--expect", "registry-0.1.0"],
+            &["--expect", "releases/latest"],
             &["--url", "seed.example"],
             &["--stats", "stats.json"],
             &[

@@ -47,7 +47,7 @@ Every response has a JSON object body and `Cache-Control: no-store`.
   that report on this seed's repositories:
 
   ```json
-  {"service":"registry","version":"0.1.2","commit":"1b7605c69ec770223971786978f7e85225016da1","contracts":["weforge-registry-v1"],"services":{"pages":{"status":"https://pages.weforge.build/status/"}}}
+  {"service":"registry","version":"0.2.0","commit":"1b7605c69ec770223971786978f7e85225016da1","contracts":["weforge-registry-v1"],"services":{"pages":{"status":"https://pages.weforge.build/status/"}}}
   ```
 
   Each key is a service's name in WeForge: the stem of the

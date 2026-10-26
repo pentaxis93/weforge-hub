@@ -1,4 +1,4 @@
-//! A package's release tags, `<package>-<version>`, and the order its
+//! The repository's release tags, `releases/<version>`, and the order its
 //! versions keep. docs/release.md's Versions section states the rules.
 
 use std::collections::BTreeMap;
@@ -6,20 +6,25 @@ use std::collections::BTreeMap;
 use crate::git::Git;
 use crate::versions::{Form, Version};
 
-/// A release tag of one package, local or fetched from the remote.
+/// Where the release tags are, under `refs/tags/`.
+pub(crate) const PREFIX: &str = "releases/";
+
+/// A release tag, local or fetched from the remote.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Tag {
     pub(crate) name: String,
     pub(crate) version: Version,
     /// Whether it is an annotated tag of a commit.
     pub(crate) annotated: bool,
+    /// The tag object's ID, or the commit's for a lightweight tag.
+    pub(crate) object: String,
     /// The commit it resolves to.
     pub(crate) commit: String,
 }
 
-/// The tag of `package` at `version`: `registry-0.1.0`.
-pub(crate) fn tag_name(package: &str, version: Version) -> String {
-    format!("{package}-{version}")
+/// The tag of `version`: `releases/0.1.0`.
+pub(crate) fn tag_name(version: Version) -> String {
+    format!("{PREFIX}{version}")
 }
 
 /// Fetch the branches and tags of `source`, a remote's name or a URL, into
@@ -60,27 +65,23 @@ pub(crate) fn remote_of(main: &str) -> Option<&str> {
         .filter(|remote| !remote.is_empty())
 }
 
-/// `package`'s release tags, the local ones and, with `remote`, those
-/// fetched from it to `refs/remotes/<remote>/tags/`, in version order.
-/// A name whose rest is not a released form belongs to another package,
-/// such as `weforge-conventions-0.1.0` beside `weforge`, or is no release.
-/// A local and a fetched tag of one name must resolve to one commit and be
-/// of one kind.
-pub(crate) fn package_tags(
-    git: &Git,
-    remote: Option<&str>,
-    package: &str,
-) -> Result<Vec<Tag>, String> {
+/// The release tags, the local ones and, with `remote`, those fetched from
+/// it to `refs/remotes/<remote>/tags/`, in version order. A name under
+/// `releases/` whose rest is not a released form is no release, and a tag
+/// outside `releases/`, such as a package tag from before the repository
+/// had one version, is not read. A local and a fetched tag of one name must
+/// resolve to one commit and be of one kind.
+pub(crate) fn release_tags(git: &Git, remote: Option<&str>) -> Result<Vec<Tag>, String> {
     let local_prefix = "refs/tags/".to_owned();
     let remote_prefix = remote.map(|remote| format!("refs/remotes/{remote}/tags/"));
     let mut arguments = vec![
         "for-each-ref".to_owned(),
         "--format=%(refname)%00%(objecttype)%00%(objectname)%00%(*objecttype)%00%(*objectname)"
             .to_owned(),
-        format!("{local_prefix}{package}-*"),
+        format!("{local_prefix}{PREFIX}*"),
     ];
     if let Some(prefix) = &remote_prefix {
-        arguments.push(format!("{prefix}{package}-*"));
+        arguments.push(format!("{prefix}{PREFIX}*"));
     }
     let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
     let mut found: BTreeMap<String, (Tag, bool)> = BTreeMap::new();
@@ -100,8 +101,7 @@ pub(crate) fn package_tags(
             },
         };
         let version = name
-            .strip_prefix(package)
-            .and_then(|rest| rest.strip_prefix('-'))
+            .strip_prefix(PREFIX)
             .and_then(Version::parse)
             .filter(|version| version.is_released());
         let Some(version) = version else {
@@ -111,6 +111,7 @@ pub(crate) fn package_tags(
             name: name.to_owned(),
             version,
             annotated: kind == "tag" && peeled_kind == "commit",
+            object: object.to_owned(),
             commit: if kind == "tag" { peeled } else { object }.to_owned(),
         };
         match found.get(name) {
@@ -156,12 +157,12 @@ pub(crate) fn package_tags(
     Ok(tags)
 }
 
-/// Why `version`, which has no tag, cannot be `package`'s version given
-/// its `tags`, or `None` when it can. An unreleased version's base is above
-/// every release and at least the highest release candidate's base. A
+/// Why `version`, which has no tag, cannot be the repository's version
+/// given its `tags`, or `None` when it can. An unreleased version's base is
+/// above every release and at least the highest release candidate's base. A
 /// release candidate is above every tag and is the next of its base. A
 /// release is above every tag.
-pub(crate) fn order_defect(package: &str, version: Version, tags: &[Tag]) -> Option<String> {
+pub(crate) fn order_defect(version: Version, tags: &[Tag]) -> Option<String> {
     let highest = tags.iter().max_by_key(|tag| tag.version);
     let next = || {
         highest.map_or(version, |highest| match highest.version.form {
@@ -178,7 +179,7 @@ pub(crate) fn order_defect(package: &str, version: Version, tags: &[Tag]) -> Opt
     };
     let not_above = |blocking: &Tag| {
         format!(
-            "{package} {version} is not above {}, already released; set the version to {}",
+            "{version} is not above {}, already released; set the version to {}",
             blocking.name,
             next()
         )
@@ -206,7 +207,7 @@ pub(crate) fn order_defect(package: &str, version: Version, tags: &[Tag]) -> Opt
                 .unwrap_or(0);
             (n != last + 1).then(|| {
                 format!(
-                    "{package} {version} is not the next release candidate of {}: that is {}",
+                    "{version} is not the next release candidate of {}: that is {}",
                     version.base(),
                     Version {
                         form: Form::Candidate(last + 1),
@@ -217,19 +218,14 @@ pub(crate) fn order_defect(package: &str, version: Version, tags: &[Tag]) -> Opt
         }
         Form::Release => highest
             .filter(|tag| tag.version >= version)
-            .map(|blocking| {
-                format!(
-                    "{package} {version} is not above {}, already released",
-                    blocking.name
-                )
-            }),
+            .map(|blocking| format!("{version} is not above {}, already released", blocking.name)),
     }
 }
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
-    use super::{Tag, order_defect, package_tags, remote_of, tag_name};
+    use super::{Tag, order_defect, release_tags, remote_of, tag_name};
     use crate::testing::Repo;
     use crate::versions::Version;
 
@@ -239,9 +235,10 @@ mod tests {
             .map(|text| {
                 let version = Version::parse(text).unwrap();
                 Tag {
-                    name: tag_name("registry", version),
+                    name: tag_name(version),
                     version,
                     annotated: true,
+                    object: "1".repeat(40),
                     commit: "0".repeat(40),
                 }
             })
@@ -249,7 +246,7 @@ mod tests {
     }
 
     fn defect(version: &str, tags: &[&str]) -> Option<String> {
-        order_defect("registry", Version::parse(version).unwrap(), &tagged(tags))
+        order_defect(Version::parse(version).unwrap(), &tagged(tags))
     }
 
     #[test]
@@ -259,12 +256,12 @@ mod tests {
         assert_eq!(defect("0.2.0-dev", &["0.1.0", "0.2.0-rc.2"]), None);
         assert_eq!(
             defect("0.2.0-dev", &["0.3.0-rc.1"]).unwrap(),
-            "registry 0.2.0-dev is not above registry-0.3.0-rc.1, already released; \
+            "0.2.0-dev is not above releases/0.3.0-rc.1, already released; \
              set the version to 0.3.0-dev"
         );
         assert_eq!(
             defect("0.2.0-dev", &["0.2.0-rc.1", "0.2.0"]).unwrap(),
-            "registry 0.2.0-dev is not above registry-0.2.0, already released; \
+            "0.2.0-dev is not above releases/0.2.0, already released; \
              set the version to 0.2.1-dev"
         );
         assert!(defect("0.1.0-dev", &["0.2.0"]).is_some());
@@ -277,13 +274,12 @@ mod tests {
         assert_eq!(defect("0.2.0-rc.3", &["0.2.0-rc.1", "0.2.0-rc.2"]), None);
         assert_eq!(
             defect("0.2.0-rc.1", &["0.3.0-rc.1"]).unwrap(),
-            "registry 0.2.0-rc.1 is not above registry-0.3.0-rc.1, already released; \
+            "0.2.0-rc.1 is not above releases/0.3.0-rc.1, already released; \
              set the version to 0.3.0-dev"
         );
         assert_eq!(
             defect("0.2.0-rc.3", &["0.2.0-rc.1"]).unwrap(),
-            "registry 0.2.0-rc.3 is not the next release candidate of 0.2.0: \
-             that is 0.2.0-rc.2"
+            "0.2.0-rc.3 is not the next release candidate of 0.2.0: that is 0.2.0-rc.2"
         );
         // Repeating an earlier number, or reusing a released base.
         assert!(defect("0.2.0-rc.1", &["0.2.0-rc.1", "0.2.0-rc.2"]).is_some());
@@ -296,7 +292,7 @@ mod tests {
         assert_eq!(defect("0.2.0", &["0.1.0", "0.2.0-rc.4"]), None);
         assert_eq!(
             defect("0.2.5", &["0.3.0"]).unwrap(),
-            "registry 0.2.5 is not above registry-0.3.0, already released"
+            "0.2.5 is not above releases/0.3.0, already released"
         );
     }
 
@@ -309,41 +305,31 @@ mod tests {
     }
 
     #[test]
-    fn tags_are_read_locally_and_from_the_remote_with_their_kind() {
+    fn release_tags_are_read_under_releases_and_nothing_else_is() {
         let repo = Repo::new();
         let first = repo.workspace();
         let second = repo.commit("second");
-        repo.tag("registry-0.1.0", &first);
-        repo.push_tag("registry-0.1.0");
-        repo.git(&["tag", "--delete", "registry-0.1.0"]);
-        repo.lightweight_tag("registry-0.2.0-rc.1", &second);
-        // Not a release form, so not a release tag.
-        repo.tag("registry-0.3.0-dev", &second);
-        let tags = package_tags(&repo.handle(), Some("rad"), "registry").unwrap();
+        repo.tag("releases/0.1.0", &first);
+        repo.push_tag("releases/0.1.0");
+        repo.git(&["tag", "--delete", "releases/0.1.0"]);
+        repo.lightweight_tag("releases/0.2.0-rc.1", &second);
+        // Outside the rules: a package tag, a non-version, an unreleased form.
+        repo.tag("weforge-0.1.0", &first);
+        repo.tag("registry-0.1.1", &second);
+        repo.tag("releases/latest", &second);
+        repo.tag("releases/0.3.0-dev", &second);
+        let tags = release_tags(&repo.handle(), Some("rad")).unwrap();
         assert_eq!(
             tags.iter()
                 .map(|tag| (tag.name.as_str(), tag.annotated, tag.commit.as_str()))
                 .collect::<Vec<_>>(),
             [
-                ("registry-0.1.0", true, first.as_str()),
-                ("registry-0.2.0-rc.1", false, second.as_str()),
+                ("releases/0.1.0", true, first.as_str()),
+                ("releases/0.2.0-rc.1", false, second.as_str()),
             ]
         );
-    }
-
-    #[test]
-    fn a_tag_of_another_package_sharing_the_prefix_is_not_this_packages() {
-        let repo = Repo::new();
-        let commit = repo.workspace();
-        repo.tag("weforge-conventions-0.1.0", &commit);
-        repo.tag("weforge-registry-api-0.1.0", &commit);
-        repo.tag("weforge-0.1.0", &commit);
-        let names: Vec<String> = package_tags(&repo.handle(), Some("rad"), "weforge")
-            .unwrap()
-            .into_iter()
-            .map(|tag| tag.name)
-            .collect();
-        assert_eq!(names, ["weforge-0.1.0"]);
+        assert_ne!(tags[0].object, tags[0].commit);
+        assert_eq!(tags[1].object, tags[1].commit);
     }
 
     #[test]
@@ -351,13 +337,13 @@ mod tests {
         let repo = Repo::new();
         let first = repo.workspace();
         let second = repo.commit("second");
-        repo.tag("registry-0.1.0", &first);
-        repo.push_tag("registry-0.1.0");
-        repo.git(&["tag", "--delete", "registry-0.1.0"]);
-        repo.tag("registry-0.1.0", &second);
-        let error = package_tags(&repo.handle(), Some("rad"), "registry").unwrap_err();
+        repo.tag("releases/0.1.0", &first);
+        repo.push_tag("releases/0.1.0");
+        repo.git(&["tag", "--delete", "releases/0.1.0"]);
+        repo.tag("releases/0.1.0", &second);
+        let error = release_tags(&repo.handle(), Some("rad")).unwrap_err();
         assert!(
-            error.contains("registry-0.1.0") && error.contains(&first) && error.contains(&second),
+            error.contains("releases/0.1.0") && error.contains(&first) && error.contains(&second),
             "{error}"
         );
     }
@@ -366,13 +352,13 @@ mod tests {
     fn a_local_lightweight_tag_does_not_hide_behind_an_annotated_remote_one() {
         let repo = Repo::new();
         let first = repo.workspace();
-        repo.tag("registry-0.1.0", &first);
-        repo.push_tag("registry-0.1.0");
-        repo.git(&["tag", "--delete", "registry-0.1.0"]);
-        repo.lightweight_tag("registry-0.1.0", &first);
-        let error = package_tags(&repo.handle(), Some("rad"), "registry").unwrap_err();
+        repo.tag("releases/0.1.0", &first);
+        repo.push_tag("releases/0.1.0");
+        repo.git(&["tag", "--delete", "releases/0.1.0"]);
+        repo.lightweight_tag("releases/0.1.0", &first);
+        let error = release_tags(&repo.handle(), Some("rad")).unwrap_err();
         assert!(
-            error.contains("registry-0.1.0")
+            error.contains("releases/0.1.0")
                 && error.contains("lightweight")
                 && error.contains("annotated")
                 && error.contains("one of them is wrong"),

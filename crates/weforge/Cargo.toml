@@ -1,16 +1,12 @@
 [package]
 name = "weforge"
-version = "0.1.1-dev"
+version.workspace = true
 description = "The weforge command: adds a Git project to WeForge, running git init and rad init where they are missing"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-readme = "README.md"
-keywords = ["weforge", "radicle", "git", "forge", "agents"]
-categories = ["command-line-utilities", "development-tools"]
-include = ["/src/", "/assets/", "/build.rs", "/README.md", "/CHANGELOG.md", "/LICENSE"]
-publish = true
+publish.workspace = true
 
 [dependencies]
 clap.workspace = true

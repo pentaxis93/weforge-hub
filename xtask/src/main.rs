@@ -1,16 +1,17 @@
 use std::ffi::{OsStr, OsString};
 use std::io::Read as _;
+use std::path::Path;
 use std::process::{Command, ExitCode, ExitStatus, Output, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use serde_json::Value;
+
 mod check_seed;
 mod check_versions;
 mod git;
-mod inputs;
 mod macos;
 mod native;
-mod publish;
 mod stamp;
 mod tag;
 mod tags;
@@ -18,17 +19,9 @@ mod tags;
 mod testing;
 mod versions;
 
-/// The packages the seed's release build selects. That build,
-/// `cargo build --release -p registry -p observatory`, makes the programs
-/// installed on the seed and nothing else. Cargo unifies features across one
-/// build, so `cargo xtask check-versions` counts what this selection builds,
-/// and no more, as each program's inputs.
-const RELEASE_PACKAGES: [&str; 4] = ["-p", "registry", "-p", "observatory"];
-
 const USAGE: &str = concat!(
     "usage: cargo xtask check-macos, ",
-    "cargo xtask check-publish [--build] [--offline], ",
-    "cargo xtask check-seed [--url ORIGIN] [--rid RID] [--stats URL] [--expect registry-X.Y.Z], ",
+    "cargo xtask check-seed [--url ORIGIN] [--rid RID] [--stats URL] [--expect releases/X.Y.Z], ",
     "cargo xtask check-versions [--main REF], ",
     "cargo xtask tag [--commit COMMIT] [--main REF], ",
     "or cargo xtask registry-native [TEST ARGUMENTS]"
@@ -125,12 +118,31 @@ fn cargo() -> OsString {
     std::env::var_os("CARGO").unwrap_or_else(|| OsString::from("cargo"))
 }
 
+pub(crate) fn metadata(root: &Path, offline: bool) -> Result<Value, String> {
+    let mut command = Command::new(cargo());
+    command
+        .args(["metadata", "--format-version", "1", "--no-deps"])
+        .current_dir(root);
+    if offline {
+        command.arg("--offline");
+    }
+    let output = command_output(&mut command, Duration::from_mins(1))?;
+    if !output.status.success() {
+        return Err(format!(
+            "cargo metadata failed with {}: {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    serde_json::from_slice(&output.stdout)
+        .map_err(|error| format!("cannot parse cargo metadata: {error}"))
+}
+
 fn main() -> ExitCode {
     let mut arguments = std::env::args_os().skip(1);
     let command = arguments.next();
     match command.as_deref().and_then(OsStr::to_str) {
         Some("check-macos") => macos::check(arguments),
-        Some("check-publish") => publish::check(arguments),
         Some("check-seed") => check_seed::check(arguments),
         Some("check-versions") => check_versions::check(arguments),
         Some("tag") => tag::tag(arguments),

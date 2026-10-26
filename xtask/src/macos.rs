@@ -15,7 +15,6 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, ExitStatus};
 use std::time::Duration;
 
-use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 
 const TARGET: &str = "aarch64-apple-darwin";
@@ -127,22 +126,7 @@ fn archive_name() -> String {
 }
 
 fn target_directory(root: &Path) -> Result<PathBuf, String> {
-    let output = super::command_output(
-        Command::new(super::cargo())
-            .args(["metadata", "--format-version", "1", "--no-deps"])
-            .current_dir(root),
-        Duration::from_mins(1),
-    )?;
-    if !output.status.success() {
-        return Err(format!(
-            "cargo metadata failed with {}: {}",
-            output.status,
-            String::from_utf8_lossy(&output.stderr).trim()
-        ));
-    }
-    let metadata: Value = serde_json::from_slice(&output.stdout)
-        .map_err(|error| format!("cannot parse cargo metadata: {error}"))?;
-    metadata["target_directory"]
+    super::metadata(root, false)?["target_directory"]
         .as_str()
         .map(PathBuf::from)
         .ok_or_else(|| "cargo metadata reported no target directory".to_owned())
