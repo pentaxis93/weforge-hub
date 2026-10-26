@@ -70,7 +70,7 @@ is_version() {
   case $1 in
     '' | *[!0-9a-z.-]*) return 1 ;;
   esac
-  printf '%s\n' "$1" | grep -Eqx '[0-9]+\.[0-9]+\.[0-9]+(-dev\.[1-9][0-9]*)?'
+  printf '%s\n' "$1" | grep -Eqx '[0-9]+\.[0-9]+\.[0-9]+(-rc\.[1-9][0-9]*)?'
 }
 
 fetch() {

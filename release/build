@@ -1,13 +1,14 @@
 #!/bin/sh
 # Builds and signs the weforge command's release archives.
 #
-#   release/build             the release tagged weforge-<version> at HEAD,
+#   release/build             the release tagged releases/<version> at HEAD,
 #                             signed with this machine's Radicle key
 #   release/build --rehearse  any clean HEAD, signed with a throwaway key
 #
-# Writes release/artifacts/weforge-<version>/, or
-# release/artifacts/rehearsal-weforge-<version>/: for each target an archive
-# with its .sha256 and .sig, and install.sh with its .sha256 and .sig.
+# <version> is the one in the root Cargo.toml. Writes
+# release/artifacts/<version>/, or release/artifacts/rehearsal-<version>/: for
+# each target an archive with its .sha256 and .sig, and install.sh with its
+# .sha256 and .sig.
 # Needs git, podman (PODMAN, default podman), ssh-keygen and sha256sum, and
 # rad for a release. Podman must see the checkout at the same path.
 set -eu
@@ -35,7 +36,8 @@ done
 [ -z "$(git status --porcelain)" ] || fatal "the working tree has uncommitted changes"
 
 export TZ=UTC0 LC_ALL=C
-version=$(sed -n 's/^version = "\(.*\)"$/\1/p' crates/weforge/Cargo.toml | head -n 1)
+version=$(awk '/^\[workspace.package\]/ { s = 1; next } /^\[/ { s = 0 } s && /^version = / { gsub(/^version = "|"$/, ""); print; exit }' Cargo.toml)
+[ -n "$version" ] || fatal "Cargo.toml has no [workspace.package] version"
 commit=$(git rev-parse HEAD)
 epoch=$(git log -1 --pretty=%ct)
 rust=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
@@ -59,7 +61,7 @@ cleanup() {
 trap cleanup EXIT
 
 if [ "$mode" = release ]; then
-  tag=weforge-$version
+  tag=releases/$version
   [ "$(git cat-file -t "$tag" 2>/dev/null)" = tag ] ||
     fatal "there is no annotated tag $tag; see docs/release.md"
   [ "$(git rev-parse "$tag^{commit}")" = "$commit" ] ||
@@ -69,12 +71,12 @@ if [ "$mode" = release ]; then
   [ -f "$key" ] || fatal "there is no Radicle key at $key"
   awk '/^# BEGIN allowed signers$/ { s = 1; next } /^# END allowed signers$/ { s = 0 } s' \
     release/install.sh >"$work/allowed_signers"
-  out=$PWD/release/artifacts/weforge-$version
+  out=$PWD/release/artifacts/$version
 else
   key=$work/key
   ssh-keygen -q -t ed25519 -N '' -C rehearsal -f "$key"
   printf 'weforge %s\n' "$(cut -d' ' -f1,2 "$key.pub")" >"$work/allowed_signers"
-  out=$PWD/release/artifacts/rehearsal-weforge-$version
+  out=$PWD/release/artifacts/rehearsal-$version
 fi
 
 image=localhost/weforge-release:$version

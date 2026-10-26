@@ -82,6 +82,8 @@ release() {
 good=$work/good
 release "$good" 0.1.0 "$work/key"
 release "$good" 0.2.0 "$work/key"
+# A release candidate, which latest never names.
+release "$good" 0.3.0-rc.1 "$work/key"
 echo 0.2.0 >"$good/latest"
 
 mismatched=$work/mismatched
@@ -218,6 +220,11 @@ expect "gives no PATH advice when it is on PATH" silent_about "not on your PATH"
 fresh pinned
 run Linux-x86_64 "$good" WEFORGE_VERSION=0.1.0
 expect "installs WEFORGE_VERSION" holds 0.1.0 x86_64-unknown-linux-musl
+run Linux-x86_64 "$good" WEFORGE_VERSION=0.3.0-rc.1
+expect "installs a release candidate by name" holds 0.3.0-rc.1 x86_64-unknown-linux-musl
+expect "installs a release candidate by name: succeeds" succeeded
+expect "a release candidate reports its version" \
+  test "$("$bin/weforge")" = "weforge 0.3.0-rc.1 (x86_64-unknown-linux-musl)"
 run Linux-x86_64 "$good" WEFORGE_VERSION=v0.1.0
 expect "accepts a version with a leading v" succeeded
 run Linux-x86_64 "$good"
@@ -293,6 +300,15 @@ run Linux-x86_64 "$good" WEFORGE_VERSION=0.2
 expect "malformed WEFORGE_VERSION: refused" refused
 expect "malformed WEFORGE_VERSION: says what a version is" says "WEFORGE_VERSION must be a version such as 0.1.0"
 expect "malformed WEFORGE_VERSION: installs nothing" empty
+
+for version in 0.2.0-dev.1 0.2.0-dev 0.3.0-rc.0 0.3.0-rc; do
+  fresh "bad-$version"
+  run Linux-x86_64 "$good" "WEFORGE_VERSION=$version"
+  expect "$version: refused" refused
+  expect "$version: says what a version is" \
+    says "WEFORGE_VERSION must be a version such as 0.1.0, not $version"
+  expect "$version: installs nothing" empty
+done
 
 fresh html
 run Linux-x86_64 "$html"
