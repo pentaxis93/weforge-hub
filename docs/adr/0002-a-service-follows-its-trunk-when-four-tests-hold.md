@@ -4,7 +4,7 @@ Date: 2026-10-26
 
 ## Status
 
-Accepted
+Moved to weforge-ecosystem ADR 0002 (`rad:z4AwmzGV2fgzyck7sCvy8cwNqeJpY`, a private repository) on 2026-10-27, still in force. The text stays here because weforge is public and the rule is one outsiders may read; the moved copy is the record.
 
 ## Context
 
