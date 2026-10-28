@@ -7,6 +7,14 @@ usable by in-process callers.
 Contributions to the command should serve the intent in its
 [product specification](crates/weforge/docs/product-spec.md).
 
+The decisions that bind more than one WeForge repository, this one included,
+are recorded in WeForge Commons, a public Radicle repository
+(`rad:z4AwmzGV2fgzyck7sCvy8cwNqeJpY`): clone it with `rad clone
+rad:z4AwmzGV2fgzyck7sCvy8cwNqeJpY` or read it at
+<https://weforge.build/nodes/seed.weforge.build/rad:z4AwmzGV2fgzyck7sCvy8cwNqeJpY>.
+Anyone may propose a decision, or a change to one, there by opening an issue or
+a patch.
+
 ## Prerequisites
 
 - Rust 1.98.0 with rustfmt and clippy, selected by

@@ -5,7 +5,7 @@ The [contracts](contracts/) define the services' public interfaces, and the
 `weforge` client's product intent. [CONTRIBUTING.md](CONTRIBUTING.md) gives the
 prerequisites, the rules for changing a contract and the native suites.
 
-Decisions that bind more than one WeForge repository are recorded in weforge-ecosystem (`rad:z4AwmzGV2fgzyck7sCvy8cwNqeJpY`), a private repository; a change that touches such a decision cites the record there or proposes one.
+Decisions that bind more than one WeForge repository are recorded in weforge-commons (`rad:z4AwmzGV2fgzyck7sCvy8cwNqeJpY`), a public repository; a change that touches such a decision cites the record there or proposes one.
 
 Checks, from the repository root:
 

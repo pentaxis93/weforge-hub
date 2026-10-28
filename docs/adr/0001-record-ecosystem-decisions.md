@@ -4,7 +4,7 @@ Date: 2026-10-26
 
 ## Status
 
-Superseded by weforge-ecosystem ADR 0001 on 2026-10-27. That repository (`rad:z4AwmzGV2fgzyck7sCvy8cwNqeJpY`) is private; the decision it records is that ecosystem decisions live there, and this directory holds weforge's own decisions from ADR 0003 on.
+Superseded by weforge-commons ADR 0001 on 2026-10-27. That repository (`rad:z4AwmzGV2fgzyck7sCvy8cwNqeJpY`) is public; the decision it records is that ecosystem decisions live there, and this directory holds weforge's own decisions from ADR 0003 on. See weforge-commons ADR 0006.
 
 ## Context
 
