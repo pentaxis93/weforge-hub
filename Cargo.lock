@@ -3097,6 +3097,7 @@ dependencies = [
  "tempfile",
  "test-fixture",
  "thiserror",
+ "toml",
  "uuid",
  "weforge-conventions",
  "weforge-registry-api",

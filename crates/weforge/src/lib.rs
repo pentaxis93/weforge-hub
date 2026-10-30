@@ -1,4 +1,5 @@
 pub mod cli;
+pub mod declaration;
 pub mod init;
 pub mod local;
 pub mod node;
