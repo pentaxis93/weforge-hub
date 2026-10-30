@@ -100,7 +100,9 @@ Before creating the Radicle layer, `init` ensures the local environment it
 needs. Every Radicle repository it finds is checked for seeding; an unseeded
 repository is seeded with scope `all`, as by `rad seed <rid>`. A repository
 created with `rad init --no-seed` is seeded before registration.
-`init` never writes, edits or commits project files.
+`init` writes one project file, `.weforge/config.toml`, as
+[The `.weforge` directory](#the-weforge-directory) describes, and keeps every
+other project file, history and work as it finds them.
 
 ## Starting states
 
@@ -327,6 +329,36 @@ A completed rerun contacts the registry again, and an invocation after removal
 can register the repository again. Project work remains usable after a
 registration timeout.
 
+## The `.weforge` directory
+
+A repository turns a WeForge service on in its `.weforge` directory, as
+weforge-commons (`rad:z4AwmzGV2fgzyck7sCvy8cwNqeJpY`) records in
+`docs/adr/0009-a-repository-turns-a-weforge-service-on-in-its-weforge-directory.md`,
+amended by `docs/adr/0010-a-service-file-carries-an-enabled-switch.md`.
+`.weforge/config.toml` names the seed the repository belongs to:
+
+```toml
+[forge]
+seed = "seed.weforge.build"
+```
+
+A service is on for a registered repository when this file names the
+service's seed and the service's own file beside it, such as `pages.toml`,
+holds `enabled = true`. Services read both files from the canonical default
+branch, so they take effect once a delegate commits them there.
+
+A delegate's run that ends `ready` writes the file when it is missing, naming
+the seed it registered with, and reports
+`Wrote .weforge/config.toml (seed: seed.weforge.build).` among its next steps.
+A file whose `[forge] seed` names that seed, compared as a host name
+regardless of case, surrounding whitespace and one trailing dot, is kept byte
+for byte with everything else it holds. Anything else at the path is kept as
+it is, with a warning naming the reason: another seed, text that is not valid
+TOML, no `[forge] seed`, something other than a regular file, a `.weforge`
+that is not a directory, or an error reading or writing it. The run still
+ends `ready`, since the repository is registered. A non-delegate's run leaves
+the working tree as it was.
+
 ## Platform targets
 
 - Linux on x86_64 and ARM64.
@@ -342,10 +374,12 @@ versions, and installation mechanisms remain to be selected and verified.
 
 1. Initialize a missing directory and one present without Git. Verify that Git
    is created and Radicle waits for a first commit; after that commit the same
-   command continues without modifying project files or staged work.
+   command continues, keeping project files and staged work as they were and
+   adding `.weforge/config.toml`.
 2. Initialize committed Git repositories and public Radicle repositories.
    Verify Initialized on registration and Reinitialized on a registered rerun,
-   with registry status read each time.
+   with registry status read each time, and `.weforge/config.toml` written
+   when missing and kept when present.
 3. Attach a plain clone with `--existing`; verify reuse of the RID, matching
    remote acceptance, differing remote rejection, and missing-storage recovery.
    Without attachment, verify that a plain clone gets a new RID, or a

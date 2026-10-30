@@ -63,6 +63,45 @@ and no resume command; running the same command after upgrading continues
 as after any stop. `init` makes its Git and Radicle layers first, so only
 the registration waits.
 
+### The `.weforge` directory
+
+`.weforge/config.toml` names the seed a repository belongs to. It is the
+repository-wide half of the declaration that turns a WeForge service on; each
+service's own file beside it is the other half. weforge-commons
+(`rad:z4AwmzGV2fgzyck7sCvy8cwNqeJpY`) records the rule in
+`docs/adr/0009-a-repository-turns-a-weforge-service-on-in-its-weforge-directory.md`
+and `docs/adr/0010-a-service-file-carries-an-enabled-switch.md`.
+
+A delegate's `init` that ends `ready` writes the file under the project root
+when nothing is at that path:
+
+```toml
+[forge]
+seed = "<host>"
+```
+
+`<host>` is the host of the configured registry, `seed.weforge.build` in
+production. The report then lists `Wrote .weforge/config.toml (seed: <host>).`
+in `next_steps`, after `View it at <url>.`.
+
+A regular file whose `[forge] seed` is a string naming the same host is kept
+byte for byte, whatever else it holds. Hosts are compared ASCII
+case-insensitively, with surrounding whitespace and one trailing dot ignored.
+Anything else at the path is kept as it is, and `warnings` carries
+`.weforge/config.toml: <reason>; left unchanged`, where `<reason>` is one of:
+
+| Reason | When |
+| --- | --- |
+| `names seed <seed>` | `[forge] seed` names another host. |
+| `is not valid TOML` | The file is not UTF-8 TOML. |
+| `has no [forge] seed` | `forge` is absent or not a table, or its `seed` is absent, not a string, or empty. |
+| `is not a regular file` | The path is a directory, a symbolic link or a special file. |
+| `.weforge is not a directory` | `.weforge` is a file, a symbolic link or a special file. |
+| `cannot be read: <error>`, `cannot be written: <error>` | Reading or writing failed. |
+
+The report's `status` is `ready` in every case. A non-delegate's `init` leaves
+the working tree as it was.
+
 ## The report
 
 Each command writes one report to stdout and nothing else there. It is JSON

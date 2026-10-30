@@ -9,9 +9,12 @@ raises the minor version.
 
 Not yet released.
 
-- The command is unchanged. Its tests find the system's Git, OpenSSH and
-  shell tools on `PATH`, not in `/usr/bin` and `/bin`, so they pass on hosts
-  such as NixOS that keep nothing there.
+- `init` writes `.weforge/config.toml`, naming the seed, on a delegate's
+  run that ends ready. It keeps a file that names the same seed as it is,
+  and keeps anything else at that path with a warning naming the reason.
+- The command's tests find the system's Git, OpenSSH and shell tools on
+  `PATH`, not in `/usr/bin` and `/bin`, so they pass on hosts such as NixOS
+  that keep nothing there.
 
 ## 0.1.0
 

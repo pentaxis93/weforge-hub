@@ -1196,6 +1196,9 @@ fn rad_remote_urls_are_read_as_radicle_or_refused() {
     );
 }
 
+/// Paths under a project with each one's mode and contents.
+type Files = std::collections::BTreeMap<PathBuf, (u32, Vec<u8>)>;
+
 /// A committed project, Alice's profile with a running node, a scripted
 /// seed and a fake node control socket.
 struct Site {
@@ -1250,11 +1253,39 @@ impl Site {
         )
     }
 
-    /// The project's files and Git state outside `.git`, which `init` never changes.
-    fn worktree(&self) -> std::collections::BTreeMap<PathBuf, (u32, Vec<u8>)> {
+    /// The project's files and Git state outside `.git`.
+    fn worktree(&self) -> Files {
         let mut files = snapshot(&self.root);
         files.retain(|path, _| !path.starts_with(".git"));
         files
+    }
+
+    /// The worktree with `.weforge/config.toml` and its directory set aside,
+    /// and that file's text, when it is there.
+    fn worktree_and_declaration(&self) -> (Files, Option<String>) {
+        let mut files = self.worktree();
+        let declaration = files
+            .remove(Path::new(".weforge/config.toml"))
+            .map(|(_, bytes)| String::from_utf8(bytes).unwrap());
+        files.remove(Path::new(".weforge"));
+        (files, declaration)
+    }
+
+    fn host(&self) -> String {
+        self.seed.config().host().to_owned()
+    }
+
+    fn template(&self) -> String {
+        format!("[forge]\nseed = \"{}\"\n", self.host())
+    }
+
+    fn wrote(&self) -> String {
+        format!("Wrote .weforge/config.toml (seed: {}).", self.host())
+    }
+
+    fn write_declaration(&self, text: &str) {
+        fs::create_dir_all(self.root.join(".weforge")).unwrap();
+        fs::write(self.root.join(".weforge/config.toml"), text).unwrap();
     }
 }
 
@@ -1276,13 +1307,19 @@ fn a_new_radicle_repository_is_created_registered_and_initialized() {
     assert_eq!(report.outcome, Some(Outcome::Initialized));
     assert_eq!(report.rid.as_deref(), Some(rid.as_str()));
     assert_eq!(report.path.as_deref(), Some(site.root.as_path()));
-    assert_eq!(report.next_steps, [format!("View it at {}.", seed::URL)]);
+    assert_eq!(
+        report.next_steps,
+        [format!("View it at {}.", seed::URL), site.wrote()]
+    );
     let stored = present(weforge::radicle::stored_repository(&site.profile, &rid).unwrap());
     assert!(stored.public);
     assert_eq!(stored.delegates, std::slice::from_ref(&site.alice.did));
     assert_eq!(site.seed.stub.count("PUT"), 1);
     assert_eq!(site.native.rids().first(), Some(&rid));
-    assert_eq!(site.worktree(), before);
+    assert_eq!(
+        site.worktree_and_declaration(),
+        (before, Some(site.template()))
+    );
     let text = render(&report, false);
     assert!(
         text.contains(&format!(
@@ -1319,7 +1356,7 @@ fn a_registered_repository_is_reinitialized_without_an_add() {
 }
 
 #[test]
-fn a_delegate_registers_an_existing_radicle_repository_without_changing_a_file() {
+fn a_delegate_registers_an_existing_radicle_repository_and_adds_only_its_declaration() {
     let site = Site::new();
     let rid = stored_project(
         &site.root,
@@ -1334,8 +1371,86 @@ fn a_delegate_registers_an_existing_radicle_repository_without_changing_a_file()
     let report = site.run(init_request()).unwrap();
     assert_eq!(report.outcome, Some(Outcome::Initialized));
     assert_eq!(report.rid.as_deref(), Some(rid.as_str()));
-    assert_eq!(site.worktree(), before);
+    assert_eq!(
+        site.worktree_and_declaration(),
+        (before, Some(site.template()))
+    );
     assert_eq!(fs::read(site.root.join(".git/config")).unwrap(), config);
+}
+
+#[test]
+fn a_registered_delegates_rerun_keeps_a_matching_declaration() {
+    let site = Site::new();
+    stored_project(
+        &site.root,
+        &site.profile,
+        &site.profile,
+        Visibility::Public,
+        true,
+    );
+    let text = format!(
+        "# ours\n[forge]\nseed = \"{}.\"\n[x]\ny = 1\n",
+        site.host().to_uppercase()
+    );
+    site.write_declaration(&text);
+    let before = site.worktree();
+    site.seed.script(seed::registered());
+    let report = site.run(init_request()).unwrap();
+    assert_eq!(report.outcome, Some(Outcome::Reinitialized));
+    assert_eq!(report.next_steps, [format!("View it at {}.", seed::URL)]);
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+    assert_eq!(site.worktree(), before);
+}
+
+#[test]
+fn a_registered_delegates_rerun_writes_a_missing_declaration() {
+    let site = Site::new();
+    stored_project(
+        &site.root,
+        &site.profile,
+        &site.profile,
+        Visibility::Public,
+        true,
+    );
+    let before = site.worktree();
+    site.seed.script(seed::registered());
+    let report = site.run(init_request()).unwrap();
+    assert_eq!(report.outcome, Some(Outcome::Reinitialized));
+    assert_eq!(
+        report.next_steps,
+        [format!("View it at {}.", seed::URL), site.wrote()]
+    );
+    assert_eq!(
+        site.worktree_and_declaration(),
+        (before, Some(site.template()))
+    );
+}
+
+#[test]
+fn a_conflicting_declaration_is_kept_with_a_warning() {
+    let site = Site::new();
+    stored_project(
+        &site.root,
+        &site.profile,
+        &site.profile,
+        Visibility::Public,
+        true,
+    );
+    site.write_declaration("[forge]\nseed = \"seed.other\"\n");
+    let before = site.worktree();
+    site.seed.script(seed::registered());
+    let report = site.run(init_request()).unwrap();
+    let warning = ".weforge/config.toml: names seed seed.other; left unchanged";
+    assert_eq!(report.status, "ready");
+    assert!(
+        report.warnings.iter().any(|w| w == warning),
+        "{:?}",
+        report.warnings
+    );
+    assert_eq!(report.next_steps, [format!("View it at {}.", seed::URL)]);
+    assert_eq!(site.worktree(), before);
+    let text = render(&report, false);
+    assert!(text.contains(&format!("warning: {warning}")), "{text}");
 }
 
 #[test]
@@ -1345,10 +1460,13 @@ fn a_non_delegate_of_a_registered_repository_is_reinitialized_without_an_add() {
     create_profile(&bob, "bob", None);
     let rid = stored_project(&site.root, &site.profile, &bob, Visibility::Public, true);
     let node_config = fs::read(site.profile.join("config.json")).unwrap();
+    let before = site.worktree();
     site.seed.script(seed::registered());
     let report = site.run(init_request()).unwrap();
     assert_eq!(report.outcome, Some(Outcome::Reinitialized));
     assert_eq!(report.rid.as_deref(), Some(rid.as_str()));
+    assert_eq!(site.worktree(), before);
+    assert!(!site.root.join(".weforge").exists());
     // The local layers are completed; the WeForge layer is not touched.
     assert_eq!(
         (site.seed.stub.count("POST"), site.seed.stub.count("PUT")),

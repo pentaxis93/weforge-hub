@@ -59,6 +59,13 @@ Radicle repository can join WeForge through its delegate's invocation; a
 non-delegate can attach a working copy when it is already registered.
 Project files, history and staged or unstaged work are preserved.
 
+A delegate's `init` also leaves `.weforge/config.toml` in the project, naming
+the seed. WeForge services read it from the repository's default branch beside
+each service's own file, such as `.weforge/pages.toml`, which turns that
+service on with `enabled = true`. An existing file is kept as it is. The
+[client contract](../../contracts/weforge.md#the-weforge-directory) gives the
+details.
+
 To name a new Radicle repository or give it a description:
 
 ```sh
@@ -152,7 +159,9 @@ describes the loopback registry.
 - `init` creates Git where missing, then waits for a commit if the current
   branch has none. It creates a public Radicle repository with native
   `rad init`, attaches with native `rad init --existing`, or reuses an existing
-  public repository. It never writes, edits or commits project files.
+  public repository. A delegate's run writes one project file,
+  `.weforge/config.toml`, and every run keeps every other project file,
+  history and work as it finds them.
 - Initialization requires a project root and a named branch. Subdirectories,
   nested locations, bare repositories, detached `HEAD` and private Radicle
   repositories are refused. Linked worktrees, `.git` files and symlinks work.

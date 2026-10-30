@@ -4,6 +4,7 @@
 
 use crate::{
     cli::InitRequest,
+    declaration::{self, Ensured},
     local::{self, Local, LocalRequest},
     node,
     process::ProcessOutput,
@@ -953,10 +954,21 @@ fn complete(
                 Outcome::Reinitialized,
                 warnings,
                 &status.url,
+                None,
                 Some(local.artifact_downloads),
             ));
         }
         let registered = register(&rid, &local, config, env, resume)?;
+        // A delegate's registration leaves the repository-wide declaration
+        // that WeForge's services read beside their own files.
+        let wrote = match declaration::ensure(root, config.host()) {
+            Ok(Ensured::Wrote) => Some(config.host()),
+            Ok(Ensured::Kept) => None,
+            Err(reason) => {
+                warnings.push(declaration::warning(&reason));
+                None
+            }
+        };
         Ok(ready(
             root,
             &rid,
@@ -967,6 +979,7 @@ fn complete(
             },
             warnings,
             &registered.url,
+            wrote,
             Some(local.artifact_downloads),
         ))
     })();
@@ -1105,8 +1118,13 @@ fn ready(
     outcome: Outcome,
     warnings: Vec<String>,
     url: &str,
+    wrote: Option<&str>,
     artifact_downloads: Option<ArtifactDownloads>,
 ) -> Report {
+    let mut next_steps = vec![format!("View it at {url}.")];
+    if let Some(host) = wrote {
+        next_steps.push(format!("Wrote {} (seed: {host}).", declaration::PATH));
+    }
     Report {
         schema_version: 1,
         status: "ready".into(),
@@ -1115,7 +1133,7 @@ fn ready(
         warnings,
         error: None,
         resume: None,
-        next_steps: vec![format!("View it at {url}.")],
+        next_steps,
         tools: vec![],
         artifact_downloads,
         outcome: Some(outcome),

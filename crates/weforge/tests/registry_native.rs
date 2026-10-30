@@ -1155,7 +1155,22 @@ fn init_keeps_history_and_work_in_progress_and_registers() {
     );
     assert_eq!(site.git(&project, &["diff", "--cached"]), staged);
     assert_eq!(site.git(&project, &["diff"]), unstaged);
-    assert_eq!(site.git(&project, &["status", "--porcelain"]), porcelain);
+    // The one addition is the declaration, untracked until a delegate
+    // commits it.
+    assert_eq!(
+        site.git(&project, &["status", "--porcelain"]),
+        format!("{porcelain}?? .weforge/\n")
+    );
+    assert_eq!(
+        fs::read_to_string(project.join(".weforge/config.toml")).unwrap(),
+        "[forge]\nseed = \"127.0.0.1\"\n"
+    );
+    assert!(
+        ready["next_steps"].as_array().is_some_and(|steps| steps
+            .iter()
+            .any(|step| step == "Wrote .weforge/config.toml (seed: 127.0.0.1).")),
+        "{ready}"
+    );
     let after_files: Vec<_> = fs::read_dir(&project)
         .unwrap()
         .map(|entry| entry.unwrap().path())
