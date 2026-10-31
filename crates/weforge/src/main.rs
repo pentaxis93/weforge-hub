@@ -140,6 +140,9 @@ fn main() -> Exit {
             }
             Invocation::Remove(request) => weforge::remove::run(&request, &mut env)
                 .map(|removal| (removal.report, removal.exit)),
+            Invocation::Status(request) => {
+                weforge::status::run(&request, &mut env).map(|report| (report, Exit::Done))
+            }
             Invocation::Tools(request) => weforge::toolchain::run(&request, &mut env),
             Invocation::NodeRunner(_) => unreachable!(),
         }

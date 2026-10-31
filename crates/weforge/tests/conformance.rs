@@ -64,6 +64,7 @@ fn help_and_version_go_to_stdout_and_exit_zero() {
         &["--help"][..],
         &["init", "--help"],
         &["remove", "--help"],
+        &["status", "--help"],
         &["tools", "--help"],
     ] {
         assert_help(&f.cli(arguments));
@@ -84,6 +85,7 @@ fn a_usage_failure_exits_two_with_an_invalid_input_report() {
     for arguments in [
         &["init", "--no-such-option"][..],
         &["remove", "--no-such-option"],
+        &["status", "--no-such-option"],
         &["tools", "--no-such-option"],
         &["node-runner"],
         &["no-such-command"],
@@ -99,13 +101,15 @@ fn a_usage_failure_exits_two_with_an_invalid_input_report() {
 
 /// Each command, invoked so that it fails in its first checks: the signal
 /// finds it delivering its ordinary result, which is that failure.
-const FAILING_AT_ONCE: [(&[&str], &str); 4] = [
+const FAILING_AT_ONCE: [(&[&str], &str); 6] = [
     (
         &["init", "--existing", "not-a-rid", "--json"],
         "invalid-input",
     ),
     (&["remove", "--json"], "not-git"),
     (&["remove", "not-a-rid", "--json"], "invalid-input"),
+    (&["status", "--json"], "not-git"),
+    (&["status", "not-a-rid", "--json"], "invalid-input"),
     (&["tools", "--json"], "missing-prerequisite"),
 ];
 
@@ -196,6 +200,8 @@ fn a_command_that_was_already_failing_keeps_its_status_when_its_report_is_lost()
     for (arguments, code) in [
         (&["init", "--existing", "not-a-rid", "--json"][..], 2),
         (&["remove", "--json"], 1),
+        (&["status", "--json"], 1),
+        (&["status", "rad:not-a-rid"], 2),
     ] {
         let out = piped(&f, arguments).stdout(unwritable()).output().unwrap();
         assert_eq!(out.status.code(), Some(code), "{arguments:?}");

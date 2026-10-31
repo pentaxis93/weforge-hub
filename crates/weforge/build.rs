@@ -6,6 +6,7 @@ fn main() {
     conventions::build::stamp(&[
         "../conventions",
         "../registry-api",
+        "../status-api",
         "../../Cargo.toml",
         "../../Cargo.lock",
     ]);

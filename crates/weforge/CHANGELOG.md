@@ -9,6 +9,11 @@ raises the minor version.
 
 Not yet released.
 
+- `weforge status [RID]` reports how WeForge sees a repository: whether the
+  registry has it registered and, from the status document the seed
+  advertises for WeForge Pages, every name Pages serves or refuses and why,
+  with the steps that would change them. It needs no key and changes
+  nothing. Its report adds `registered` and `services`.
 - `init` writes `.weforge/config.toml`, naming the seed, on a delegate's
   run that ends ready. It keeps a file that names the same seed as it is,
   and keeps anything else at that path with a warning naming the reason.

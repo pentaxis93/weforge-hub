@@ -3097,10 +3097,12 @@ dependencies = [
  "tempfile",
  "test-fixture",
  "thiserror",
+ "time",
  "toml",
  "uuid",
  "weforge-conventions",
  "weforge-registry-api",
+ "weforge-status-api",
  "xz2",
 ]
 

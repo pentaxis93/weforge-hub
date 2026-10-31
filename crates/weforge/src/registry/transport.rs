@@ -4,15 +4,12 @@
 use std::{
     error::Error as StdError,
     io::Read,
-    sync::{
-        atomic::{AtomicBool, Ordering},
-        mpsc,
-    },
+    sync::{OnceLock, mpsc},
     thread,
     time::{Duration, Instant},
 };
 
-use registry_api::RepoId;
+use registry_api::{Discovery, RepoId};
 use reqwest::header::{ACCEPT, HeaderMap, HeaderValue};
 
 use crate::{
@@ -28,6 +25,13 @@ pub(crate) const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 pub(crate) const REQUEST_CAP: Duration = Duration::from_secs(10);
 pub(crate) const USER_AGENT: &str = concat!("weforge/", env!("CARGO_PKG_VERSION"));
 const WAIT_STEP: Duration = Duration::from_millis(50);
+
+/// The detail of a failure whose server certificate the system's trust store
+/// does not trust.
+pub(crate) const UNTRUSTED_CERTIFICATE: &str = "the seed's TLS certificate is not trusted by this system's trust store (install or update the ca-certificates package)";
+
+/// The detail of a request that timed out.
+pub(crate) const TIMED_OUT: &str = "the request timed out";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Response {
@@ -48,7 +52,9 @@ pub enum Failure {
 pub struct Client {
     http: reqwest::blocking::Client,
     config: RegistryConfig,
-    compatible: AtomicBool,
+    /// The discovery document, once this run has found the seed serving
+    /// this client's contract.
+    discovery: OnceLock<Discovery>,
 }
 
 impl Client {
@@ -78,7 +84,7 @@ impl Client {
         Ok(Self {
             http,
             config: config.clone(),
-            compatible: AtomicBool::new(false),
+            discovery: OnceLock::new(),
         })
     }
 
@@ -107,11 +113,36 @@ impl Client {
     /// Whether this run has found the seed serving this client's contract.
     #[must_use]
     pub fn is_compatible(&self) -> bool {
-        self.compatible.load(Ordering::Relaxed)
+        self.discovery.get().is_some()
     }
 
-    pub(crate) fn set_compatible(&self) {
-        self.compatible.store(true, Ordering::Relaxed);
+    /// The discovery document of a seed that serves this client's contract,
+    /// once this run has read it.
+    #[must_use]
+    pub fn discovered(&self) -> Option<&Discovery> {
+        self.discovery.get()
+    }
+
+    pub(crate) fn set_compatible(&self, discovery: Discovery) {
+        let _ = self.discovery.set(discovery);
+    }
+
+    /// Read a document a `WeForge` service publishes at `url`, an address
+    /// the seed's discovery document advertised, under the same bounds as
+    /// a registry status. A client for a production registry reaches only
+    /// `https://`; a loopback one also plain HTTP.
+    ///
+    /// # Errors
+    ///
+    /// Passes through transport failures as [`Client::status`] does. HTTP
+    /// error statuses are returned as responses for the caller to classify.
+    pub fn service_document(
+        &self,
+        url: &str,
+        processes: &Processes,
+        deadline: Instant,
+    ) -> Result<Response, Failure> {
+        self.send(&Kind::Status, self.http.get(url), processes, deadline)
     }
 
     /// Request a registry signing challenge.
@@ -285,9 +316,9 @@ fn unreachable(error: &reqwest::Error) -> Failure {
 fn unreachable_detail(error: &reqwest::Error) -> &'static str {
     let certificate = has_certificate_source(error);
     if certificate {
-        "the seed's TLS certificate is not trusted by this system's trust store (install or update the ca-certificates package)"
+        UNTRUSTED_CERTIFICATE
     } else if error.is_timeout() {
-        "the request timed out"
+        TIMED_OUT
     } else if error.is_connect() {
         "could not connect to the registry"
     } else {
@@ -304,9 +335,9 @@ fn unreachable_io(error: &std::io::Error) -> Failure {
         source = cause.source();
     }
     let detail = if has_certificate_source(error) {
-        "the seed's TLS certificate is not trusted by this system's trust store (install or update the ca-certificates package)"
+        UNTRUSTED_CERTIFICATE
     } else if error.kind() == std::io::ErrorKind::TimedOut {
-        "the request timed out"
+        TIMED_OUT
     } else {
         "the connection failed"
     };

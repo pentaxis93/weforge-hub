@@ -8,7 +8,7 @@ use crate::{
     process::Processes,
     registry::{
         sign::{self, RequestSigner},
-        transport::{Client, Failure, Response},
+        transport::{self, Client, Failure, Response},
         wire::{self, Reply, Status},
     },
     report::{Error, ErrorCode},
@@ -279,7 +279,7 @@ fn compatible(
         };
         match reply {
             Reply::Ok(Some(discovery)) if discovery.serves(api::CONTRACT) => {
-                client.set_compatible();
+                client.set_compatible(discovery);
             }
             Reply::Ok(discovery) => {
                 return Err(incompatible(client.config().host(), discovery.as_ref()));
@@ -781,6 +781,66 @@ fn attempt_lookup(
     }
 }
 
+/// What a `WeForge` service's status address answered for a repository.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ServiceAnswer {
+    /// `200`, with its body.
+    Document(Vec<u8>),
+    /// `404`: the service holds nothing for the repository.
+    Missing,
+    /// Another status, which the service status contract does not give.
+    Unexpected(u16),
+}
+
+/// Read the document a `WeForge` service publishes at `url`. An unreachable
+/// service, or one whose proxy answers `502` to `504`, is retried with the
+/// run's backoff until the deadline, as every request in a run is.
+///
+/// # Errors
+///
+/// `timeout(detail)` once the deadline passes, where `detail` is the last
+/// thing observed, and cancellation (`interrupted`).
+pub fn service_document(
+    client: &Client,
+    url: &str,
+    processes: &Processes,
+    deadline: Instant,
+    timeout: impl Fn(&str) -> Error,
+) -> Result<ServiceAnswer, Error> {
+    let mut detail = "it could not be reached".to_owned();
+    let mut errors = 0;
+    loop {
+        check(processes, deadline, || timeout(&detail))?;
+        match client.service_document(url, processes, deadline) {
+            Ok(Response { status: 200, body }) => return Ok(ServiceAnswer::Document(body)),
+            Ok(Response { status: 404, .. }) => return Ok(ServiceAnswer::Missing),
+            Ok(Response {
+                status: status @ 502..=504,
+                ..
+            }) => detail = format!("it answered HTTP {status}"),
+            Ok(Response { status, .. }) => return Ok(ServiceAnswer::Unexpected(status)),
+            Err(Failure::Unreachable(transport)) => detail = unreached(&transport),
+            Err(Failure::Deadline) => return Err(timeout(&detail)),
+            Err(Failure::Cancelled(error)) => return Err(error),
+        }
+        backoff(processes, deadline, &mut errors)?;
+    }
+}
+
+/// What an unreachable service's transport failure says about it: its TLS
+/// certificate, a request that timed out, or no connection at all.
+fn unreached(detail: &str) -> String {
+    if detail == transport::UNTRUSTED_CERTIFICATE {
+        "its TLS certificate is not trusted by this system's trust store \
+         (install or update the ca-certificates package)"
+            .to_owned()
+    } else if detail == transport::TIMED_OUT {
+        "it did not answer in time".to_owned()
+    } else {
+        "it could not be reached".to_owned()
+    }
+}
+
 /// Remove a repository from the seed and confirm that removal settled.
 ///
 /// # Errors
@@ -877,6 +937,25 @@ pub fn remove<S: RequestSigner + ?Sized>(
                     }
                 }
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::unreached;
+    use crate::registry::transport::{TIMED_OUT, UNTRUSTED_CERTIFICATE};
+
+    #[test]
+    fn an_unreachable_service_is_described_by_its_transport_failure() {
+        assert_eq!(
+            unreached(UNTRUSTED_CERTIFICATE),
+            "its TLS certificate is not trusted by this system's trust store \
+             (install or update the ca-certificates package)"
+        );
+        assert_eq!(unreached(TIMED_OUT), "it did not answer in time");
+        for transport in ["could not connect to the registry", "the connection failed"] {
+            assert_eq!(unreached(transport), "it could not be reached");
         }
     }
 }

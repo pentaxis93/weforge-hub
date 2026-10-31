@@ -81,7 +81,7 @@ own interfaces and release boundaries.
 
 | Package | Purpose |
 | --- | --- |
-| [`weforge`](crates/weforge/) | The `weforge` command, which adds a project to WeForge through Git, Radicle and registration. |
+| [`weforge`](crates/weforge/) | The `weforge` command, which adds a project to WeForge through Git, Radicle and registration, and reports how WeForge sees it. |
 | [`seed-radicle`](crates/seed-radicle/) | Shared library for reading Radicle storage and policies, running native actions, and checking storage safety. |
 | [`registry-core`](crates/registry-core/) | The registry's domain library: the ledger, add and remove, reconciliation, and status verification. |
 | [`registry`](crates/registry/) | The `registry` program: admin commands with JSON envelopes, and `registry serve`, the HTTPS interface for delegates' signed add and remove requests. |

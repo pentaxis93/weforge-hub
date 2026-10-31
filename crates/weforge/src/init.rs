@@ -1136,6 +1136,8 @@ fn ready(
         next_steps,
         tools: vec![],
         artifact_downloads,
+        registered: None,
+        services: None,
         outcome: Some(outcome),
     }
 }

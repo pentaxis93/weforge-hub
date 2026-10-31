@@ -3,6 +3,8 @@ use serde::Serialize;
 use std::fmt::Write as _;
 use std::path::PathBuf;
 
+pub use crate::status::Services;
+
 /// How `weforge init` ended, in `git init`'s terms.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Outcome {
@@ -120,6 +122,13 @@ pub struct Report {
     pub status: String,
     pub path: Option<PathBuf>,
     pub rid: Option<String>,
+    /// The registry's answer, for `weforge status`; omitted elsewhere.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub registered: Option<bool>,
+    /// What each `WeForge` service the seed advertises and this command
+    /// knows reports, for `weforge status`; omitted elsewhere.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub services: Option<Services>,
     pub warnings: Vec<String>,
     pub(crate) error: Option<ErrorDetail>,
     pub resume: Option<Resume>,
@@ -217,6 +226,8 @@ impl Error {
             next_steps: vec![],
             tools: vec![],
             artifact_downloads: None,
+            registered: None,
+            services: None,
             outcome: None,
         }
     }
@@ -296,6 +307,7 @@ pub fn render_with_exit(report: &Report, json: bool, exit: Exit) -> (String, Exi
             ArtifactDownloads::NotRunning => "Artifact downloads: not running\n",
         });
     }
+    crate::status::write_text(report, &mut out);
     for tool in &report.tools {
         let outcome = match tool.outcome {
             crate::toolchain::ToolOutcome::Reused => "reused",

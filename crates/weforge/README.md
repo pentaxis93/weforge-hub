@@ -140,6 +140,31 @@ resumes missing work and reads registry status again, including after a lost
 add response. After removal, a delegate's `init` can register the repository
 again.
 
+### Status
+
+Run `weforge status` in a Radicle checkout, or pass its `rad:z…` ID from
+anywhere, to see how WeForge sees a repository: whether it is registered
+and, when the seed advertises WeForge Pages, every name the repository asks
+for or holds there, whether it is served, and the service's own reason when
+it is not:
+
+```text
+$ weforge status
+Status: ready
+Path: /home/alice/docs
+RID: rad:z6k5SHCkrAeE5ZMJiURaLvBkEN3c
+Registered: yes
+WeForge Pages: declared, as of 2026-10-30T18:20:11Z
+  z6k5shckraee5zmjiuralvbken3c.weforge.page (derived): serving at 8fa0b0e
+  docs.weforge.page (label): skipped: the label docs is held by rad:zyT4ocmuv2yx1aT2B9CQVwtVoFzr
+Next: docs.weforge.page is not served: the label docs is held by rad:zyT4ocmuv2yx1aT2B9CQVwtVoFzr. Choose another label in .weforge/pages.toml.
+```
+
+It needs no key or Radicle profile and changes nothing. `--json` gives the
+same report for scripts and agents, and `--timeout` bounds its reads,
+default `3m`. The [client contract](../../contracts/weforge.md#status) gives
+the report's members.
+
 ### Removal
 
 Run `weforge remove` in a Radicle checkout, or pass its `rad:z…` ID from
@@ -174,6 +199,10 @@ describes the loopback registry.
 - Unseeded repositories are seeded with scope `all` before registration.
   Registration reads status first and adds only when unknown. It is ready
   when the registry reports the repository registered.
+- `weforge status` reads the registry's status and, when the seed
+  advertises WeForge Pages, its status document, and reports them with the
+  steps that would change them. Until the seed advertises Pages, it
+  reports registration alone, with a warning.
 - `weforge tools` installs or repairs Radicle, its artifact tools and Git and
   OpenSSH prerequisites. It reuses compatible tools, installs the rest from
   pinned, checksum-verified downloads under `~/.local/share/weforge/toolchains/`,

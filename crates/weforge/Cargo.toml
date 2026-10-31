@@ -22,9 +22,11 @@ rustix = { workspace = true, features = ["event", "fs", "net", "termios"] }
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+status-api.workspace = true
 tar.workspace = true
 tempfile = "3"
 thiserror.workspace = true
+time.workspace = true
 toml.workspace = true
 uuid = { version = "1", features = ["v4", "serde"] }
 xz2.workspace = true

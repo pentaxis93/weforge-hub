@@ -32,12 +32,19 @@ pub struct RemoveRequest {
     pub timeout: Option<String>,
 }
 #[derive(Clone, Debug)]
+pub struct StatusRequest {
+    pub rid: Option<String>,
+    pub json: bool,
+    pub timeout: Option<String>,
+}
+#[derive(Clone, Debug)]
 pub struct ToolsRequest {
     pub json: bool,
 }
 pub enum Invocation {
     Init(InitRequest),
     Remove(RemoveRequest),
+    Status(StatusRequest),
     Tools(ToolsRequest),
     NodeRunner(PathBuf),
 }
@@ -45,7 +52,7 @@ pub enum Invocation {
 #[command(
     name = "weforge",
     version = conventions::version!().to_string(),
-    about = "Add a project to WeForge, remove one from the WeForge seed, and keep the Radicle tools WeForge uses in order"
+    about = "Add a project to WeForge, report how WeForge sees it, remove one from the WeForge seed, and keep the Radicle tools WeForge uses in order"
 )]
 pub struct Cli {
     #[command(subcommand)]
@@ -80,6 +87,20 @@ enum Command {
         #[arg(long)]
         json: bool,
         /// Seed waiting budget, using a positive integer with ms, s, m or h (default 3m).
+        #[arg(long)]
+        timeout: Option<String>,
+    },
+    /// Report how WeForge sees a repository: whether it is registered, and what WeForge Pages reports for it when the seed advertises Pages. Reads only; changes nothing.
+    #[expect(
+        clippy::doc_markdown,
+        reason = "clap uses this documentation verbatim as command help"
+    )]
+    Status {
+        /// Repository ID (rad:z…); defaults to the repository of the current checkout.
+        rid: Option<String>,
+        #[arg(long)]
+        json: bool,
+        /// How long to wait for the seed and its services, using a positive integer with ms, s, m or h (default 3m).
         #[arg(long)]
         timeout: Option<String>,
     },
@@ -175,6 +196,9 @@ impl Cli {
                 json,
                 timeout,
             }),
+            Command::Status { rid, json, timeout } => {
+                Invocation::Status(StatusRequest { rid, json, timeout })
+            }
             Command::Tools { json } => Invocation::Tools(ToolsRequest { json }),
             Command::NodeRunner { profile } => Invocation::NodeRunner(profile),
         }

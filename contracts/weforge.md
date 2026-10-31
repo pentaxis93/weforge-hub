@@ -1,8 +1,9 @@
 # WeForge client contract
 
-`weforge` adds a project to WeForge, removes one from the seed and keeps
-its own tools in order. Its [product specification](../crates/weforge/docs/product-spec.md)
-governs what it is for. This contract is what a script or an agent may rely
+`weforge` adds a project to WeForge, reports how WeForge sees one, removes
+one from the seed and keeps its own tools in order. Its
+[product specification](../crates/weforge/docs/product-spec.md) governs what
+it is for. This contract is what a script or an agent may rely
 on when it runs the program: the report, the error codes, how it ends and
 its node runner. What it shares with the other programs is in the
 [program conventions](conventions.md).
@@ -12,6 +13,7 @@ its node runner. What it shares with the other programs is in the
 ```text
 weforge init [DIRECTORY] [options]
 weforge remove [RID] [options]
+weforge status [RID] [--json] [--timeout DURATION]
 weforge tools [options]
 weforge node-runner --profile PROFILE
 ```
@@ -24,7 +26,7 @@ effect only when `init` creates the repository's identity document, and
 given when that layer exists, each is ignored with the warning
 `re-init: ignored --<option>[=<value>]` in `warnings`.
 
-`init`, `remove` and `tools` are commands in the conventions' sense.
+`init`, `remove`, `status` and `tools` are commands in the conventions' sense.
 `node-runner` is a [service](#the-node-runner), started by the user's
 service manager and not meant to be typed. `weforge --help`, `weforge
 --version` and `weforge <command> --help` write to stdout and exit 0;
@@ -62,6 +64,55 @@ discovery document stops the run with `incompatible-seed`, status `error`,
 and no resume command; running the same command after upgrading continues
 as after any stop. `init` makes its Git and Radicle layers first, so only
 the registration waits.
+
+### Status
+
+`weforge status` reports how WeForge sees one repository. `RID` is a
+canonical `rad:z…` repository ID; without it, the repository is the one the
+checkout around the current directory names in its `rad` remote, and with
+neither the report is `not-git`. It needs no key or Radicle profile, starts no
+node, changes nothing and never prompts.
+
+It reads the seed's discovery document and then the registry's status for
+the repository, as `init` does, then the status document of each WeForge
+service it knows that the discovery document advertises, as the
+[service status contract](service-status.md) defines it:
+`<status><rid>.json` under the service's `status` address. This `weforge`
+knows WeForge Pages, `pages`; a service it does not know is left out of its
+report. Every read shares one `--timeout`, default `3m`, and an unreachable
+or busy seed or service is retried within it.
+
+The report's `status` is `ready` when the registry answers that the
+repository is registered and `not_registered` when it answers that it is not,
+a registration in progress included; both exit 0, and both carry each
+service's part. It adds two members:
+
+- `registered`, the registry's answer; and
+- `services`, an object with one member per service it knows that the
+  seed advertises, `pages` first: the service's document less its
+  `schema_version` and `rid`, or null when the service answers `404` and so
+  holds nothing for the repository.
+
+```json
+{"schema_version":1,"status":"ready","path":"/home/alice/docs","rid":"rad:z6k5SHCkrAeE5ZMJiURaLvBkEN3c","registered":true,"services":{"pages":{"run":"2026-10-30T18:20:11Z","stale_after":"2026-10-30T18:30:11Z","declared":true,"names":[{"name":"z6k5shckraee5zmjiuralvbken3c.weforge.page","kind":"derived","state":"serving","tip":"8fa0b0e5b1f3c0d4e6a7b8c9d0e1f2a3b4c5d6e7","reason":null},{"name":"docs.weforge.page","kind":"label","state":"skipped","tip":null,"reason":"the label docs is held by rad:zyT4ocmuv2yx1aT2B9CQVwtVoFzr"}],"notes":[]}},"warnings":[],"error":null,"resume":null,"next_steps":["docs.weforge.page is not served: the label docs is held by rad:zyT4ocmuv2yx1aT2B9CQVwtVoFzr. Choose another label in .weforge/pages.toml."]}
+```
+
+`next_steps` says what the publisher can do about each name that is not
+served and each note: choose another label, check a domain's entry and TXT
+record, wait for the service's next poll. For a `404` it gives both
+readings: the repository does not declare the service, or the declaration
+was pushed after the service's last poll. A seed that advertises no service
+this `weforge` knows gives `services` as `{}` and a warning. A document whose
+`stale_after` has passed is reported as it is, with a warning that the
+service has not polled since its `run`.
+
+A status failure uses the codes `init` uses for the same reads:
+`incompatible-seed` for the discovery document, `public-unavailable` for a
+refusal or for an advertised address or a document outside its contract (a
+`schema_version` this `weforge` does not read included),
+`tool-verification-failed` for a registry answer outside the registry
+contract, and `tool-failed` when the timeout runs out. A failed `status` has
+no `resume`: running it again is the retry.
 
 ### The `.weforge` directory
 
@@ -115,11 +166,12 @@ and text otherwise. With JSON it never prompts. The JSON report is one line:
 | Member | Value |
 | --- | --- |
 | `schema_version` | Integer `1`. It changes only when the report's shape changes. |
-| `status` | `ready`, `removed`, `not_registered` or `cancelled` when the command ended as its name says; `incomplete` when `init` stopped after it found the project root for a reason rerunning may cure: it was interrupted, or `--timeout` ran out before the registry reported the repository registered, whatever `init` last observed (the seed may hold an add whose acknowledgement never arrived). Every other stop is `error`. |
+| `status` | `ready`, `removed`, `not_registered` or `cancelled` when the command ended as its name says (for `status`, `ready` and `not_registered` give the registry's answer); `incomplete` when `init` stopped after it found the project root for a reason rerunning may cure: it was interrupted, or `--timeout` ran out before the registry reported the repository registered, whatever `init` last observed (the seed may hold an add whose acknowledgement never arrived). Every other stop is `error`. |
 | `path`, `rid` | What is known of the project, each null when unknown. |
 | `warnings`, `next_steps` | Lists of text for a person. |
 | `error` | Null, or `{code, message}`. |
 | `resume` | Null, or `{cwd, argv}`: for `init`, the directory it ran in and its own invocation, every option and `DIRECTORY` included, so that running `argv` in `cwd` continues the same run; a run that repairs an interrupted `rad init` reports the invocation that recreates the same repository (the document's `--name` and `--description`, no `--existing`). Nothing in it is secret. |
+| `registered`, `services` | Only from `weforge status`: the registry's answer and each advertised service's part, as [Status](#status) gives them. |
 | `tools` | Only from `weforge tools`: each declared tool and what happened to it. |
 | `artifact_downloads` | On a `ready` report from `init`: `ready` when the artifact daemon answers, or `not_running` when downloads still need it. Omitted from other reports. |
 
@@ -153,8 +205,8 @@ The list is closed. Adding a code is a change to this contract.
 | --- | ---: | --- |
 | `invalid-input` | 2 | The arguments, or a configuration value the caller supplied, cannot be used: a `DIRECTORY` whose existing ancestor is not a directory, a malformed `--existing` RID or one that differs from the `rad` remote, or an invalid `--name`, `--description` or `--alias` when `init` creates that layer (for a layer that exists the option is a warning, not an error). |
 | `credential-required` | 2 | A credential is needed and was not supplied, or a supplied passphrase does not unlock the key. A protected key with no credential is required only where a signature is needed, `rad init` or the registration's add, not before; a supplied passphrase is checked when the profile is read. |
-| `public-unavailable` | 1 | The WeForge seed refused or could not complete the public request. |
-| `not-git` | 1 | `remove` needs a Git worktree or a repository ID and found neither. |
+| `public-unavailable` | 1 | The WeForge seed, or a WeForge service it advertises, refused or could not complete the public request, or answered outside its contract. |
+| `not-git` | 1 | `remove` or `status` needs a Git worktree or a repository ID and found neither. |
 | `unsupported-repository` | 1 | `init` was run somewhere it does not work: inside a worktree but not at its root, inside a Git directory, in a bare repository, with a detached `HEAD`, in a private Radicle repository, or with a `rad` remote whose URL is not a Radicle URL. WeForge accepts public repositories only. |
 | `permission-denied` | 1 | The repository is not registered, and the running identity is not one of its delegates. |
 | `missing-prerequisite` | 1 | A tool, identity, running node, configuration or repository in Radicle storage that the command needs is absent. |

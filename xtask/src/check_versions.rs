@@ -712,7 +712,8 @@ mod tests {
             [
                 "crates/weforge",
                 "crates/conventions",
-                "crates/registry-api"
+                "crates/registry-api",
+                "crates/status-api",
             ]
         );
         assert_eq!(

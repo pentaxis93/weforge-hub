@@ -11,5 +11,6 @@ pub mod remove;
 pub mod report;
 pub mod setup;
 pub mod state;
+pub mod status;
 pub mod toolchain;
 pub mod tools;

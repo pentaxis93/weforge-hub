@@ -49,3 +49,4 @@ These capabilities are present in source; none has been distributed as a release
 - Repair interrupted native Radicle creation from storage while retaining the RID and preserving signed repositories.
 - Recover registration after timeout or lost responses by reading current registry status.
 - Remove a repository from the seed with `weforge remove`, leaving the local repository and other nodes' copies unchanged.
+- Read how WeForge sees a repository with `weforge status`: its registration and every name WeForge Pages serves or refuses, with the reason, from the status document the seed advertises.

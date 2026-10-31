@@ -121,7 +121,8 @@ pub fn run(request: &RemoveRequest, env: &mut Environment) -> Result<RemoveOutco
     })
 }
 
-fn canonical_rid(value: &str) -> Result<String, Error> {
+/// `value` as a canonical `rad:z…` RID, or `invalid-input`.
+pub(crate) fn canonical_rid(value: &str) -> Result<String, Error> {
     registry_api::canonical_rid(value)
         .map(|rid| rid.to_string())
         .ok_or_else(invalid_rid)
@@ -134,17 +135,20 @@ fn invalid_rid() -> Error {
     )
 }
 
-fn checkout_repository(
-    env: &Environment,
-    profile: &std::path::Path,
-) -> Result<(String, Option<PathBuf>, Option<String>), Error> {
+/// The repository of the checkout around the current directory, from its
+/// `rad` remote, and the checkout's root: `not-git` outside a Git worktree,
+/// and `invalid-input` for a checkout without a Radicle remote. `command`
+/// names the command in the messages, which suggest giving the ID instead.
+pub(crate) fn checkout_rid(env: &Environment, command: &str) -> Result<(String, PathBuf), Error> {
     let root = env
         .processes
         .git(&env.cwd, &["rev-parse", "--show-toplevel"])?;
     if !root.status.success() {
         return Err(Error::new(
             ErrorCode::NotGit,
-            "weforge remove needs a repository ID or a checkout of a Radicle repository.",
+            format!(
+                "weforge {command} needs a repository ID or a checkout of a Radicle repository."
+            ),
         ));
     }
     let path = PathBuf::from(root.stdout.trim());
@@ -154,7 +158,9 @@ fn checkout_repository(
     if !remote.status.success() || remote.stdout.trim().is_empty() {
         return Err(Error::new(
             ErrorCode::InvalidInput,
-            "This checkout has no Radicle remote (remote.rad.url). Run weforge remove rad:… with the repository ID instead.",
+            format!(
+                "This checkout has no Radicle remote (remote.rad.url). Run weforge {command} rad:… with the repository ID instead."
+            ),
         ));
     }
     let url = remote.stdout.trim();
@@ -162,7 +168,17 @@ fn checkout_repository(
         .strip_prefix("rad://")
         .and_then(|rest| rest.split('/').next())
         .ok_or_else(invalid_rid)?;
-    let rid = canonical_rid(&format!("rad:{id}"))?;
+    Ok((canonical_rid(&format!("rad:{id}"))?, path))
+}
+
+/// The checkout's repository, which `remove` signs for, so it must be in
+/// the profile's storage.
+fn checkout_repository(
+    env: &Environment,
+    profile: &std::path::Path,
+) -> Result<(String, Option<PathBuf>, Option<String>), Error> {
+    let (rid, path) = checkout_rid(env, "remove")?;
+    let id = rid.trim_start_matches("rad:");
     if !profile.join("storage").join(id).is_dir() {
         return Err(Error::new(
             ErrorCode::InvalidInput,
@@ -226,6 +242,8 @@ fn ready(
             next_steps,
             tools: vec![],
             artifact_downloads: None,
+            registered: None,
+            services: None,
             outcome: None,
         },
         exit,
