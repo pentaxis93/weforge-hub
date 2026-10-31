@@ -57,7 +57,11 @@ commit. Once it is tagged, nothing the package is built from may change
 while it keeps that version: its directory and those of the workspace
 packages it builds from, its entries in `Cargo.lock`, the root
 `Cargo.toml` (except the `[workspace.dependencies]` entries it does not
-inherit), `.cargo/` and `rust-toolchain.toml`.
+inherit, and the `members`, `default-members` and `exclude` entries that name
+a directory its build does not contain; an entry with a glob counts),
+`.cargo/` and `rust-toolchain.toml`. Adding or removing a member that the
+package's build leaves out, such as a new library only the command uses,
+therefore raises no other package.
 
 The seed's release build selects its two programs and nothing else,
 `cargo build --release -p registry -p observatory`, and Cargo unifies the

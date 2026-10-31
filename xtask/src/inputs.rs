@@ -15,7 +15,8 @@
 //!   appears nowhere else. The retained packaging rules model the client
 //!   and its libraries, whose manifests carry `publish = true`, as built alone;
 //! - the root `Cargo.toml`, except the `[workspace.dependencies]` entries
-//!   none of those packages inherit; and
+//!   none of those packages inherit and the member list entries that name
+//!   none of their directories; and
 //! - `.cargo/` and the toolchain file.
 //!
 //! Manifests and the lockfile are read as TOML and compared as values, so a
@@ -164,7 +165,13 @@ pub(crate) fn changed(
     for manifest in &manifests {
         inherited.extend(inherited_keys(manifest));
     }
-    let root = |side| read(side, "Cargo.toml").map(|root| root_manifest(&root, &inherited));
+    let built: BTreeSet<&str> = package
+        .inputs
+        .iter()
+        .chain(&package.siblings)
+        .map(String::as_str)
+        .collect();
+    let root = |side| read(side, "Cargo.toml").map(|root| root_manifest(&root, &inherited, &built));
     Ok((root(Side::Commit(from))? != root(to)?).then(|| "Cargo.toml".to_owned()))
 }
 
@@ -373,17 +380,46 @@ fn inherited_in(manifest: &toml::Table, names: &[&str]) -> BTreeSet<String> {
         .collect()
 }
 
+/// The workspace's lists of member directories.
+const MEMBER_LISTS: [&str; 3] = ["members", "default-members", "exclude"];
+
 /// The root manifest as far as it can change a package that inherits
-/// `inherited`: all of it but the `[workspace.dependencies]` entries neither
-/// the package nor a sibling inherits.
-fn root_manifest(root: &toml::Table, inherited: &BTreeSet<String>) -> toml::Table {
+/// `inherited` and whose build holds the directories `built`: all of it but
+/// the `[workspace.dependencies]` entries neither the package nor a sibling
+/// inherits, and the member list entries that name a directory outside
+/// `built`. A member the build does not contain changes nothing it
+/// produces. An entry with a glob may match a built directory, so it counts.
+fn root_manifest(
+    root: &toml::Table,
+    inherited: &BTreeSet<String>,
+    built: &BTreeSet<&str>,
+) -> toml::Table {
     let mut root = root.clone();
-    let dependencies = root
+    let Some(workspace) = root
         .get_mut("workspace")
-        .and_then(|workspace| workspace.get_mut("dependencies"))
-        .and_then(toml::Value::as_table_mut);
-    if let Some(dependencies) = dependencies {
+        .and_then(toml::Value::as_table_mut)
+    else {
+        return root;
+    };
+    if let Some(dependencies) = workspace
+        .get_mut("dependencies")
+        .and_then(toml::Value::as_table_mut)
+    {
         dependencies.retain(|key, _| inherited.contains(key));
+    }
+    for list in MEMBER_LISTS {
+        if let Some(entries) = workspace.get_mut(list).and_then(toml::Value::as_array_mut) {
+            entries.retain(|entry| {
+                entry.as_str().is_none_or(|entry| {
+                    let entry = entry.trim_end_matches('/');
+                    built.contains(entry) || entry.contains(['*', '?', '['])
+                })
+            });
+            // A list left with nothing that counts is as good as absent.
+            if entries.is_empty() {
+                workspace.remove(list);
+            }
+        }
     }
     root
 }
@@ -583,6 +619,54 @@ mod tests {
         assert_eq!(
             after(|repo| repo.replace("Cargo.toml", "resolver = \"3\"", "resolver = \"3\" # 2024")),
             None
+        );
+    }
+
+    #[test]
+    fn a_member_the_build_does_not_contain_changes_nothing() {
+        let members = "\"crates/other\"]";
+        assert_eq!(
+            after(|repo| {
+                repo.write(
+                    "crates/tool/Cargo.toml",
+                    "[package]\nname = \"tool\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+                );
+                repo.write("crates/tool/src/lib.rs", "//! A tool.\n");
+                repo.replace("Cargo.toml", members, "\"crates/other\", \"crates/tool\"]");
+            }),
+            None
+        );
+        assert_eq!(
+            after(|repo| repo.replace(
+                "Cargo.toml",
+                members,
+                "\"crates/other\"]\nexclude = [\"vendor\"]"
+            )),
+            None
+        );
+        // A built directory's entry, a glob and a default member count.
+        assert_eq!(
+            after_for(&app_with_sibling(), |repo| repo.replace(
+                "Cargo.toml",
+                ", \"crates/other\"]",
+                "]"
+            ))
+            .as_deref(),
+            Some("Cargo.toml")
+        );
+        assert_eq!(
+            after(|repo| repo.replace("Cargo.toml", members, "\"crates/other\", \"crates/*\"]"))
+                .as_deref(),
+            Some("Cargo.toml")
+        );
+        assert_eq!(
+            after(|repo| repo.replace(
+                "Cargo.toml",
+                members,
+                "\"crates/other\"]\ndefault-members = [\"crates/app/\"]"
+            ))
+            .as_deref(),
+            Some("Cargo.toml")
         );
     }
 
