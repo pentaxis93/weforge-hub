@@ -43,12 +43,30 @@ Every response has a JSON object body and `Cache-Control: no-store`.
   from them.
 - `contracts` lists every wire contract the server serves, in no
   meaningful order. A client looks for its own by exact string.
+- `services`, added after the first four, advertises the WeForge services
+  that report on this seed's repositories:
+
+  ```json
+  {"service":"registry","version":"0.1.2","commit":"1b7605c69ec770223971786978f7e85225016da1","contracts":["weforge-registry-v1"],"services":{"pages":{"status":"https://pages.weforge.build/status/"}}}
+  ```
+
+  Each key is a service's name in WeForge: the stem of the
+  `.weforge/<name>.toml` file that turns the service on, `pages` for WeForge
+  Pages. Its value is an object of the service's public addresses.
+  `status` is where the service publishes one status document per
+  repository under the [service status contract](service-status.md), an
+  `https://` URL ending in `/`. A seed that advertises no service omits
+  `services`, and a client reads its absence as no service. A client
+  ignores a service and an address it does not know, and nothing in
+  `services` stops it reading the rest of the document: an entry it cannot
+  read as a service's addresses, such as one whose `status` is not a string,
+  is left out, and a `services` that is not an object reads as none.
 
 The document lives outside `/registry/v1` so that it outlives v1, and it
 has its own evolution rule, stricter than v1's: every client of every
-future contract reads it, so these four members are never renamed,
-removed or retyped. Members may be added, and a client ignores members it
-does not know. Only the exact path answers: `/registry/` is `404
+future contract reads it, so its members are never renamed, removed or
+retyped. Members may be added, and a client ignores members it does not
+know. Only the exact path answers: `/registry/` is `404
 invalid-request`, any other method `405 invalid-request`, and a query or
 a non-empty body `invalid-request`. It reads neither the ledger nor the
 profile, so it answers while they cannot be read.
@@ -306,15 +324,21 @@ request and `via` says which path it came through.
 ## Service
 
 ```text
-registry --ledger PATH --rad-home PROFILE serve --listen ADDR --public-host HOST [--explorer-url URL]
+registry --ledger PATH --rad-home PROFILE serve --listen ADDR --public-host HOST [--explorer-url URL] [--pages-status-url URL]
 ```
 
 Every path is explicit; `RAD_HOME` is ignored. The ledger must already exist,
 `PROFILE` must be a directory, and `HOST` must be a lowercase hostname.
-`URL` is the Explorer origin for status links: exactly `https://` and a
-lowercase hostname, with no port, path (not even `/`), query or fragment.
-Without it, status links use `https://HOST`. The signed text always uses
-`HOST`, never the Explorer.
+`--explorer-url` is the Explorer origin for status links: exactly `https://`
+and a lowercase hostname, with no port, path (not even `/`), query or
+fragment. Without it, status links use `https://HOST`. The signed text always
+uses `HOST`, never the Explorer. `--pages-status-url` is WeForge Pages' status
+address, which the discovery document advertises as
+`{"services":{"pages":{"status":URL}}}`: exactly `https://`, a lowercase
+hostname and a path that starts and ends in `/`, such as
+`https://pages.weforge.build/status/`, whose segments are non-empty runs of
+letters, digits, `-`, `.`, `_` and `~` other than `.` and `..`, with no port,
+userinfo, query or fragment. Without it, the discovery document has no `services`.
 
 A command-line error for a command line that names `serve`, such as an
 unknown or missing option or a value that does not parse as its type (`ADDR`

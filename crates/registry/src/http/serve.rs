@@ -12,7 +12,7 @@ use serde::Serialize;
 use serde_json::json;
 use tokio::signal::unix::{Signal, SignalKind, signal};
 
-use crate::http::api::{self, Config, Limits, Stderr};
+use crate::http::api::{self, Config, Limits, StatusUrl, Stderr};
 
 /// `serve`'s options, with the program's `--ledger` and `--rad-home`.
 pub struct Options {
@@ -21,6 +21,7 @@ pub struct Options {
     pub rad_home: PathBuf,
     pub public_host: String,
     pub explorer_url: Option<String>,
+    pub pages_status_url: Option<String>,
 }
 
 fn config(options: Options) -> Result<(SocketAddr, Config), String> {
@@ -31,12 +32,18 @@ fn config(options: Options) -> Result<(SocketAddr, Config), String> {
         .map(ExplorerUrl::from_str)
         .transpose()
         .map_err(|error| error.to_string())?;
+    let pages_status_url = options
+        .pages_status_url
+        .as_deref()
+        .map(StatusUrl::from_str)
+        .transpose()?;
     Registry::open_existing(&options.ledger).map_err(|error| error.to_string())?;
     let config = Config {
         ledger: options.ledger,
         rad_home: options.rad_home,
         public_host,
         explorer_url,
+        pages_status_url,
     };
     api::open_profile(&config)
         .map_err(|error| error.to_string())?

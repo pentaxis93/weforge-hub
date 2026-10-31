@@ -28,7 +28,7 @@ pub use authorization::{Authorization, InvalidAuthorization};
 pub use code::{ErrorCode, ReceivedCode, UnknownCode};
 pub use reply::{
     Added, ChallengeReply, Delegate, Discovery, ErrorDetail, ErrorReply, Pending, Policy, Removed,
-    Scope, Seeding, Status,
+    Scope, Seeding, ServiceAddresses, Status,
 };
 pub use request::{Action, Challenge, InvalidChallenge, signed_text};
 pub use signature::{BadSignature, SignError, sign, verify};
@@ -43,6 +43,10 @@ pub const CONTRACT: &str = "weforge-registry-v1";
 /// Where a registry answers its discovery document, [`Discovery`]: outside
 /// [`PREFIX`], so that it outlives v1.
 pub const DISCOVERY_PATH: &str = "/registry";
+
+/// `WeForge` Pages' name among the discovery document's
+/// [`services`](Discovery::services): the stem of its `.weforge/pages.toml`.
+pub const PAGES: &str = "pages";
 
 /// The SSHSIG namespace every registry signature uses.
 pub const NAMESPACE: &str = "registry-v1@weforge.build";

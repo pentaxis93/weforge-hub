@@ -128,6 +128,37 @@ fn refuses_an_explorer_url_that_is_not_an_https_origin() {
 }
 
 #[test]
+fn refuses_a_pages_status_url_that_is_not_an_https_directory() {
+    let root = TempDir::new();
+    let home = root.0.join("profile");
+    std::fs::create_dir(&home).expect("create profile");
+    let ledger = root.0.join("ledger.sqlite3");
+    Registry::open(&ledger).expect("create ledger");
+
+    for url in [
+        "http://pages.example.com/status/",
+        "https://pages.example.com/status",
+        "https://pages.example.com:8443/status/",
+        "https://pages.example.com/status/?page=1",
+        "https://Pages.example.com/status/",
+    ] {
+        let output = Command::new(binary())
+            .args(arguments(&ledger, &home, "seed.example.com"))
+            .args(["--pages-status-url", url])
+            .output()
+            .expect("run registry serve");
+
+        assert_eq!(
+            failed(&output)["error"],
+            "pages status URL must be https://, a lowercase hostname and a path of \
+             letters, digits, -, ., _ and ~ segments ending in /, without port, userinfo, \
+             query or fragment",
+            "{url}"
+        );
+    }
+}
+
+#[test]
 fn serves_on_the_reported_address_until_sigterm() {
     let root = TempDir::new();
     let home = root.0.join("profile");
@@ -137,6 +168,7 @@ fn serves_on_the_reported_address_until_sigterm() {
     let mut child = Command::new(binary())
         .args(arguments(&ledger, &home, "seed.example.com"))
         .args(["--explorer-url", "https://explorer.example.com"])
+        .args(["--pages-status-url", "https://pages.example.com/status/"])
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .spawn()
@@ -186,7 +218,8 @@ fn serves_on_the_reported_address_until_sigterm() {
     assert_eq!(
         discovery.json(),
         serde_json::json!({"service": "registry", "version": version, "commit": commit,
-                           "contracts": ["weforge-registry-v1"]})
+                           "contracts": ["weforge-registry-v1"],
+                           "services": {"pages": {"status": "https://pages.example.com/status/"}}})
     );
     assert_eq!(http(address, "GET", "/registry/v1", &[]).status, 404);
 

@@ -32,7 +32,7 @@ git2 = { version = "0.21", default-features = false }
 observatory = { path = "crates/observatory" }
 radicle = { version = "0.25.1", default-features = false }
 registry = { path = "crates/registry" }
-registry-api = { package = "weforge-registry-api", version = "0.1.0", path = "crates/registry-api" }
+registry-api = { package = "weforge-registry-api", version = "0.2.0-dev", path = "crates/registry-api" }
 registry-core = { path = "crates/registry-core" }
 registry-testing = { path = "crates/registry-testing" }
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls-native-roots"] }

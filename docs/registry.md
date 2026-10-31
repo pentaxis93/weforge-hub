@@ -156,7 +156,15 @@ Review the paths, host, port and Explorer in the example unit, which runs
 for, so it must be the host they reach the registry at, written in lowercase.
 `--explorer-url` is the origin of the Explorer that status links to, as
 `<explorer>/nodes/<public host>/<rid>`; without it, status links to the public
-host itself, which is right only when that site serves the Explorer:
+host itself, which is right only when that site serves the Explorer.
+A seed whose repositories WeForge Pages serves adds `--pages-status-url` with
+the directory where Pages publishes its status documents, such as
+`https://pages.weforge.build/status/`. The discovery document then advertises
+it, and `weforge status` reads each repository's document there; the
+[service status contract](../contracts/service-status.md) gives the shape.
+Without it the discovery document advertises no service.
+
+Install and start the unit:
 
 ```sh
 sudo install -o root -g root -m 0644 \

@@ -17,8 +17,9 @@ use std::path::Path;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use weforge_registry_api::{
-    Added, CONTRACT, ChallengeReply, Delegate, Discovery, ErrorCode, ErrorReply, Pending, Policy,
-    ReceivedCode, Removed, Scope, Seeding, Status, canonical_nid, canonical_rid,
+    Added, CONTRACT, ChallengeReply, Delegate, Discovery, ErrorCode, ErrorReply, PAGES, Pending,
+    Policy, ReceivedCode, Removed, Scope, Seeding, ServiceAddresses, Status, canonical_nid,
+    canonical_rid,
 };
 
 const RID: &str = "rad:z6k5SHCkrAeE5ZMJiURaLvBkEN3c";
@@ -55,7 +56,7 @@ const ADDED: &[(&str, &[&str])] = &[
     ("added", &[]),
     ("removed", &[]),
     ("status", &[]),
-    ("discovery", &[]),
+    ("discovery", &["/services"]),
     ("error", &[]),
 ];
 
@@ -191,6 +192,7 @@ fn the_client_types_read_every_fixture() {
             version: "0.1.0".to_owned(),
             commit: Some(OID.to_owned()),
             contracts: vec![CONTRACT.to_owned()],
+            services: BTreeMap::new(),
         }
     );
     let unstamped: Discovery =
@@ -277,6 +279,12 @@ fn a_server_sends_the_baseline_and_only_declared_additions() {
                 version: "0.1.0".to_owned(),
                 commit: Some(OID.to_owned()),
                 contracts: vec![CONTRACT.to_owned()],
+                services: BTreeMap::from([(
+                    PAGES.to_owned(),
+                    ServiceAddresses {
+                        status: Some("https://pages.weforge.build/status/".to_owned()),
+                    },
+                )]),
             }),
         ),
         (
@@ -428,4 +436,36 @@ fn the_discovery_document_names_contracts_by_exact_string() {
     let mut document = value(DISCOVERY);
     document["contracts"] = json!("weforge-registry-v1");
     assert!(serde_json::from_value::<Discovery>(document).is_err());
+}
+
+#[test]
+fn the_discovery_document_s_services_are_read_tolerantly() {
+    let mut document = value(DISCOVERY);
+    document["services"] = json!({
+        "pages": {"status": "https://pages.weforge.build/status/", "explorer": "https://x"},
+        "ci": {"node": "did:key:z6Mk"},
+    });
+    let read: Discovery = serde_json::from_value(document).expect("discovery with services");
+    assert_eq!(
+        read.services.get(PAGES),
+        Some(&ServiceAddresses {
+            status: Some("https://pages.weforge.build/status/".to_owned()),
+        })
+    );
+    assert_eq!(read.services.get("ci"), Some(&ServiceAddresses::default()));
+    let without: Discovery = serde_json::from_value(value(DISCOVERY)).expect("discovery");
+    assert!(without.services.is_empty());
+    // Nothing in `services` stops a client reading the rest.
+    for services in [
+        json!({"pages": {"status": 3}, "ci": "did:key:z6Mk"}),
+        json!(["pages"]),
+        json!("pages"),
+        Value::Null,
+    ] {
+        let mut document = value(DISCOVERY);
+        document["services"] = services.clone();
+        let read: Discovery = serde_json::from_value(document).expect("discovery");
+        assert!(read.services.is_empty(), "{services}");
+        assert!(read.serves(CONTRACT));
+    }
 }

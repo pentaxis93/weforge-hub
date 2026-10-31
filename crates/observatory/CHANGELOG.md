@@ -5,6 +5,13 @@ the program: before 1.0, a change that breaks the
 [observatory contract](../../contracts/observatory.md) raises the minor
 version.
 
+## 0.1.2
+
+Not yet released.
+
+- Builds in one seed release with `registry` 0.1.2, which takes
+  `weforge-registry-api` 0.2.0.
+
 ## 0.1.1
 
 2026-10-14.

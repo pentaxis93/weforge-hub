@@ -1440,7 +1440,7 @@ dependencies = [
 
 [[package]]
 name = "observatory"
-version = "0.1.1"
+version = "0.1.2-dev"
 dependencies = [
  "clap",
  "radicle",
@@ -1934,7 +1934,7 @@ dependencies = [
 
 [[package]]
 name = "registry"
-version = "0.1.1"
+version = "0.1.2-dev"
 dependencies = [
  "axum",
  "clap",
@@ -3116,7 +3116,7 @@ dependencies = [
 
 [[package]]
 name = "weforge-registry-api"
-version = "0.1.0"
+version = "0.2.0-dev"
 dependencies = [
  "base64ct",
  "radicle-core",

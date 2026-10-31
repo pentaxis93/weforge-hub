@@ -103,12 +103,12 @@ pub struct Delegate {
 }
 
 /// The reply to `GET /registry`, the discovery document: the service that
-/// answers, its version and commit as its version line gives them, and
-/// every wire contract it serves. `commit` ends in `-dirty` for a build with
-/// uncommitted changes and is null for a build that knows no commit. Its
-/// four members are never renamed, removed or retyped. A client ignores
-/// members it does not know and decides nothing from `service`, `version`
-/// or `commit`.
+/// answers, its version and commit as its version line gives them, every
+/// wire contract it serves, and the `WeForge` services the seed advertises.
+/// `commit` ends in `-dirty` for a build with uncommitted changes and is null
+/// for a build that knows no commit. Its members are never renamed, removed
+/// or retyped. A client ignores members it does not know and decides nothing
+/// from `service`, `version` or `commit`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Discovery {
     pub service: String,
@@ -116,6 +116,58 @@ pub struct Discovery {
     #[serde(deserialize_with = "nullable")]
     pub commit: Option<String>,
     pub contracts: Vec<String>,
+    /// Added after the baseline: each `WeForge` service the seed advertises,
+    /// by its name, such as [`PAGES`](crate::PAGES), with its public
+    /// addresses. Omitted when the seed advertises none, and read as empty
+    /// when absent. Every client reads the discovery document before its
+    /// first request, so nothing here can stop it: an entry it cannot read
+    /// as [`ServiceAddresses`], such as one whose `status` is not a string, is
+    /// left out, and a member that is not an object reads as none.
+    #[serde(
+        default,
+        skip_serializing_if = "BTreeMap::is_empty",
+        deserialize_with = "services"
+    )]
+    pub services: BTreeMap<String, ServiceAddresses>,
+}
+
+/// Read `services` as [`Discovery::services`] describes.
+fn services<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<BTreeMap<String, ServiceAddresses>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Entry {
+        Addresses(ServiceAddresses),
+        Other(serde::de::IgnoredAny),
+    }
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Member {
+        Services(BTreeMap<String, Entry>),
+        Other(serde::de::IgnoredAny),
+    }
+    Ok(match Member::deserialize(deserializer)? {
+        Member::Services(services) => services
+            .into_iter()
+            .filter_map(|(name, entry)| match entry {
+                Entry::Addresses(addresses) => Some((name, addresses)),
+                Entry::Other(_) => None,
+            })
+            .collect(),
+        Member::Other(_) => BTreeMap::new(),
+    })
+}
+
+/// A `WeForge` service's public addresses in the discovery document. A client
+/// ignores addresses it does not know.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServiceAddresses {
+    /// Where the service publishes its status documents, one per
+    /// repository, under the service status contract: an `https://` URL
+    /// ending in `/`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
 }
 
 impl Discovery {
@@ -209,7 +261,7 @@ mod tests {
 
     use super::{
         Added, ChallengeReply, Delegate, Discovery, ErrorReply, Pending, Policy, Removed, Scope,
-        Seeding, Status,
+        Seeding, ServiceAddresses, Status,
     };
     use crate::code::ErrorCode;
     use crate::{canonical_nid, canonical_rid};
@@ -308,9 +360,31 @@ mod tests {
                 version: "0.1.0-dev".to_owned(),
                 commit: None,
                 contracts: vec!["weforge-registry-v1".to_owned()],
+                services: BTreeMap::new(),
             }),
             "{\"service\":\"registry\",\"version\":\"0.1.0-dev\",\"commit\":null,\
              \"contracts\":[\"weforge-registry-v1\"]}"
+        );
+    }
+
+    #[test]
+    fn the_discovery_document_writes_its_services_last() {
+        assert_eq!(
+            json(&Discovery {
+                service: "registry".to_owned(),
+                version: "0.1.0-dev".to_owned(),
+                commit: None,
+                contracts: vec!["weforge-registry-v1".to_owned()],
+                services: BTreeMap::from([(
+                    crate::PAGES.to_owned(),
+                    ServiceAddresses {
+                        status: Some("https://pages.example.com/status/".to_owned()),
+                    },
+                )]),
+            }),
+            "{\"service\":\"registry\",\"version\":\"0.1.0-dev\",\"commit\":null,\
+             \"contracts\":[\"weforge-registry-v1\"],\
+             \"services\":{\"pages\":{\"status\":\"https://pages.example.com/status/\"}}}"
         );
     }
 

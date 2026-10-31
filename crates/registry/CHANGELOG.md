@@ -6,6 +6,16 @@ program: before 1.0, a change that breaks the
 [registry API contract](../../contracts/registry-api.md) raises the minor
 version. The wire contract, `weforge-registry-v1`, evolves by its own rule.
 
+## 0.1.2
+
+Not yet released.
+
+- `serve --pages-status-url URL` advertises WeForge Pages' status address in
+  the discovery document as `{"services":{"pages":{"status":URL}}}`, under
+  the [service status contract](../../contracts/service-status.md). Without
+  it the member is omitted.
+- Builds with `weforge-registry-api` 0.2.0.
+
 ## 0.1.1
 
 2026-10-14.

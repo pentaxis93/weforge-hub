@@ -1,6 +1,6 @@
 [package]
 name = "weforge-registry-api"
-version = "0.1.0"
+version = "0.2.0-dev"
 description = "The WeForge registry API: its wire types, signed requests and evolution rules, shared by the registry service and its clients"
 edition.workspace = true
 rust-version.workspace = true

@@ -122,6 +122,7 @@ pub fn serve(site: &Site, host: &str) -> SocketAddr {
             rad_home: site.home.clone(),
             public_host: Host::from_str(host).expect("a public host"),
             explorer_url: None,
+            pages_status_url: None,
         },
         Limits::default(),
         Arc::new(Silent),

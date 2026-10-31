@@ -16,7 +16,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use registry_api::{
     Action, Authorization, CONTRACT, ChallengeReply, DISCOVERY_PATH, Discovery, ErrorCode,
-    ErrorReply, PREFIX, signed_text,
+    ErrorReply, PAGES, PREFIX, ServiceAddresses, signed_text,
 };
 use registry_core::{Error, ExplorerUrl, Host, PublicUrl, Registry, parse_rid};
 use seed_radicle::{CancellationToken, Nid, Profile, Rid};
@@ -39,14 +39,65 @@ pub const MAX_AUDIT_USER_AGENT_BYTES: usize = 128;
 /// an action against this path would fail.
 const NO_RAD: &str = "/dev/null";
 
-/// Where the service finds its ledger and profile, the host it signs for, and
-/// the Explorer its status links to; without one, `https://<public_host>`.
+/// Where the service finds its ledger and profile, the host it signs for,
+/// the Explorer its status links to (without one, `https://<public_host>`),
+/// and the Pages status address its discovery document advertises, if any.
 #[derive(Clone, Debug)]
 pub struct Config {
     pub ledger: PathBuf,
     pub rad_home: PathBuf,
     pub public_host: Host,
     pub explorer_url: Option<ExplorerUrl>,
+    pub pages_status_url: Option<StatusUrl>,
+}
+
+/// A service's status address, as the discovery document advertises it:
+/// exactly `https://`, a lowercase hostname and a path that starts and ends
+/// in `/`, with no port, userinfo, query or fragment. Documents are named
+/// under it, so it ends in `/`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StatusUrl(String);
+
+impl StatusUrl {
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::str::FromStr for StatusUrl {
+    type Err = String;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        let segment = |segment: &str| {
+            !segment.is_empty()
+                && segment != "."
+                && segment != ".."
+                && segment
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b"-._~".contains(&byte))
+        };
+        let valid = value.strip_prefix("https://").is_some_and(|rest| {
+            let (host, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
+            host.parse::<Host>().is_ok()
+                && path.strip_prefix('/').is_some_and(|path| {
+                    path.is_empty()
+                        || path
+                            .strip_suffix('/')
+                            .is_some_and(|path| path.split('/').all(segment))
+                })
+        });
+        if valid {
+            Ok(Self(value.to_owned()))
+        } else {
+            Err(
+                "pages status URL must be https://, a lowercase hostname and a path of \
+                 letters, digits, -, ., _ and ~ segments ending in /, without port, userinfo, \
+                 query or fragment"
+                    .to_owned(),
+            )
+        }
+    }
 }
 
 /// Bounds on concurrent work and outstanding challenges.
@@ -263,11 +314,15 @@ async fn issue_challenge(
     }
 }
 
-/// `GET /registry`: the service, its build and the wire contracts it
-/// serves. It reads nothing, so it answers while the ledger or profile
-/// cannot be read.
+/// `GET /registry`: the service, its build, the wire contracts it serves
+/// and the `WeForge` services its configuration advertises. It reads neither
+/// ledger nor profile, so it answers while they cannot be read.
 #[allow(clippy::unused_async, reason = "axum handlers are async functions")]
-async fn discovery(RawQuery(query): RawQuery, body: Result<Bytes, BytesRejection>) -> Response {
+async fn discovery(
+    State(shared): State<Arc<Shared>>,
+    RawQuery(query): RawQuery,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
     let valid = no_query(query.as_deref(), "the discovery document takes no query")
         .and_then(|()| empty_body(body));
     if let Err(error) = valid {
@@ -281,6 +336,19 @@ async fn discovery(RawQuery(query): RawQuery, body: Result<Bytes, BytesRejection
             version: version.version().to_owned(),
             commit: version.commit(),
             contracts: vec![CONTRACT.to_owned()],
+            services: shared
+                .config
+                .pages_status_url
+                .iter()
+                .map(|url| {
+                    (
+                        PAGES.to_owned(),
+                        ServiceAddresses {
+                            status: Some(url.as_str().to_owned()),
+                        },
+                    )
+                })
+                .collect(),
         },
     )
 }
@@ -510,7 +578,7 @@ mod tests {
     use ssh_key::PrivateKey;
     use tower::ServiceExt as _;
 
-    use super::{AuditSink, Config, Limits, router, user_agent};
+    use super::{AuditSink, Config, Limits, StatusUrl, router, user_agent};
     use crate::keys::{key, nid, sign};
 
     pub(super) const HOST: &str = "seed.example.com";
@@ -537,19 +605,28 @@ mod tests {
     }
 
     pub(super) fn harness_with(limits: Limits, explorer_url: Option<&str>) -> Harness {
+        harness_configured(limits, |config| {
+            config.explorer_url =
+                explorer_url.map(|url| ExplorerUrl::from_str(url).expect("explorer URL"));
+        })
+    }
+
+    /// A harness whose configuration `configure` adjusts.
+    pub(super) fn harness_configured(
+        limits: Limits,
+        configure: impl FnOnce(&mut Config),
+    ) -> Harness {
         let site = Site::new();
         let audit = Arc::new(Recorded::default());
-        let router = router(
-            Config {
-                ledger: site.ledger.clone(),
-                rad_home: site.home.clone(),
-                public_host: Host::from_str(HOST).expect("host"),
-                explorer_url: explorer_url
-                    .map(|url| ExplorerUrl::from_str(url).expect("explorer URL")),
-            },
-            limits,
-            audit.clone(),
-        );
+        let mut config = Config {
+            ledger: site.ledger.clone(),
+            rad_home: site.home.clone(),
+            public_host: Host::from_str(HOST).expect("host"),
+            explorer_url: None,
+            pages_status_url: None,
+        };
+        configure(&mut config);
+        let router = router(config, limits, audit.clone());
         Harness {
             site,
             router,
@@ -1554,6 +1631,56 @@ mod tests {
                    "commit": version.commit(), "contracts": ["weforge-registry-v1"]})
         );
         assert!(harness.audit.0.lock().expect("audit lock").is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_discovery_document_advertises_pages_status_when_configured() {
+        let harness = harness_configured(Limits::default(), |config| {
+            config.pages_status_url =
+                Some(StatusUrl::from_str("https://pages.example.com/status/").expect("status URL"));
+        });
+        let (status, _, body) = send(&harness.router, Method::GET, "/registry", &[], "").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(
+            body["services"],
+            json!({"pages": {"status": "https://pages.example.com/status/"}})
+        );
+        assert_eq!(body["contracts"], json!(["weforge-registry-v1"]));
+    }
+
+    #[test]
+    fn a_status_url_is_an_https_directory_on_a_lowercase_host() {
+        for valid in [
+            "https://pages.weforge.build/status/",
+            "https://pages.example.com/",
+            "https://p.example/a/b-c_d.e~f/",
+        ] {
+            assert_eq!(
+                StatusUrl::from_str(valid).map(|url| url.as_str().to_owned()),
+                Ok(valid.to_owned())
+            );
+        }
+        for invalid in [
+            "",
+            "pages.example.com/status/",
+            "http://pages.example.com/status/",
+            "https://pages.example.com",
+            "https://pages.example.com/status",
+            "https://Pages.example.com/status/",
+            "https://pages.example.com:8443/status/",
+            "https://user@pages.example.com/status/",
+            "https://pages.example.com/status/?x=1",
+            "https://pages.example.com/status/#top",
+            "https://pages.example.com//status/",
+            "https://pages.example.com/../status/",
+            "https://pages.example.com/st atus/",
+            " https://pages.example.com/status/",
+        ] {
+            assert!(
+                StatusUrl::from_str(invalid).is_err(),
+                "accepted {invalid:?}"
+            );
+        }
     }
 
     #[tokio::test]

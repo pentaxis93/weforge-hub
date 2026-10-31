@@ -18,7 +18,8 @@ is released with the `weforge` command and is not published on crates.io.
 
 - `CONTRACT`, the wire contract this crate speaks, and `DISCOVERY_PATH`
   and `Discovery`, the document at `GET /registry` in which a server names
-  the contracts it serves; a client reads it before its first request;
+  the contracts it serves and, in `ServiceAddresses`, the WeForge services
+  the seed advertises; a client reads it before its first request;
 - the constants and paths of `/registry/v1`;
 - `signed_text`, the exact bytes a client signs;
 - `sign` and `verify`, for the SSHSIG signature in the registry's namespace;
