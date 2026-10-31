@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "rid": "rad:zyT4ocmuv2yx1aT2B9CQVwtVoFzr",
+  "run": "2026-10-30T18:20:11Z",
+  "stale_after": "2026-10-30T18:30:11Z",
+  "declared": true,
+  "names": [
+    {"name": "zyt4ocmuv2yx1at2b9cqvwtvofzr.weforge.page", "kind": "derived",
+     "state": "serving", "tip": "8fa0b0e5b1f3c0d4e6a7b8c9d0e1f2a3b4c5d6e7", "reason": null},
+    {"name": "docs.weforge.page", "kind": "label",
+     "state": "skipped", "tip": null,
+     "reason": "the label docs is held by rad:z6k5SHCkrAeE5ZMJiURaLvBkEN3c"},
+    {"name": "pentaxis93.dev", "kind": "domain",
+     "state": "serving", "tip": "8fa0b0e5b1f3c0d4e6a7b8c9d0e1f2a3b4c5d6e7", "reason": null}
+  ],
+  "notes": []
+}

@@ -95,9 +95,10 @@ The [release guide](docs/release.md#versions) gives the rules, and each
 failure names its fix. Pass `--main <ref>` to check against another line.
 
 `cargo xtask check-publish` is Cargo's publish dry run retained as a
-packaging check for `weforge-conventions`, `weforge-registry-api` and
-`weforge` while weforge issue `6f98ec79`, “Retire the crates.io publishing
-machinery”, is open. WeForge does not publish these packages to crates.io.
+packaging check for `weforge-conventions`, `weforge-registry-api`,
+`weforge-status-api` and `weforge` while weforge issue `6f98ec79`, “Retire
+the crates.io publishing machinery”, is open. WeForge does not publish these
+packages to crates.io.
 The check uploads nothing. It checks each package's metadata and file list,
 then runs the dry run, which reads the crates.io index. Where there is no
 network, `cargo xtask check-publish --offline` works from Cargo's local copy
@@ -110,8 +111,8 @@ The [release guide](docs/release.md#cratesio) explains the retained tooling;
 it also describes the [version policy](docs/release.md#versions) and the
 [release procedure](docs/release.md#a-command-release). When a change alters
 what a versioned package does (`weforge`, `weforge-conventions`,
-`weforge-registry-api`, `registry` or `observatory`), add it to that package's
-`CHANGELOG.md`, under its top heading.
+`weforge-registry-api`, `weforge-status-api`, `registry` or `observatory`),
+add it to that package's `CHANGELOG.md`, under its top heading.
 
 ## Native suites
 

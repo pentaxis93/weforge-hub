@@ -31,9 +31,10 @@ the tag, its commit and each checksum together.
 
 ## Versions
 
-`weforge`, `weforge-conventions`, `weforge-registry-api`, `registry` and
-`observatory` each have a release version and a `CHANGELOG.md`. The list is
-`VERSIONED` in [`xtask/src/versions.rs`](../xtask/src/versions.rs). Every
+`weforge`, `weforge-conventions`, `weforge-registry-api`,
+`weforge-status-api`, `registry` and `observatory` each have a release
+version and a `CHANGELOG.md`. The list is `VERSIONED` in
+[`xtask/src/versions.rs`](../xtask/src/versions.rs). Every
 other package of the workspace is never released, keeps `publish = false`,
 and has no maintained version: a change in one of them is a change to each
 versioned package built from it.
@@ -78,7 +79,7 @@ a program reaches. The build leaves out every package's
 chooses no feature for a program, though it still counts for its own
 package through that package's manifest and `Cargo.lock` entry. An optional
 dependency counts even when no build enables it. The retained packaging
-rules treat `weforge` and its two libraries, whose manifests carry
+rules treat `weforge` and its three libraries, whose manifests carry
 `publish = true`, as packages built alone, so for them those tables do not
 count. This remains until the [crates.io tooling is retired](#cratesio).
 
@@ -97,7 +98,7 @@ minor version, and any other change the patch version. The contracts are
 [contracts/registry.md](../contracts/registry.md) and
 [contracts/registry-api.md](../contracts/registry-api.md) for `registry`,
 [contracts/observatory.md](../contracts/observatory.md) for `observatory`,
-and the Rust interface for the two libraries, which follow Cargo's reading
+and the Rust interface for the three libraries, which follow Cargo's reading
 of semantic versioning. A requirement on a library, in the root manifest's
 `[workspace.dependencies]`, is exactly that library's version.
 
@@ -416,10 +417,10 @@ released. These passages change in the first release's own patch:
 WeForge does not publish to crates.io. The command ships as signed archives
 by [A command release](#a-command-release). A one-off publication would go
 stale for anyone using `cargo install`. The conventions library is internal
-to WeForge's programs, and the registry-api library's Rust interface is not
-yet a public API.
+to WeForge's programs, and the Rust interfaces of the registry-api and
+status-api libraries are not yet public APIs.
 
-The three packages still carry `publish = true`, and
+The four packages still carry `publish = true`, and
 `cargo xtask check-publish` remains among the
 [everyday checks](../CONTRIBUTING.md#everyday-checks). It checks package
 metadata and file lists and runs Cargo's publish dry run to resolve

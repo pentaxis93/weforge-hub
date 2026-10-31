@@ -1,0 +1,24 @@
+[package]
+name = "weforge-status-api"
+version = "0.1.0-dev"
+description = "The WeForge service status document: what a WeForge service reports about a repository, shared by the services and the weforge command"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "README.md"
+keywords = ["weforge", "radicle", "status"]
+categories = ["api-bindings"]
+include = ["/src/", "/README.md", "/CHANGELOG.md", "/LICENSE"]
+publish = true
+
+[dependencies]
+serde.workspace = true
+time.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+time = { workspace = true, features = ["macros"] }
+
+[lints]
+workspace = true

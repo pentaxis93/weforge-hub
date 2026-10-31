@@ -769,7 +769,8 @@ mod tests {
     }
 
     /// A workspace of the versioned packages, each depending on
-    /// `weforge-conventions` and the two programs on the registry API too,
+    /// `weforge-conventions` but the status API, the two programs on the
+    /// registry API too and the command on both libraries,
     /// committed and pushed as `main`.
     fn versioned_workspace(repo: &Repo) -> String {
         repo.write(
@@ -777,7 +778,8 @@ mod tests {
             "[workspace]\nmembers = [\"crates/*\"]\nresolver = \"3\"\n\n\
              [workspace.dependencies]\n\
              weforge-conventions = { path = \"crates/conventions\", version = \"0.1.0-dev\" }\n\
-             weforge-registry-api = { path = \"crates/registry-api\", version = \"0.1.0-dev\" }\n",
+             weforge-registry-api = { path = \"crates/registry-api\", version = \"0.1.0-dev\" }\n\
+             weforge-status-api = { path = \"crates/status-api\", version = \"0.1.0-dev\" }\n",
         );
         let mut lock = vec!["version = 4\n".to_owned()];
         for (dir, name, dependencies) in [
@@ -787,10 +789,15 @@ mod tests {
                 "weforge-registry-api",
                 &["weforge-conventions"][..],
             ),
+            ("status-api", "weforge-status-api", &[][..]),
             (
                 "weforge",
                 "weforge",
-                &["weforge-conventions", "weforge-registry-api"][..],
+                &[
+                    "weforge-conventions",
+                    "weforge-registry-api",
+                    "weforge-status-api",
+                ][..],
             ),
             (
                 "registry",

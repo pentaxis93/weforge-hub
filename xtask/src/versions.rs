@@ -9,9 +9,10 @@ use std::fmt;
 
 /// The packages that have a release version and a `CHANGELOG.md`. Every
 /// other workspace package is never released and keeps `publish = false`.
-pub(crate) const VERSIONED: [&str; 5] = [
+pub(crate) const VERSIONED: [&str; 6] = [
     "weforge-conventions",
     "weforge-registry-api",
+    "weforge-status-api",
     "weforge",
     "registry",
     "observatory",
@@ -533,6 +534,7 @@ mod tests {
                 "stray is neither in VERSIONED in xtask/src/versions.rs nor `publish = false`",
                 "VERSIONED names weforge-conventions, which is not a workspace package",
                 "VERSIONED names weforge-registry-api, which is not a workspace package",
+                "VERSIONED names weforge-status-api, which is not a workspace package",
                 "VERSIONED names weforge, which is not a workspace package",
                 "VERSIONED names observatory, which is not a workspace package",
             ]

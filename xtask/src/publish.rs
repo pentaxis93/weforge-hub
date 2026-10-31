@@ -26,13 +26,17 @@ struct Published {
 /// The packages whose manifests retain `publish = true`, each after the
 /// ones it depends on for Cargo's dry run. A unit test compares the list
 /// with the manifests.
-const PUBLISHED: [Published; 3] = [
+const PUBLISHED: [Published; 4] = [
     Published {
         name: "weforge-conventions",
         paths: &["src/"],
     },
     Published {
         name: "weforge-registry-api",
+        paths: &["src/"],
+    },
+    Published {
+        name: "weforge-status-api",
         paths: &["src/"],
     },
     Published {
@@ -481,7 +485,7 @@ mod tests {
         let mut client = library.to_vec();
         client.push("assets/toolchains/radicle.json");
         client.push("build.rs");
-        assert_eq!(file_defects(&PUBLISHED[2], &client), Vec::<String>::new());
+        assert_eq!(file_defects(&PUBLISHED[3], &client), Vec::<String>::new());
         assert_eq!(
             file_defects(&PUBLISHED[0], &client),
             [
@@ -505,7 +509,7 @@ mod tests {
             "tests/cli.rs",
         ];
         assert_eq!(
-            file_defects(&PUBLISHED[2], &files),
+            file_defects(&PUBLISHED[3], &files),
             [
                 "weforge's package lacks LICENSE",
                 "weforge's package carries docs/product-spec.md, which is outside src/ and \

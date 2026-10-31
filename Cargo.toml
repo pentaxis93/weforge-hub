@@ -8,6 +8,7 @@ members = [
     "crates/registry-testing",
     "crates/seed-httpd",
     "crates/seed-radicle",
+    "crates/status-api",
     "crates/test-fixture",
     "crates/weforge",
     "xtask",
@@ -44,6 +45,7 @@ signal-hook = "0.3"
 sqlite = { version = "0.37", default-features = false, features = ["bundled"] }
 ssh-encoding = { version = "0.2", default-features = false, features = ["alloc"] }
 ssh-key = { version = "0.6.7", default-features = false, features = ["std", "ed25519"] }
+status-api = { package = "weforge-status-api", version = "0.1.0-dev", path = "crates/status-api" }
 tar = "0.4"
 test-fixture = { path = "crates/test-fixture" }
 thiserror = "2.0"
