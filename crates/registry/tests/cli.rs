@@ -12,6 +12,8 @@ use test_fixture::{identity_storage, write_executable};
 
 static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
 const RID: &str = "rad:z6k5SHCkrAeE5ZMJiURaLvBkEN3c";
+const DID: &str = "did:key:z6MkiTDW6PdrfSXBWtaCfC6aPt7FrmW1xv8GtYRqGbZ83TWj";
+const OTHER_DID: &str = "did:key:z6MkrLMdcAhB15W2gjP2KYUrqJjr3VmP3HvpZPw3WcZxUr4t";
 const NID: &str = "z6MkiTDW6PdrfSXBWtaCfC6aPt7FrmW1xv8GtYRqGbZ83TWj";
 
 struct TempDir(PathBuf);
@@ -269,6 +271,45 @@ impl Site {
             .lines()
             .map(|line| line.split_once('|').expect("logged call").1.to_owned())
             .collect()
+    }
+
+    fn version1(&self) {
+        registry_testing::version1_ledger(&self.ledger);
+    }
+
+    fn entitlements(&self) -> Vec<(String, String)> {
+        let connection = sqlite::open(&self.ledger).expect("open ledger");
+        let mut statement = connection
+            .prepare("SELECT rid, service FROM entitlements ORDER BY rid, service")
+            .expect("select entitlements");
+        let mut rows = Vec::new();
+        while statement.next().expect("read entitlement") == sqlite::State::Row {
+            rows.push((
+                statement.read(0).expect("rid"),
+                statement.read(1).expect("service"),
+            ));
+        }
+        rows
+    }
+
+    fn service_node(&self) -> Option<String> {
+        let connection = sqlite::open(&self.ledger).expect("open ledger");
+        let mut statement = connection
+            .prepare("SELECT node FROM services WHERE service = 'ci'")
+            .expect("select service node");
+        match statement.next().expect("read service node") {
+            sqlite::State::Row => Some(statement.read(0).expect("node")),
+            sqlite::State::Done => None,
+        }
+    }
+
+    fn user_version(&self) -> i64 {
+        let connection = sqlite::open(&self.ledger).expect("open ledger");
+        let mut statement = connection
+            .prepare("PRAGMA user_version")
+            .expect("select version");
+        assert_eq!(statement.next().expect("read version"), sqlite::State::Row);
+        statement.read(0).expect("version")
     }
 
     fn sql(&self, sql: &str) {
@@ -918,9 +959,38 @@ fn status_refuses_unsupported_or_corrupt_ledgers_without_repair() {
 }
 
 #[test]
+#[allow(
+    clippy::too_many_lines,
+    reason = "one table covers every command envelope"
+)]
 fn parser_failures_keep_each_recognizable_command_envelope() {
     let site = Site::new("parser");
     for (arguments, keys, command) in [
+        (
+            &["entitle", RID][..],
+            &["command", "ok", "rid", "service", "entitled", "error"][..],
+            "entitle",
+        ),
+        (
+            &["revoke"],
+            &["command", "ok", "rid", "service", "revoked", "error"],
+            "revoke",
+        ),
+        (
+            &["service", "set", "ci"],
+            &["command", "ok", "rid", "service", "node", "set", "error"],
+            "service-set",
+        ),
+        (
+            &["service"],
+            &["command", "ok", "rid", "service", "node", "set", "error"],
+            "service-set",
+        ),
+        (
+            &["migrate", "--unexpected"],
+            &["command", "ok", "rid", "version", "migrated", "error"],
+            "migrate",
+        ),
         (
             &["add", RID][..],
             &[
@@ -1068,7 +1138,12 @@ fn a_command_word_given_as_an_option_value_is_not_the_command() {
 fn help_prints_usage_without_an_envelope_or_journal() {
     let site = Site::new("help");
     for arguments in [
-        &["--help"][..],
+        &["service", "set", "--help"][..],
+        &["migrate", "-h"],
+        &["entitle", "--help"],
+        &["revoke", "--help"],
+        &["service", "--help"],
+        &["--help"],
         &["-h"],
         &["add", "--help"],
         &["remove", "-h"],
@@ -1095,6 +1170,10 @@ fn help_prints_usage_without_an_envelope_or_journal() {
         .expect("run registry");
     let usage = String::from_utf8(output.stdout).expect("UTF-8 stdout");
     for command in [
+        "entitle",
+        "revoke",
+        "service",
+        "migrate",
         "add",
         "remove",
         "status",
@@ -1415,4 +1494,310 @@ fn registered_is_false_until_the_registration_is_complete() {
     let repeated = site.run(&["add", RID, "--signer", NID, "--no-reconcile"]);
     assert_eq!(repeated.envelope["registered"], true);
     assert_eq!(repeated.envelope["added"], false);
+}
+
+#[test]
+fn entitle_and_revoke_envelopes_are_exact_and_report_their_change() {
+    let site = Site::new("entitle");
+    site.recorded(RID);
+    let granted = site.run(&["entitle", RID, "ci"]);
+    assert_eq!(granted.code, Some(0), "{}", granted.stdout);
+    assert_eq!(
+        granted.stdout,
+        format!(
+            "{{\"command\":\"entitle\",\"ok\":true,\"rid\":\"{RID}\",\"service\":\"ci\",\"entitled\":true,\"error\":null}}\n"
+        )
+    );
+    assert!(granted.stderr.is_empty());
+    assert_eq!(site.entitlements(), [(RID.to_owned(), "ci".to_owned())]);
+    let repeated = site.run(&["entitle", RID, "ci"]);
+    assert_eq!(repeated.code, Some(0));
+    assert_eq!(repeated.envelope["entitled"], false);
+    assert!(repeated.stderr.is_empty());
+    let revoked = site.run(&["revoke", RID, "ci"]);
+    assert_eq!(revoked.code, Some(0));
+    assert_eq!(
+        revoked.stdout,
+        format!(
+            "{{\"command\":\"revoke\",\"ok\":true,\"rid\":\"{RID}\",\"service\":\"ci\",\"revoked\":true,\"error\":null}}\n"
+        )
+    );
+    assert!(revoked.stderr.is_empty());
+    assert!(site.entitlements().is_empty());
+    let again = site.run(&["revoke", RID, "ci"]);
+    assert_eq!(
+        (again.code, &again.envelope["revoked"]),
+        (Some(0), &serde_json::Value::Bool(false))
+    );
+    assert!(again.stderr.is_empty());
+    assert!(site.rad_calls().is_empty());
+}
+
+#[test]
+fn entitle_refuses_an_unregistered_repository_and_accepts_a_pending_one() {
+    let site = Site::new("entitle-pending");
+    let added = site.run(&["add", OTHER_RID, "--signer", NID, "--no-reconcile"]);
+    assert_eq!(added.code, Some(0));
+    let absent = site.run(&["entitle", RID, "ci"]);
+    assert_eq!(absent.code, Some(1));
+    error("unregistered", false, &absent);
+    assert_eq!(absent.envelope["rid"], RID);
+    assert_eq!(absent.envelope["service"], "ci");
+    assert_eq!(absent.envelope["entitled"], false);
+    assert!(absent.stderr.is_empty());
+    let pending = site.run(&["entitle", OTHER_RID, "ci"]);
+    assert_eq!(pending.code, Some(0), "{}", pending.stdout);
+    assert_eq!(pending.envelope["entitled"], true);
+    assert_eq!(
+        site.entitlements(),
+        [(OTHER_RID.to_owned(), "ci".to_owned())]
+    );
+    let revoked = site.run(&["revoke", RID, "ci"]);
+    assert_eq!(revoked.code, Some(0));
+    assert_eq!(revoked.envelope["revoked"], false);
+    assert!(site.rad_calls().is_empty());
+}
+
+#[test]
+fn entitle_revoke_and_service_set_input_errors_exit_two_before_the_ledger_is_opened() {
+    let site = Site::new("entitle-input");
+    let noncanonical = format!("did:key:{}", &NID[1..]);
+    for (arguments, code, rid, service) in [
+        (
+            &["entitle", "not-a-rid", "ci"][..],
+            "invalid-rid",
+            Some("not-a-rid"),
+            None,
+        ),
+        (
+            &["entitle", RID, "pages"],
+            "invalid-service",
+            Some(RID),
+            None,
+        ),
+        (&["revoke", RID, "CI"], "invalid-service", Some(RID), None),
+        (
+            &["service", "set", "ci", "--node", NID],
+            "invalid-nid",
+            None,
+            Some("ci"),
+        ),
+        (
+            &["service", "set", "ci", "--node", &noncanonical],
+            "invalid-nid",
+            None,
+            Some("ci"),
+        ),
+        (
+            &["service", "set", "pages", "--node", DID],
+            "invalid-service",
+            None,
+            None,
+        ),
+        // Invalid inputs together show the validation order.
+        (
+            &["entitle", "not-a-rid", "pages"],
+            "invalid-rid",
+            Some("not-a-rid"),
+            None,
+        ),
+        (
+            &["revoke", "not-a-rid", "ci"],
+            "invalid-rid",
+            Some("not-a-rid"),
+            None,
+        ),
+        (
+            &["service", "set", "pages", "--node", NID],
+            "invalid-service",
+            None,
+            None,
+        ),
+    ] {
+        let refused = site.run(arguments);
+        assert_eq!(refused.code, Some(2), "{arguments:?}: {}", refused.stdout);
+        error(code, false, &refused);
+        assert_eq!(refused.envelope["rid"], serde_json::json!(rid));
+        assert_eq!(refused.envelope["service"], serde_json::json!(service));
+        let flag = match arguments[0] {
+            "entitle" => "entitled",
+            "revoke" => "revoked",
+            _ => {
+                assert_eq!(refused.envelope["node"], serde_json::Value::Null);
+                "set"
+            }
+        };
+        assert_eq!(refused.envelope[flag], false);
+        assert!(refused.stderr.is_empty());
+        assert!(!site.ledger.exists());
+    }
+    assert!(site.rad_calls().is_empty());
+}
+
+#[test]
+fn entitle_revoke_and_service_set_never_create_a_ledger() {
+    let site = Site::new("entitle-missing");
+    for arguments in [
+        &["entitle", RID, "ci"][..],
+        &["revoke", RID, "ci"],
+        &["service", "set", "ci", "--node", DID],
+    ] {
+        let refused = site.run(arguments);
+        assert_eq!(refused.code, Some(1), "{}", refused.stdout);
+        error("ledger-failed", true, &refused);
+        assert_eq!(refused.envelope["service"], "ci");
+        if arguments[0] == "service" {
+            assert_eq!(refused.envelope["node"], DID);
+        } else {
+            assert_eq!(refused.envelope["rid"], RID);
+        }
+        assert!(refused.stderr.is_empty());
+        assert!(!site.ledger.exists());
+    }
+    assert!(site.rad_calls().is_empty());
+}
+
+#[test]
+fn service_set_records_the_node_and_reports_whether_it_changed() {
+    let site = Site::new("service-set");
+    let added = site.run(&["add", RID, "--signer", NID, "--no-reconcile"]);
+    assert_eq!(added.code, Some(0));
+    assert_eq!(site.service_node(), None);
+    let set = site.run(&["service", "set", "ci", "--node", DID]);
+    assert_eq!(set.code, Some(0), "{}", set.stdout);
+    assert_eq!(
+        set.stdout,
+        format!(
+            "{{\"command\":\"service-set\",\"ok\":true,\"rid\":null,\"service\":\"ci\",\"node\":\"{DID}\",\"set\":true,\"error\":null}}\n"
+        )
+    );
+    assert!(set.stderr.is_empty());
+    assert_eq!(site.service_node().as_deref(), Some(DID));
+    let repeated = site.run(&["service", "set", "ci", "--node", DID]);
+    assert_eq!(repeated.code, Some(0));
+    assert_eq!(repeated.envelope["set"], false);
+    assert!(repeated.stderr.is_empty());
+    let rotated = site.run(&["service", "set", "ci", "--node", OTHER_DID]);
+    assert_eq!(rotated.code, Some(0));
+    assert_eq!(rotated.envelope["set"], true);
+    assert!(rotated.stderr.is_empty());
+    assert_eq!(site.service_node().as_deref(), Some(OTHER_DID));
+    assert!(site.rad_calls().is_empty());
+}
+
+#[test]
+fn migrate_moves_a_version_1_ledger_to_2_and_is_idempotent() {
+    let site = Site::new("migrate");
+    site.version1();
+    assert_eq!(site.user_version(), 1);
+    let migrated = site.run(&["migrate"]);
+    assert_eq!(migrated.code, Some(0), "{}", migrated.stdout);
+    assert_eq!(
+        migrated.stdout,
+        "{\"command\":\"migrate\",\"ok\":true,\"rid\":null,\"version\":2,\"migrated\":true,\"error\":null}\n"
+    );
+    assert!(migrated.stderr.is_empty());
+    let again = site.run(&["migrate"]);
+    assert_eq!(again.code, Some(0));
+    assert_eq!(again.envelope["ok"], true);
+    assert_eq!(again.envelope["version"], 2);
+    assert_eq!(again.envelope["migrated"], false);
+    assert!(again.stderr.is_empty());
+    assert_eq!(site.user_version(), 2);
+    assert!(site.rad_calls().is_empty());
+
+    let missing = Site::new("migrate-missing");
+    let refused = missing.run(&["migrate"]);
+    assert_eq!(refused.code, Some(1));
+    error("ledger-failed", true, &refused);
+    assert_eq!(refused.envelope["version"], serde_json::Value::Null);
+    assert_eq!(refused.envelope["migrated"], false);
+    assert!(refused.stderr.is_empty());
+    assert!(!missing.ledger.exists());
+    assert!(!missing.root.0.join("ledger.sqlite3.lock").exists());
+
+    let mut missing = Site::new("migrate-missing-parent");
+    let missing_parent = missing.root.0.join("missing-parent");
+    missing.ledger = missing_parent.join("ledger.sqlite3");
+    let refused = missing.run(&["migrate"]);
+    assert_eq!(refused.code, Some(1));
+    error("ledger-failed", true, &refused);
+    assert_eq!(refused.envelope["version"], serde_json::Value::Null);
+    assert_eq!(refused.envelope["migrated"], false);
+    assert!(refused.stderr.is_empty());
+    assert!(!missing.ledger.exists());
+    assert!(!missing_parent.join("ledger.sqlite3.lock").exists());
+    assert!(!missing_parent.exists());
+}
+
+#[test]
+fn migrate_needs_the_reconcile_lock_only_to_move_a_version_1_ledger() {
+    let site = Site::new("migrate-locked");
+    site.version1();
+    let lock = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(site.root.0.join("ledger.sqlite3.lock"))
+        .expect("open reconcile lock");
+    lock.try_lock().expect("hold reconcile lock");
+    let refused = site.run(&["migrate"]);
+    assert_eq!(refused.code, Some(1));
+    error("lock-failed", true, &refused);
+    assert_eq!(refused.envelope["version"], serde_json::Value::Null);
+    assert_eq!(refused.envelope["migrated"], false);
+    assert!(refused.stderr.is_empty());
+    assert_eq!(site.user_version(), 1);
+    drop(lock);
+
+    // Once migrated, a running worker holds the lock for as long as it runs,
+    // and migrate still confirms the ledger without it.
+    let migrated = site.run(&["migrate"]);
+    assert_eq!(migrated.code, Some(0), "{:?}", migrated.envelope);
+    let lock = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(site.root.0.join("ledger.sqlite3.lock"))
+        .expect("open reconcile lock");
+    lock.try_lock().expect("hold reconcile lock");
+    let confirmed = site.run(&["migrate"]);
+    assert_eq!(confirmed.code, Some(0), "{:?}", confirmed.envelope);
+    assert_eq!(confirmed.envelope["ok"], true);
+    assert_eq!(confirmed.envelope["version"], 2);
+    assert_eq!(confirmed.envelope["migrated"], false);
+    assert_eq!(site.user_version(), 2);
+}
+
+#[test]
+fn a_version_1_ledger_refuses_every_command_and_the_worker_until_migrated() {
+    let site = Site::new("migration-pending");
+    site.version1();
+    for arguments in [
+        &["add", RID, "--signer", NID, "--no-reconcile"][..],
+        &["remove", RID, "--signer", NID, "--no-reconcile"],
+        &["status", RID],
+        &["reconcile"],
+        &["restore"],
+        &["import"],
+        &["entitle", RID, "ci"],
+        &["revoke", RID, "ci"],
+        &["service", "set", "ci", "--node", DID],
+    ] {
+        let refused = site.run(arguments);
+        assert_eq!(refused.code, Some(1), "{arguments:?}: {}", refused.stdout);
+        error("migration-pending", true, &refused);
+    }
+    assert_eq!(site.user_version(), 1);
+    let _ = fs::remove_file(site.root.0.join("ledger.sqlite3.lock"));
+    let worker = site.work();
+    let envelope = worker.line();
+    let (code, rest, stderr) = worker.finish();
+    assert_eq!(code, Some(1));
+    assert!(rest.is_empty());
+    assert!(stderr.is_empty());
+    assert_eq!(envelope["command"], "work");
+    assert_eq!(envelope["error"]["code"], "migration-pending");
+    assert!(!site.root.0.join("ledger.sqlite3.lock").exists());
+    assert!(site.rad_calls().is_empty());
 }

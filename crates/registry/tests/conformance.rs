@@ -19,6 +19,7 @@ use test_fixture::{identity_storage, write_executable};
 
 static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
 const RID: &str = "rad:z6k5SHCkrAeE5ZMJiURaLvBkEN3c";
+const DID: &str = "did:key:z6MkiTDW6PdrfSXBWtaCfC6aPt7FrmW1xv8GtYRqGbZ83TWj";
 const NID: &str = "z6MkiTDW6PdrfSXBWtaCfC6aPt7FrmW1xv8GtYRqGbZ83TWj";
 /// Longer than a command's budget, and far shorter than a hung test.
 const LIMIT: Duration = Duration::from_secs(8);
@@ -179,6 +180,10 @@ fn help_goes_to_stdout_and_exits_zero() {
     let site = Site::new("help");
     assert_help(&site.command(&["--help"]).output().expect("run registry"));
     for command in [
+        "entitle",
+        "revoke",
+        "service",
+        "migrate",
         "add",
         "remove",
         "status",
@@ -230,6 +235,9 @@ fn version_goes_to_stdout_without_the_other_options() {
 fn a_usage_failure_exits_two_in_the_commands_own_envelope() {
     let site = Site::new("usage");
     for command in [
+        "entitle",
+        "revoke",
+        "migrate",
         "add",
         "remove",
         "status",
@@ -248,6 +256,14 @@ fn a_usage_failure_exits_two_in_the_commands_own_envelope() {
         assert_eq!(envelope["ok"], false);
         assert_eq!(envelope["error"]["code"], "invalid-option");
     }
+    let output = site
+        .command(&["service", "--no-such-option"])
+        .output()
+        .expect("run registry service");
+    assert_eq!(output.status.code(), Some(2));
+    let service = envelope_of(&output.stdout);
+    assert_eq!(service["command"], "service-set");
+    assert_eq!(service["error"]["code"], "invalid-option");
     // No command can be identified: the contract names the reconcile envelope.
     let output = Command::new(env!("CARGO_BIN_EXE_registry"))
         .arg("--no-such-option")
@@ -415,6 +431,9 @@ fn a_finished_command_blocked_on_its_result_delivers_it_and_ends_by_the_signal()
 fn a_result_that_cannot_be_written_fails_a_command_that_succeeded() {
     for arguments in [
         &["add", RID, "--signer", NID, "--no-reconcile"][..],
+        &["entitle", RID, "ci"],
+        &["service", "set", "ci", "--node", DID],
+        &["migrate"],
         &["status", RID],
         &["reconcile"],
         &["restore"],
@@ -426,6 +445,14 @@ fn a_result_that_cannot_be_written_fails_a_command_that_succeeded() {
             identity_storage(&site.root, &site.home, RID, &[NID]);
         }
         let stderr = assert_undelivered_result_fails(site.command(arguments), "registry");
+        if arguments[0] == "entitle" {
+            let again = site
+                .command(&["entitle", RID, "ci"])
+                .output()
+                .expect("run entitle again");
+            assert_eq!(again.status.code(), Some(0));
+            assert_eq!(envelope_of(&again.stdout)["entitled"], false);
+        }
         if matches!(arguments[0], "add" | "remove") {
             let audit: Value = serde_json::from_str(stderr.lines().next().expect("an audit line"))
                 .expect("audit JSON");

@@ -11,7 +11,7 @@
 )]
 
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::str::FromStr as _;
 use std::sync::Arc;
 
@@ -20,6 +20,20 @@ use seed_radicle::{Oid, Rid};
 use test_fixture::{TempDir, git};
 
 use registry::http::api::{AuditSink, Config, Limits, router};
+
+/// The ledger a registry before version 2 created: exactly version 1.
+pub const VERSION1_SCHEMA: &str = "CREATE TABLE repositories (rid TEXT PRIMARY KEY, added_at TEXT NOT NULL); \
+     CREATE TABLE pending (rid TEXT PRIMARY KEY, requested_by TEXT, requested_at TEXT NOT NULL); \
+     PRAGMA user_version = 1";
+
+/// Create a version-1 ledger at `path`, which must not exist.
+pub fn version1_ledger(path: &Path) {
+    assert!(!path.exists(), "version-1 ledger must not exist");
+    sqlite::open(path)
+        .expect("create version-1 ledger")
+        .execute(VERSION1_SCHEMA)
+        .expect("create version-1 schema");
+}
 
 /// A profile with empty storage and a fresh ledger beside it.
 pub struct Site {

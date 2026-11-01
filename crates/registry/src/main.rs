@@ -10,8 +10,8 @@ use registry::audit::{Request, Via};
 use registry::http::serve;
 use registry::translate::{self, StatusParts};
 use registry_core::{
-    Action, Error, ErrorCode, Imported, Outcome, ReconcileReport, Registry, ResultKind, Status,
-    Timeout, WorkOptions,
+    Action, Entitled, Error, ErrorCode, Imported, NodeDid, Outcome, ReconcileReport, Registry,
+    ResultKind, Revoked, Service, Status, Timeout, WorkOptions,
 };
 use seed_radicle::{CancellationToken, Nid, Profile, Rid};
 use serde::Serialize;
@@ -61,6 +61,19 @@ enum Command {
         #[arg(long, default_value_t = Timeout::DEFAULT.as_secs())]
         timeout: u64,
     },
+    Entitle {
+        rid: String,
+        service: String,
+    },
+    Revoke {
+        rid: String,
+        service: String,
+    },
+    Service {
+        #[command(subcommand)]
+        command: ServiceCommand,
+    },
+    Migrate,
     Import,
     Restore {
         #[arg(long, default_value_t = Timeout::DEFAULT.as_secs())]
@@ -79,6 +92,15 @@ enum Command {
         explorer_url: Option<String>,
         #[arg(long)]
         pages_status_url: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
+enum ServiceCommand {
+    Set {
+        service: String,
+        #[arg(long)]
+        node: String,
     },
 }
 
@@ -153,6 +175,47 @@ struct ImportEnvelope {
 }
 
 #[derive(Serialize)]
+struct EntitleEnvelope {
+    command: &'static str,
+    ok: bool,
+    rid: Option<String>,
+    service: Option<String>,
+    entitled: bool,
+    error: Option<ErrorJson>,
+}
+
+#[derive(Serialize)]
+struct RevokeEnvelope {
+    command: &'static str,
+    ok: bool,
+    rid: Option<String>,
+    service: Option<String>,
+    revoked: bool,
+    error: Option<ErrorJson>,
+}
+
+#[derive(Serialize)]
+struct ServiceSetEnvelope {
+    command: &'static str,
+    ok: bool,
+    rid: Option<String>,
+    service: Option<String>,
+    node: Option<String>,
+    set: bool,
+    error: Option<ErrorJson>,
+}
+
+#[derive(Serialize)]
+struct MigrateEnvelope {
+    command: &'static str,
+    ok: bool,
+    rid: Option<String>,
+    version: Option<i64>,
+    migrated: bool,
+    error: Option<ErrorJson>,
+}
+
+#[derive(Serialize)]
 struct OutcomeJson {
     rid: String,
     action: &'static str,
@@ -215,6 +278,55 @@ fn remove_failure(rid: Option<&str>, error: &Error) -> RemoveEnvelope {
         registered: false,
         removed: false,
         reconcile: None,
+        error: Some(error.into()),
+    }
+}
+
+fn entitle_failure(rid: Option<&str>, service: Option<&str>, error: &Error) -> EntitleEnvelope {
+    EntitleEnvelope {
+        command: "entitle",
+        ok: false,
+        rid: rid.map(str::to_owned),
+        service: service.map(str::to_owned),
+        entitled: false,
+        error: Some(error.into()),
+    }
+}
+
+fn revoke_failure(rid: Option<&str>, service: Option<&str>, error: &Error) -> RevokeEnvelope {
+    RevokeEnvelope {
+        command: "revoke",
+        ok: false,
+        rid: rid.map(str::to_owned),
+        service: service.map(str::to_owned),
+        revoked: false,
+        error: Some(error.into()),
+    }
+}
+
+fn service_set_failure(
+    service: Option<&str>,
+    node: Option<&str>,
+    error: &Error,
+) -> ServiceSetEnvelope {
+    ServiceSetEnvelope {
+        command: "service-set",
+        ok: false,
+        rid: None,
+        service: service.map(str::to_owned),
+        node: node.map(str::to_owned),
+        set: false,
+        error: Some(error.into()),
+    }
+}
+
+fn migrate_failure(error: &Error) -> MigrateEnvelope {
+    MigrateEnvelope {
+        command: "migrate",
+        ok: false,
+        rid: None,
+        version: None,
+        migrated: false,
         error: Some(error.into()),
     }
 }
@@ -383,6 +495,7 @@ fn exit_for(error: &Error) -> Exit {
         | ErrorCode::InvalidSchema
         | ErrorCode::InvalidRid
         | ErrorCode::InvalidNid
+        | ErrorCode::InvalidService
         | ErrorCode::InvalidHost => Exit::Usage,
         _ => Exit::Failed,
     }
@@ -503,6 +616,12 @@ fn execute(cli: Cli, cancel: &CancellationToken) -> Output {
             let envelope = reconcile_envelope("reconcile", result);
             finish(&envelope, error.as_ref(), None)
         }
+        Command::Entitle { rid, service } => execute_entitle(&cli.ledger, &rid, &service, cancel),
+        Command::Revoke { rid, service } => execute_revoke(&cli.ledger, &rid, &service, cancel),
+        Command::Service {
+            command: ServiceCommand::Set { service, node },
+        } => execute_service_set(&cli.ledger, &service, &node, cancel),
+        Command::Migrate => execute_migrate(&cli.ledger, cancel),
         Command::Import => {
             let result = Registry::open_for_import(&cli.ledger).and_then(|registry| {
                 let profile = open_profile(&cli.rad_home, &cli.rad)?;
@@ -553,6 +672,120 @@ fn execute(cli: Cli, cancel: &CancellationToken) -> Output {
             let envelope = reconcile_envelope("reconcile", Err(error.clone()));
             finish(&envelope, Some(&error), None)
         }
+    }
+}
+
+fn execute_entitle(ledger: &Path, rid: &str, service: &str, cancel: &CancellationToken) -> Output {
+    let mut parsed_service = None;
+    let result = parse_rid(rid).and_then(|parsed_rid| {
+        let service_id = Service::from_str(service)?;
+        parsed_service = Some(service);
+        let registry = Registry::open_existing(ledger)?;
+        registry.entitle(&parsed_rid, service_id, cancel)
+    });
+    match result {
+        Ok(result) => finish(
+            &EntitleEnvelope {
+                command: "entitle",
+                ok: true,
+                rid: Some(rid.to_owned()),
+                service: Some(service.to_owned()),
+                entitled: result == Entitled::Granted,
+                error: None,
+            },
+            None,
+            None,
+        ),
+        Err(error) => finish(
+            &entitle_failure(Some(rid), parsed_service, &error),
+            Some(&error),
+            None,
+        ),
+    }
+}
+
+fn execute_revoke(ledger: &Path, rid: &str, service: &str, cancel: &CancellationToken) -> Output {
+    let mut parsed_service = None;
+    let result = parse_rid(rid).and_then(|parsed_rid| {
+        let service_id = Service::from_str(service)?;
+        parsed_service = Some(service);
+        let registry = Registry::open_existing(ledger)?;
+        registry.revoke(&parsed_rid, service_id, cancel)
+    });
+    match result {
+        Ok(result) => finish(
+            &RevokeEnvelope {
+                command: "revoke",
+                ok: true,
+                rid: Some(rid.to_owned()),
+                service: Some(service.to_owned()),
+                revoked: result == Revoked::Revoked,
+                error: None,
+            },
+            None,
+            None,
+        ),
+        Err(error) => finish(
+            &revoke_failure(Some(rid), parsed_service, &error),
+            Some(&error),
+            None,
+        ),
+    }
+}
+
+fn execute_service_set(
+    ledger: &Path,
+    service: &str,
+    node: &str,
+    cancel: &CancellationToken,
+) -> Output {
+    let mut parsed_service = None;
+    let mut parsed_node = None;
+    let result = Service::from_str(service).and_then(|service_id| {
+        parsed_service = Some(service);
+        let node_id = NodeDid::from_str(node)?;
+        parsed_node = Some(node);
+        let registry = Registry::open_existing(ledger)?;
+        registry.set_service_node(service_id, &node_id, cancel)
+    });
+    match result {
+        Ok(set) => finish(
+            &ServiceSetEnvelope {
+                command: "service-set",
+                ok: true,
+                rid: None,
+                service: Some(service.to_owned()),
+                node: Some(node.to_owned()),
+                set,
+                error: None,
+            },
+            None,
+            None,
+        ),
+        Err(error) => finish(
+            &service_set_failure(parsed_service, parsed_node, &error),
+            Some(&error),
+            None,
+        ),
+    }
+}
+
+fn execute_migrate(ledger: &Path, cancel: &CancellationToken) -> Output {
+    let result = Registry::open_for_migrate(ledger).and_then(|registry| registry.migrate(cancel));
+    match result {
+        Ok(migrated) => finish(
+            &MigrateEnvelope {
+                command: "migrate",
+                ok: true,
+                rid: None,
+                version: Some(2),
+                migrated,
+                error: None,
+            },
+            None,
+            None,
+        ),
+        Err(error) => finish(&migrate_failure(&error), Some(&error), None),
     }
 }
 
@@ -821,6 +1054,10 @@ fn parse_failure(arguments: &[String], message: String) -> Output {
     let stdout = match command.as_str() {
         "add" => json(&add_failure(None, &error)),
         "remove" => json(&remove_failure(None, &error)),
+        "entitle" => json(&entitle_failure(None, None, &error)),
+        "revoke" => json(&revoke_failure(None, None, &error)),
+        "service" => json(&service_set_failure(None, None, &error)),
+        "migrate" => json(&migrate_failure(&error)),
         "status" => json(&StatusEnvelope {
             command: "status",
             ok: false,
@@ -984,6 +1221,8 @@ mod tests {
                 &["--ledger", "--rad", "status", "--rad-home", "p", "restore"],
                 "restore",
             ),
+            (&["service", "set", "ci", "--node", "add"], "service"),
+            (&["--ledger", "l", "migrate"], "migrate"),
             (&["--ledger=add", "status"], "status"),
             (&["status", "RID", "--public-host", "add"], "status"),
             (&["--ledger", "l", "add", "remove"], "add"),
@@ -1026,6 +1265,22 @@ mod tests {
     #[test]
     fn every_failure_envelope_has_exact_field_order_and_neutral_values() {
         let error = Error::LedgerFailed("ledger unavailable".to_owned());
+        assert_eq!(
+            json(&entitle_failure(Some("rid"), None, &error)).unwrap(),
+            "{\"command\":\"entitle\",\"ok\":false,\"rid\":\"rid\",\"service\":null,\"entitled\":false,\"error\":{\"code\":\"ledger-failed\",\"message\":\"ledger unavailable\",\"retryable\":true}}"
+        );
+        assert_eq!(
+            json(&revoke_failure(Some("rid"), Some("ci"), &error)).unwrap(),
+            "{\"command\":\"revoke\",\"ok\":false,\"rid\":\"rid\",\"service\":\"ci\",\"revoked\":false,\"error\":{\"code\":\"ledger-failed\",\"message\":\"ledger unavailable\",\"retryable\":true}}"
+        );
+        assert_eq!(
+            json(&service_set_failure(Some("ci"), None, &error)).unwrap(),
+            "{\"command\":\"service-set\",\"ok\":false,\"rid\":null,\"service\":\"ci\",\"node\":null,\"set\":false,\"error\":{\"code\":\"ledger-failed\",\"message\":\"ledger unavailable\",\"retryable\":true}}"
+        );
+        assert_eq!(
+            json(&migrate_failure(&error)).unwrap(),
+            "{\"command\":\"migrate\",\"ok\":false,\"rid\":null,\"version\":null,\"migrated\":false,\"error\":{\"code\":\"ledger-failed\",\"message\":\"ledger unavailable\",\"retryable\":true}}"
+        );
         assert_eq!(
             json(&remove_failure(Some("rid"), &error)).unwrap(),
             "{\"command\":\"remove\",\"ok\":false,\"rid\":\"rid\",\"registered\":false,\"removed\":false,\"reconcile\":null,\"error\":{\"code\":\"ledger-failed\",\"message\":\"ledger unavailable\",\"retryable\":true}}"
@@ -1117,6 +1372,18 @@ mod tests {
 
     #[test]
     fn exit_statuses_are_owned_by_the_cli() {
+        assert_eq!(
+            exit_for(&Error::InvalidService("pages".to_owned())),
+            Exit::Usage
+        );
+        assert_eq!(
+            exit_for(&Error::Unregistered("absent".to_owned())),
+            Exit::Failed
+        );
+        assert_eq!(
+            exit_for(&Error::MigrationPending("version 1".to_owned())),
+            Exit::Failed
+        );
         assert_eq!(
             exit_for(&Error::InvalidOption("bad option".to_owned())),
             Exit::Usage
