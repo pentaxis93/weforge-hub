@@ -218,11 +218,12 @@ fn interrupted() -> Error {
 }
 
 impl Registry {
-    /// Open or initialize a version-one registry ledger.
+    /// Open or initialize a version-two registry ledger.
     ///
     /// # Errors
     ///
-    /// Returns a precise schema, corruption, contention, or durability error.
+    /// Returns `migration-pending` for a version-one ledger, or a precise
+    /// schema, corruption, contention, or durability error.
     pub fn open(path: impl AsRef<Path>) -> Result<Self, Error> {
         Ledger::open(path).map(|ledger| Self {
             ledger,
@@ -230,16 +231,17 @@ impl Registry {
         })
     }
 
-    /// Open an existing version-one ledger through a read-only connection,
-    /// never creating, initializing or configuring it. Status uses this, as
+    /// Open an existing version-two ledger through a read-only connection,
+    /// never creating or initializing it. Status uses this, as
     /// does `registry serve` for every add, remove and status call and
     /// `registry work` to refuse a missing ledger; add and remove still
     /// write through their own transactions.
     ///
     /// # Errors
     ///
-    /// Returns `ledger-failed` when the file does not exist, and otherwise a
-    /// precise schema, corruption, contention, or ledger error.
+    /// Returns `ledger-failed` when the file does not exist,
+    /// `migration-pending` for a version-one ledger, and otherwise a precise
+    /// schema, corruption, contention, or ledger error.
     pub fn open_existing(path: impl AsRef<Path>) -> Result<Self, Error> {
         Ledger::open_existing(path).map(|ledger| Self {
             ledger,
@@ -296,6 +298,53 @@ impl Registry {
             ledger,
             held_lock: Some(lock),
         })
+    }
+
+    /// Open an existing ledger for `migrate`, never creating it or its lock
+    /// file. A version-1 ledger is opened under the reconcile lock, so no
+    /// settlement interleaves with the migration. A version-2 ledger needs
+    /// no lock, since `migrate` changes nothing on it, and so `migrate`
+    /// succeeds on it while `registry work` holds the lock for as long as it
+    /// runs.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ledger-failed` for a missing ledger, the open error for a
+    /// ledger that is neither version 1 nor version 2, `lock-failed` when a
+    /// version-1 ledger's lock is held, and otherwise preserves precise lock
+    /// and ledger errors.
+    pub fn open_for_migrate(path: impl AsRef<Path>) -> Result<Self, Error> {
+        let path = path.as_ref();
+        let ledger = Ledger::open_for_migrate(path)?;
+        if ledger.is_current()? {
+            return Ok(Self {
+                ledger,
+                held_lock: None,
+            });
+        }
+        let Some(lock) = acquire_lock(path, false)? else {
+            return Err(Error::LockFailed(
+                "registry reconciliation is in progress".to_owned(),
+            ));
+        };
+        Ok(Self {
+            ledger,
+            held_lock: Some(lock),
+        })
+    }
+
+    /// Move a version-one ledger to version two in one transaction;
+    /// `Ok(false)` on a ledger already at version two.
+    ///
+    /// # Errors
+    ///
+    /// Returns `interrupted` when cancellation preceded the transaction,
+    /// or a precise schema, corruption, contention, or ledger error.
+    pub fn migrate(&self, cancellation: &CancellationToken) -> Result<bool, Error> {
+        if cancellation.is_cancelled() {
+            return Err(interrupted());
+        }
+        self.ledger.migrate()
     }
 
     /// Record a delegate's request that a repository belong to `WeForge`.

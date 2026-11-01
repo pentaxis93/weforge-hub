@@ -5,7 +5,23 @@ use sqlite::{Connection, OpenFlags, State};
 
 use crate::{Added, Error, Registration, Removed, Request, Timestamp, parse_nid, parse_rid};
 
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 2;
+
+const VERSION2_TABLES: &str = "CREATE TABLE entitlements (
+         rid TEXT NOT NULL REFERENCES repositories(rid) ON DELETE CASCADE,
+         service TEXT NOT NULL,
+         granted_at TEXT NOT NULL,
+         PRIMARY KEY (rid, service)
+     );
+     CREATE TABLE services (
+         service TEXT NOT NULL PRIMARY KEY,
+         node TEXT NOT NULL
+     );";
+
+pub(crate) enum Layout {
+    Version1,
+    Version2,
+}
 
 /// One request the seed has not finished.
 #[derive(Clone, Debug)]
@@ -66,6 +82,30 @@ fn execute(connection: &Connection, sql: &str, action: &str) -> Result<(), Error
         .map_err(|error| ledger_error(action, error))
 }
 
+fn configure(connection: &mut Connection) -> Result<(), Error> {
+    connection
+        .set_busy_timeout(5_000)
+        .map_err(|error| ledger_error("open", error))?;
+    execute(connection, "PRAGMA foreign_keys = ON", "configure")?;
+    let mut statement = connection
+        .prepare("PRAGMA foreign_keys")
+        .map_err(|error| ledger_error("configure", error))?;
+    if statement
+        .next()
+        .map_err(|error| ledger_error("configure", error))?
+        != State::Row
+        || statement
+            .read::<i64, _>(0)
+            .map_err(|error| ledger_error("configure", error))?
+            != 1
+    {
+        return Err(Error::LedgerFailed(
+            "cannot enforce foreign keys in registry ledger".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
 fn schema_names(connection: &Connection) -> Result<Vec<String>, Error> {
     let mut statement = connection
         .prepare(
@@ -95,6 +135,8 @@ fn columns(
     let sql = match table {
         "repositories" => "PRAGMA table_info(repositories)",
         "pending" => "PRAGMA table_info(pending)",
+        "entitlements" => "PRAGMA table_info(entitlements)",
+        "services" => "PRAGMA table_info(services)",
         _ => return Err(Error::CorruptState("unknown ledger table".to_owned())),
     };
     let mut statement = connection
@@ -124,7 +166,47 @@ fn columns(
     Ok(columns)
 }
 
-fn validate_schema(connection: &Connection) -> Result<(), Error> {
+fn validate_entitlements_foreign_key(connection: &Connection) -> Result<(), Error> {
+    let mut statement = connection
+        .prepare("PRAGMA foreign_key_list(entitlements)")
+        .map_err(|error| ledger_error("inspect", error))?;
+    let mut foreign_keys = Vec::new();
+    while statement
+        .next()
+        .map_err(|error| ledger_error("inspect", error))?
+        == State::Row
+    {
+        foreign_keys.push((
+            statement
+                .read::<String, _>(2)
+                .map_err(|error| ledger_error("inspect", error))?,
+            statement
+                .read::<String, _>(3)
+                .map_err(|error| ledger_error("inspect", error))?,
+            statement
+                .read::<Option<String>, _>(4)
+                .map_err(|error| ledger_error("inspect", error))?,
+            statement
+                .read::<String, _>(6)
+                .map_err(|error| ledger_error("inspect", error))?,
+        ));
+    }
+    if foreign_keys
+        != [(
+            "repositories".to_owned(),
+            "rid".to_owned(),
+            Some("rid".to_owned()),
+            "CASCADE".to_owned(),
+        )]
+    {
+        return Err(Error::CorruptState(
+            "entitlements table has an unexpected foreign key".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+fn inspect_layout(connection: &Connection) -> Result<Layout, Error> {
     let mut version = connection
         .prepare("PRAGMA user_version")
         .map_err(|error| ledger_error("inspect", error))?;
@@ -140,12 +222,16 @@ fn validate_schema(connection: &Connection) -> Result<(), Error> {
     let version = version
         .read::<i64, _>(0)
         .map_err(|error| ledger_error("inspect", error))?;
-    if version != SCHEMA_VERSION {
+    if version != 1 && version != SCHEMA_VERSION {
         return Err(Error::UnsupportedSchema(format!(
             "unsupported registry schema version: {version}"
         )));
     }
-    if schema_names(connection)? != ["pending", "repositories"] {
+    let names = schema_names(connection)?;
+    if (version == 1 && names != ["pending", "repositories"])
+        || (version == SCHEMA_VERSION
+            && names != ["entitlements", "pending", "repositories", "services"])
+    {
         return Err(Error::CorruptState(
             "registry ledger has unexpected tables".to_owned(),
         ));
@@ -169,7 +255,51 @@ fn validate_schema(connection: &Connection) -> Result<(), Error> {
             "pending table has an unexpected schema".to_owned(),
         ));
     }
-    Ok(())
+    if version == 1 {
+        return Ok(Layout::Version1);
+    }
+    let entitlements = vec![
+        ("rid".to_owned(), "TEXT".to_owned(), 1, 1),
+        ("service".to_owned(), "TEXT".to_owned(), 1, 2),
+        ("granted_at".to_owned(), "TEXT".to_owned(), 1, 0),
+    ];
+    if columns(connection, "entitlements")? != entitlements {
+        return Err(Error::CorruptState(
+            "entitlements table has an unexpected schema".to_owned(),
+        ));
+    }
+    let services = vec![
+        ("service".to_owned(), "TEXT".to_owned(), 1, 1),
+        ("node".to_owned(), "TEXT".to_owned(), 1, 0),
+    ];
+    if columns(connection, "services")? != services {
+        return Err(Error::CorruptState(
+            "services table has an unexpected schema".to_owned(),
+        ));
+    }
+    validate_entitlements_foreign_key(connection)?;
+    Ok(Layout::Version2)
+}
+
+fn layout(connection: &Connection) -> Result<Layout, Error> {
+    execute(connection, "BEGIN", "inspect")?;
+    let result = inspect_layout(connection).and_then(|layout| {
+        execute(connection, "COMMIT", "inspect")?;
+        Ok(layout)
+    });
+    if result.is_err() {
+        let _ = connection.execute("ROLLBACK");
+    }
+    result
+}
+
+fn validate_schema(connection: &Connection) -> Result<(), Error> {
+    match layout(connection)? {
+        Layout::Version2 => Ok(()),
+        Layout::Version1 => Err(Error::MigrationPending(
+            "registry ledger is schema version 1; run registry migrate".to_owned(),
+        )),
+    }
 }
 
 fn parse_repository(rid: &str, added_at: &str) -> Result<(Rid, Timestamp), Error> {
@@ -215,9 +345,7 @@ impl Ledger {
             )));
         }
         let mut connection = Connection::open(path).map_err(|error| ledger_error("open", error))?;
-        connection
-            .set_busy_timeout(5_000)
-            .map_err(|error| ledger_error("open", error))?;
+        configure(&mut connection)?;
         execute(&connection, "PRAGMA journal_mode = DELETE", "configure")?;
         execute(&connection, "PRAGMA synchronous = FULL", "configure")?;
         execute(&connection, "BEGIN IMMEDIATE", "open")?;
@@ -239,10 +367,13 @@ impl Ledger {
         if user_version == 0 && names.is_empty() {
             if let Err(error) = execute(
                 &connection,
-                "CREATE TABLE repositories (rid TEXT PRIMARY KEY, added_at TEXT NOT NULL);\
-                 CREATE TABLE pending (rid TEXT PRIMARY KEY, requested_by TEXT, requested_at TEXT NOT NULL);\
-                 PRAGMA user_version = 1;\
-                 COMMIT",
+                &format!(
+                    "CREATE TABLE repositories (rid TEXT PRIMARY KEY, added_at TEXT NOT NULL);\
+                     CREATE TABLE pending (rid TEXT PRIMARY KEY, requested_by TEXT, requested_at TEXT NOT NULL);\
+                     {VERSION2_TABLES}\
+                     PRAGMA user_version = {SCHEMA_VERSION};\
+                     COMMIT"
+                ),
                 "initialize",
             ) {
                 let _ = connection.execute("ROLLBACK");
@@ -272,6 +403,60 @@ impl Ledger {
         Ok(ledger)
     }
 
+    pub(crate) fn open_for_migrate(path: impl AsRef<Path>) -> Result<Self, Error> {
+        let path = std::path::absolute(path.as_ref()).map_err(|error| {
+            Error::LedgerFailed(format!("cannot resolve registry ledger path: {error}"))
+        })?;
+        if !path.is_file() {
+            return Err(Error::LedgerFailed(format!(
+                "registry ledger does not exist: {}",
+                path.display()
+            )));
+        }
+        let ledger = Self { path };
+        ledger.raw_connection()?;
+        Ok(ledger)
+    }
+
+    /// Whether the ledger is already the current version; an exact version 1
+    /// is not, and every other layout is the open error.
+    pub(crate) fn is_current(&self) -> Result<bool, Error> {
+        Ok(matches!(layout(&self.raw_connection()?)?, Layout::Version2))
+    }
+
+    fn raw_connection(&self) -> Result<Connection, Error> {
+        let mut connection =
+            Connection::open_with_flags(&self.path, OpenFlags::new().with_read_write())
+                .map_err(|error| ledger_error("open", error))?;
+        configure(&mut connection)?;
+        Ok(connection)
+    }
+
+    pub(crate) fn migrate(&self) -> Result<bool, Error> {
+        let connection = self.raw_connection()?;
+        execute(&connection, "BEGIN IMMEDIATE", "migrate")?;
+        let result = (|| match inspect_layout(&connection)? {
+            Layout::Version2 => {
+                execute(&connection, "ROLLBACK", "migrate")?;
+                Ok(false)
+            }
+            Layout::Version1 => {
+                execute(&connection, VERSION2_TABLES, "migrate")?;
+                execute(
+                    &connection,
+                    &format!("PRAGMA user_version = {SCHEMA_VERSION}"),
+                    "migrate",
+                )?;
+                execute(&connection, "COMMIT", "migrate")?;
+                Ok(true)
+            }
+        })();
+        if result.is_err() {
+            let _ = connection.execute("ROLLBACK");
+        }
+        result
+    }
+
     fn connection(&self, read_only: bool) -> Result<Connection, Error> {
         let flags = if read_only {
             OpenFlags::new().with_read_only()
@@ -280,9 +465,7 @@ impl Ledger {
         };
         let mut connection = Connection::open_with_flags(&self.path, flags)
             .map_err(|error| ledger_error("open", error))?;
-        connection
-            .set_busy_timeout(5_000)
-            .map_err(|error| ledger_error("open", error))?;
+        configure(&mut connection)?;
         validate_schema(&connection)?;
         Ok(connection)
     }
@@ -706,11 +889,15 @@ mod tests {
     use std::str::FromStr as _;
     use std::sync::atomic::{AtomicU64, Ordering};
 
-    use seed_radicle::{Nid, Rid};
+    use seed_radicle::{CancellationToken, Nid, Rid};
     use sqlite::State;
 
-    use crate::fixture::{OTHER, ledger_rows, ledger_sql};
-    use crate::{Added, DeregistrationCause, ErrorCode, Registration, Removed, Timestamp};
+    use crate::fixture::{
+        OTHER, ledger_rows, ledger_sql, table_names, user_version, version1_ledger,
+    };
+    use crate::{
+        Added, DeregistrationCause, ErrorCode, Registration, Registry, Removed, Request, Timestamp,
+    };
 
     use super::Ledger;
 
@@ -735,40 +922,258 @@ mod tests {
     }
 
     #[test]
-    fn open_creates_and_accepts_only_the_exact_v1_schema() {
+    fn open_creates_and_accepts_only_the_exact_v2_schema() {
         let directory = temp("schema");
         let path = directory.join("ledger.sqlite3");
         Ledger::open(&path).unwrap();
-        let connection = sqlite::open(&path).unwrap();
-        let mut version = connection.prepare("PRAGMA user_version").unwrap();
-        assert_eq!(version.next().unwrap(), State::Row);
-        assert_eq!(version.read::<i64, _>(0).unwrap(), 1);
-        drop(version);
-        drop(connection);
+        assert_eq!(user_version(&path), 2);
+        assert_eq!(
+            table_names(&path),
+            ["entitlements", "pending", "repositories", "services"]
+        );
         Ledger::open(&path).unwrap();
 
         let newer = directory.join("newer.sqlite3");
-        let connection = sqlite::open(&newer).unwrap();
-        connection.execute("PRAGMA user_version = 2").unwrap();
-        drop(connection);
+        ledger_sql(&newer, "PRAGMA user_version = 3");
         assert_eq!(
             Ledger::open(&newer).unwrap_err().code(),
             ErrorCode::UnsupportedSchema
         );
 
         let changed = directory.join("changed.sqlite3");
-        let connection = sqlite::open(&changed).unwrap();
-        connection.execute(
-            "CREATE TABLE repositories (rid TEXT PRIMARY KEY, added_at TEXT NOT NULL);
-             CREATE TABLE pending (rid TEXT PRIMARY KEY, requested_by TEXT, requested_at TEXT NOT NULL);
-             CREATE TABLE extra (value TEXT);
-             PRAGMA user_version = 1",
-        ).unwrap();
-        drop(connection);
+        version1_ledger(&changed);
+        ledger_sql(&changed, "CREATE TABLE extra (value TEXT)");
         assert_eq!(
             Ledger::open(&changed).unwrap_err().code(),
             ErrorCode::CorruptState
         );
+
+        let missing_reference = directory.join("missing-reference.sqlite3");
+        Ledger::open(&missing_reference).unwrap();
+        ledger_sql(
+            &missing_reference,
+            "DROP TABLE entitlements;
+             CREATE TABLE entitlements (rid TEXT NOT NULL, service TEXT NOT NULL,
+                 granted_at TEXT NOT NULL, PRIMARY KEY (rid, service))",
+        );
+        assert_eq!(
+            Ledger::open(&missing_reference).unwrap_err().code(),
+            ErrorCode::CorruptState
+        );
+
+        let wrong_version = directory.join("wrong-version.sqlite3");
+        Ledger::open(&wrong_version).unwrap();
+        ledger_sql(&wrong_version, "PRAGMA user_version = 1");
+        assert_eq!(
+            Ledger::open(&wrong_version).unwrap_err().code(),
+            ErrorCode::CorruptState
+        );
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn a_version_1_ledger_awaits_migration_from_every_constructor() {
+        let directory = temp("migration-pending");
+        let path = directory.join("ledger.sqlite3");
+        version1_ledger(&path);
+        ledger_sql(
+            &path,
+            &format!("INSERT INTO repositories VALUES ('{RID}', '{NOW}')"),
+        );
+        let before = ledger_rows(&path);
+        for error in [
+            Ledger::open(&path).unwrap_err(),
+            Ledger::open_existing(&path).unwrap_err(),
+            Registry::open(&path).unwrap_err(),
+            Registry::open_existing(&path).unwrap_err(),
+            Registry::open_for_reconcile(&path).unwrap_err(),
+            Registry::open_for_import(&path).unwrap_err(),
+        ] {
+            assert_eq!(error.code(), ErrorCode::MigrationPending);
+            assert!(error.retryable());
+        }
+        assert_eq!(user_version(&path), 1);
+        assert_eq!(table_names(&path), ["pending", "repositories"]);
+        assert_eq!(ledger_rows(&path), before);
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn migrate_moves_version_1_to_2_once_and_keeps_its_rows() {
+        let directory = temp("migrate");
+        let path = directory.join("ledger.sqlite3");
+        version1_ledger(&path);
+        ledger_sql(
+            &path,
+            &format!(
+                "INSERT INTO repositories VALUES ('{RID}', '{NOW}');
+                 INSERT INTO pending VALUES ('{RID}', '{OTHER}', '{NOW}')"
+            ),
+        );
+        let before = ledger_rows(&path);
+        let registry = Registry::open_for_migrate(&path).unwrap();
+        assert!(registry.migrate(&CancellationToken::new()).unwrap());
+        assert_eq!(user_version(&path), 2);
+        assert_eq!(
+            table_names(&path),
+            ["entitlements", "pending", "repositories", "services"]
+        );
+        assert_eq!(ledger_rows(&path).0, [(RID.to_owned(), NOW.to_owned())]);
+        assert_eq!(ledger_rows(&path), before);
+        assert!(!registry.migrate(&CancellationToken::new()).unwrap());
+        drop(registry);
+        Registry::open(&path).unwrap();
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn migrate_refuses_every_other_ledger_and_never_creates_one() {
+        let directory = temp("migrate-refuses");
+        let missing = directory.join("missing.sqlite3");
+        assert_eq!(
+            Registry::open_for_migrate(&missing).unwrap_err().code(),
+            ErrorCode::LedgerFailed
+        );
+        assert!(!missing.exists());
+        assert!(!crate::operations::lock_path(&missing).exists());
+
+        let missing_parent = directory.join("missing-parent");
+        let missing = missing_parent.join("ledger.sqlite3");
+        assert_eq!(
+            Registry::open_for_migrate(&missing).unwrap_err().code(),
+            ErrorCode::LedgerFailed
+        );
+        assert!(!missing.exists());
+        assert!(!crate::operations::lock_path(&missing).exists());
+        assert!(!missing_parent.exists());
+
+        let changed = directory.join("changed.sqlite3");
+        version1_ledger(&changed);
+        ledger_sql(&changed, "CREATE TABLE extra (value TEXT)");
+        assert_eq!(
+            Registry::open_for_migrate(&changed).unwrap_err().code(),
+            ErrorCode::CorruptState
+        );
+        assert_eq!(user_version(&changed), 1);
+        assert_eq!(table_names(&changed), ["extra", "pending", "repositories"]);
+
+        let current = directory.join("current.sqlite3");
+        Ledger::open(&current).unwrap();
+        let registry = Registry::open_for_migrate(&current).unwrap();
+        assert!(!registry.migrate(&CancellationToken::new()).unwrap());
+        assert_eq!(user_version(&current), 2);
+
+        let newer = directory.join("newer.sqlite3");
+        ledger_sql(&newer, "PRAGMA user_version = 3");
+        assert_eq!(
+            Registry::open_for_migrate(&newer).unwrap_err().code(),
+            ErrorCode::UnsupportedSchema
+        );
+        assert_eq!(user_version(&newer), 3);
+        assert!(table_names(&newer).is_empty());
+
+        let wrong_version = directory.join("wrong-version.sqlite3");
+        Ledger::open(&wrong_version).unwrap();
+        ledger_sql(&wrong_version, "PRAGMA user_version = 1");
+        assert_eq!(
+            Registry::open_for_migrate(&wrong_version)
+                .unwrap_err()
+                .code(),
+            ErrorCode::CorruptState
+        );
+        assert_eq!(user_version(&wrong_version), 1);
+        assert_eq!(
+            table_names(&wrong_version),
+            ["entitlements", "pending", "repositories", "services"]
+        );
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn migrate_needs_the_reconcile_lock_only_to_move_version_1() {
+        let directory = temp("migrate-lock");
+        let path = directory.join("ledger.sqlite3");
+        version1_ledger(&path);
+        let lock = fs::File::create(crate::operations::lock_path(&path)).unwrap();
+        lock.try_lock().unwrap();
+        let held = Registry::open_for_migrate(&path).unwrap_err();
+        assert_eq!(held.code(), ErrorCode::LockFailed);
+        assert!(held.retryable());
+        assert_eq!(user_version(&path), 1);
+
+        let current = directory.join("current.sqlite3");
+        Ledger::open(&current).unwrap();
+        let worker = fs::File::create(crate::operations::lock_path(&current)).unwrap();
+        worker.try_lock().unwrap();
+        let registry = Registry::open_for_migrate(&current).unwrap();
+        assert!(!registry.migrate(&CancellationToken::new()).unwrap());
+        assert_eq!(user_version(&current), 2);
+        drop((lock, worker));
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn a_cancelled_migrate_changes_nothing() {
+        let directory = temp("migrate-cancel");
+        let path = directory.join("ledger.sqlite3");
+        version1_ledger(&path);
+        let registry = Registry::open_for_migrate(&path).unwrap();
+        let cancellation = CancellationToken::new();
+        cancellation.cancel();
+        assert_eq!(
+            registry.migrate(&cancellation).unwrap_err().code(),
+            ErrorCode::Interrupted
+        );
+        assert_eq!(user_version(&path), 1);
+        assert_eq!(table_names(&path), ["pending", "repositories"]);
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn removal_and_rejection_cascade_to_entitlements_on_every_connection() {
+        let directory = temp("cascade");
+        let path = directory.join("ledger.sqlite3");
+        let ledger = Ledger::open(&path).unwrap();
+        let rid = Rid::from_str(RID).unwrap();
+        let insert = format!(
+            "INSERT INTO repositories VALUES ('{RID}', '{NOW}');
+             INSERT INTO entitlements VALUES ('{RID}', 'ci', '{NOW}')"
+        );
+        let entitlements = || {
+            let connection = sqlite::open(&path).unwrap();
+            let mut statement = connection
+                .prepare("SELECT count(*) FROM entitlements")
+                .unwrap();
+            assert_eq!(statement.next().unwrap(), State::Row);
+            statement.read::<i64, _>(0).unwrap()
+        };
+        ledger_sql(&path, &insert);
+        assert_eq!(entitlements(), 1);
+        assert_eq!(
+            ledger.mark_remove(&rid, at(LATER)).unwrap(),
+            Removed::Deregistering
+        );
+        assert_eq!(entitlements(), 0);
+
+        ledger_sql(
+            &path,
+            &format!(
+                "DELETE FROM pending; {insert};
+                 INSERT INTO pending VALUES ('{RID}', '{OTHER}', '{NOW}')"
+            ),
+        );
+        assert_eq!(entitlements(), 1);
+        let request = Request {
+            rid,
+            requested_by: Some(Nid::from_str(OTHER).unwrap()),
+            requested_at: at(NOW),
+        };
+        assert!(ledger.begin_rejection(&request).unwrap());
+        assert_eq!(entitlements(), 0);
+
+        // Raw connections do not enable foreign keys; only the ledger does.
+        ledger_sql(&path, &format!("{insert}; DELETE FROM repositories"));
+        assert_eq!(entitlements(), 1);
         fs::remove_dir_all(directory).unwrap();
     }
 

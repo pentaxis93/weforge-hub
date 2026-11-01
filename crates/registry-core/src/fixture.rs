@@ -114,6 +114,37 @@ pub(crate) fn git_input(directory: &Path, arguments: &[&str], input: &[u8]) -> S
 pub(crate) type RepositoryRows = Vec<(String, String)>;
 pub(crate) type PendingRows = Vec<(String, Option<String>, String)>;
 
+/// Version 1 exactly as `Ledger::open` created it before version 2.
+pub(crate) const VERSION1_SQL: &str = "CREATE TABLE repositories (rid TEXT PRIMARY KEY, added_at TEXT NOT NULL); \
+     CREATE TABLE pending (rid TEXT PRIMARY KEY, requested_by TEXT, requested_at TEXT NOT NULL); \
+     PRAGMA user_version = 1";
+
+pub(crate) fn version1_ledger(ledger: &Path) {
+    ledger_sql(ledger, VERSION1_SQL);
+}
+
+pub(crate) fn user_version(ledger: &Path) -> i64 {
+    let connection = sqlite::open(ledger).expect("open ledger");
+    let mut statement = connection.prepare("PRAGMA user_version").expect("version");
+    assert_eq!(statement.next().expect("read version"), sqlite::State::Row);
+    statement.read(0).expect("version")
+}
+
+pub(crate) fn table_names(ledger: &Path) -> Vec<String> {
+    let connection = sqlite::open(ledger).expect("open ledger");
+    let mut statement = connection
+        .prepare(
+            "SELECT name FROM sqlite_master \
+             WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name",
+        )
+        .expect("select tables");
+    let mut names = Vec::new();
+    while statement.next().expect("read table") == sqlite::State::Row {
+        names.push(statement.read(0).expect("table name"));
+    }
+    names
+}
+
 /// Every ledger row, read directly from SQLite in RID order.
 pub(crate) fn ledger_rows(ledger: &Path) -> (RepositoryRows, PendingRows) {
     let connection = sqlite::open(ledger).expect("open ledger");

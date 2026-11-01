@@ -891,18 +891,18 @@ fn status_has_no_target_option() {
 fn status_refuses_unsupported_or_corrupt_ledgers_without_repair() {
     let site = Site::new("status-schema");
     site.run(&["add", RID, "--signer", NID, "--no-reconcile"]);
-    site.sql("PRAGMA user_version = 2");
+    site.sql("PRAGMA user_version = 3");
     let newer = site.run(&["status", RID]);
     assert_eq!(newer.code, Some(1));
     error("unsupported-schema", false, &newer);
     let connection = sqlite::open(&site.ledger).expect("open ledger");
     let mut version = connection.prepare("PRAGMA user_version").expect("version");
     assert_eq!(version.next().expect("read version"), sqlite::State::Row);
-    assert_eq!(version.read::<i64, _>(0).expect("version"), 2);
+    assert_eq!(version.read::<i64, _>(0).expect("version"), 3);
     drop(version);
     drop(connection);
 
-    site.sql("PRAGMA user_version = 1; UPDATE repositories SET added_at = 'yesterday'");
+    site.sql("PRAGMA user_version = 2; UPDATE repositories SET added_at = 'yesterday'");
     let corrupt = site.run(&["status", RID]);
     assert_eq!(corrupt.code, Some(1));
     error("corrupt-state", false, &corrupt);
