@@ -7,7 +7,7 @@ use std::str::FromStr as _;
 use std::sync::Arc;
 
 use conventions::{Exit, Stop, output};
-use registry_core::{ExplorerUrl, Host, Registry};
+use registry_core::{ErrorCode, ExplorerUrl, Host, Registry};
 use serde::Serialize;
 use serde_json::json;
 use tokio::signal::unix::{Signal, SignalKind, signal};
@@ -37,7 +37,14 @@ fn config(options: Options) -> Result<(SocketAddr, Config), String> {
         .as_deref()
         .map(StatusUrl::from_str)
         .transpose()?;
-    Registry::open_existing(&options.ledger).map_err(|error| error.to_string())?;
+    // A ledger awaiting migration is the one error the service starts through:
+    // add, remove, status and the service endpoint answer 503 migration-pending
+    // until the operator migrates it.
+    match Registry::open_existing(&options.ledger) {
+        Ok(_) => {}
+        Err(error) if error.code() == ErrorCode::MigrationPending => {}
+        Err(error) => return Err(error.to_string()),
+    }
     let config = Config {
         ledger: options.ledger,
         rad_home: options.rad_home,

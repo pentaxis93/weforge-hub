@@ -7,7 +7,8 @@
 
 use registry_api as api;
 use registry_core::{
-    Added, DeregistrationCause, ErrorCode, NativePolicy, NativeScope, Registration, Removed, Status,
+    Added, DeregistrationCause, ErrorCode, NativePolicy, NativeScope, Registration, Removed,
+    Service, ServiceStatus, Status,
 };
 use seed_radicle::{Nid, Rid};
 use serde::Serialize;
@@ -77,6 +78,16 @@ pub const fn removed(rid: Rid, signer: Nid, removed: Removed) -> api::Removed {
         signer,
         registered,
         removed,
+    }
+}
+
+/// The reply to `GET /registry/v1/services/{service}`.
+#[must_use]
+pub fn service(service: Service, status: ServiceStatus) -> api::Service {
+    api::Service {
+        service: service.as_str().to_owned(),
+        node: status.node.map(|node| api::NodeDid::from(*node.nid())),
+        repositories: status.repositories,
     }
 }
 
@@ -186,8 +197,8 @@ mod tests {
 
     use registry_api as api;
     use registry_core::{
-        Added, DelegateStatus, DeregistrationCause, Error, NativePolicy, NativeScope, Registration,
-        Removed, SeedingStatus, Status, Timestamp,
+        Added, DelegateStatus, DeregistrationCause, Error, NativePolicy, NativeScope, NodeDid,
+        Registration, Removed, SeedingStatus, Service, ServiceStatus, Status, Timestamp,
     };
     use seed_radicle::{BranchName, Nid, Oid, Rid};
     use serde_json::json;
@@ -208,6 +219,28 @@ mod tests {
             delegates: Vec::new(),
             url: None,
         }
+    }
+
+    #[test]
+    fn a_service_status_keeps_its_members() {
+        let did = "did:key:z6MkiTDW6PdrfSXBWtaCfC6aPt7FrmW1xv8GtYRqGbZ83TWj";
+        let last = "rad:zyT4ocmuv2yx1aT2B9CQVwtVoFzr";
+        let status = ServiceStatus {
+            node: Some(NodeDid::from_str(did).expect("DID")),
+            repositories: vec![RID.parse().expect("RID"), last.parse().expect("last RID")],
+        };
+        assert_eq!(
+            reply(&super::service(Service::Ci, status)),
+            json!({"service": "ci", "node": did, "repositories": [RID, last]})
+        );
+        let status = ServiceStatus {
+            node: None,
+            repositories: Vec::new(),
+        };
+        assert_eq!(
+            reply(&super::service(Service::Ci, status)),
+            json!({"service": "ci", "node": null, "repositories": []})
+        );
     }
 
     #[test]

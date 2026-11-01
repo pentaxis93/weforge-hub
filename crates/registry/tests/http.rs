@@ -212,6 +212,17 @@ fn serves_on_the_reported_address_until_sigterm() {
         status.json()["url"],
         format!("https://explorer.example.com/nodes/seed.example.com/{RID}")
     );
+    let service = http(address, "GET", "/registry/v1/services/ci", &[]);
+    assert_eq!(service.status, 200, "{}", service.body);
+    assert_eq!(service.header("cache-control"), Some("no-store"));
+    assert_eq!(
+        service.json(),
+        serde_json::json!({"service": "ci", "node": null, "repositories": []})
+    );
+    assert_eq!(
+        http(address, "GET", "/registry/v1/services/pages", &[]).status,
+        404
+    );
     let discovery = http(address, "GET", "/registry", &[]);
     assert_eq!(discovery.status, 200, "{}", discovery.body);
     assert_eq!(discovery.header("cache-control"), Some("no-store"));
@@ -275,5 +286,79 @@ fn serve_starts_without_rad_and_stops_on_a_signal_as_soon_as_it_listens() {
             status.is_some_and(|status| status.success()),
             "{signal:?}: {status:?}"
         );
+    }
+}
+
+#[test]
+fn serve_starts_on_a_version_1_ledger_and_answers_migration_pending() {
+    let root = TempDir::new();
+    let home = root.0.join("profile");
+    std::fs::create_dir(&home).expect("create profile");
+    let ledger = root.0.join("ledger.sqlite3");
+    registry_testing::version1_ledger(&ledger);
+    let mut child = Command::new(binary())
+        .args(arguments(&ledger, &home, "seed.example.com"))
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("start registry serve");
+    let mut first = String::new();
+    BufReader::new(child.stderr.take().expect("stderr"))
+        .read_line(&mut first)
+        .expect("read startup line");
+    let line: Value = serde_json::from_str(&first).expect("startup JSON");
+    assert_eq!(line["event"], "registry-listening", "{first}");
+    let address: SocketAddr = line["address"]
+        .as_str()
+        .expect("address")
+        .parse()
+        .expect("socket address");
+    for path in [
+        "/registry/v1/services/ci".to_owned(),
+        format!("/registry/v1/repositories/{RID}"),
+    ] {
+        let response = http(address, "GET", &path, &[]);
+        assert_eq!(response.status, 503, "{}", response.body);
+        assert_eq!(response.json()["error"]["code"], "migration-pending");
+        assert_eq!(response.json()["error"]["retryable"], true);
+    }
+    assert_eq!(http(address, "GET", "/registry", &[]).status, 200);
+    assert_eq!(
+        http(address, "POST", "/registry/v1/challenges", &[]).status,
+        201
+    );
+    kill_process(Pid::from_child(&child), Signal::TERM).expect("signal registry serve");
+    let status = wait_bounded(&mut child);
+    assert!(status.is_some_and(|status| status.success()), "{status:?}");
+}
+
+#[test]
+fn serve_stops_before_listening_on_every_other_ledger_error() {
+    for version in [3, 2] {
+        let root = TempDir::new();
+        let home = root.0.join("profile");
+        std::fs::create_dir(&home).expect("create profile");
+        let ledger = root.0.join("ledger.sqlite3");
+        if version == 3 {
+            Registry::open(&ledger).expect("create ledger");
+        } else {
+            registry_testing::version1_ledger(&ledger);
+        }
+        sqlite::open(&ledger)
+            .expect("ledger")
+            .execute(format!("PRAGMA user_version = {version}"))
+            .expect("set version");
+        let output = Command::new(binary())
+            .args(arguments(&ledger, &home, "seed.example.com"))
+            .output()
+            .expect("run registry serve");
+        failed(&output);
+        assert!(ledger.exists());
+        let connection = sqlite::open(&ledger).expect("ledger");
+        let mut statement = connection
+            .prepare("PRAGMA user_version")
+            .expect("version query");
+        assert_eq!(statement.next().expect("read version"), sqlite::State::Row);
+        assert_eq!(statement.read::<i64, _>(0).expect("version"), version);
     }
 }

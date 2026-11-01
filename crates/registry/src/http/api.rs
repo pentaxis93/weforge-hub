@@ -3,6 +3,7 @@
 
 use std::net::IpAddr;
 use std::path::PathBuf;
+use std::str::FromStr as _;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -18,7 +19,7 @@ use registry_api::{
     Action, Authorization, CONTRACT, ChallengeReply, DISCOVERY_PATH, Discovery, ErrorCode,
     ErrorReply, PAGES, PREFIX, ServiceAddresses, signed_text,
 };
-use registry_core::{Error, ExplorerUrl, Host, PublicUrl, Registry, parse_rid};
+use registry_core::{Error, ExplorerUrl, Host, PublicUrl, Registry, Service, parse_rid};
 use seed_radicle::{CancellationToken, Nid, Profile, Rid};
 use serde::Serialize;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
@@ -163,6 +164,10 @@ pub fn router(config: Config, limits: Limits, audit: Arc<dyn AuditSink>) -> Rout
         .route(
             &format!("{PREFIX}/repositories/{{rid}}"),
             get(status).put(add).delete(remove),
+        )
+        .route(
+            &format!("{PREFIX}/services/{{service}}"),
+            get(service_status),
         )
         .fallback(not_found)
         .method_not_allowed_fallback(method_not_allowed)
@@ -382,7 +387,10 @@ async fn status_response(
     let url =
         PublicUrl::new(config.public_host.clone(), config.explorer_url.clone()).repository(&rid);
     no_query(query.as_deref(), "status takes no query")?;
-    let permit = acquire(&shared.statuses, "too many status requests are running")?;
+    let permit = acquire(
+        &shared.statuses,
+        "too many status and service requests are running",
+    )?;
     let status = blocking(permit, move |cancellation| {
         let registry = Registry::open_existing(&config.ledger)?;
         let profile = open_profile(&config)?;
@@ -390,6 +398,38 @@ async fn status_response(
     })
     .await?;
     Ok(ok(StatusCode::OK, StatusParts::from(status).with_url(url)))
+}
+
+async fn service_status(
+    State(shared): State<Arc<Shared>>,
+    service: Result<Path<String>, PathRejection>,
+    RawQuery(query): RawQuery,
+) -> Response {
+    match service_response(&shared, service, query).await {
+        Ok(response) => response,
+        Err(error) => error.into_response(),
+    }
+}
+
+async fn service_response(
+    shared: &Arc<Shared>,
+    service: Result<Path<String>, PathRejection>,
+    query: Option<String>,
+) -> Result<Response, ApiError> {
+    let Path(service) = service.map_err(|_| ApiError::Unrouted(StatusCode::NOT_FOUND))?;
+    let service =
+        Service::from_str(&service).map_err(|_| ApiError::Unrouted(StatusCode::NOT_FOUND))?;
+    no_query(query.as_deref(), "a service takes no query")?;
+    let permit = acquire(
+        &shared.statuses,
+        "too many status and service requests are running",
+    )?;
+    let config = shared.config.clone();
+    let status = blocking(permit, move |_| {
+        Registry::open_existing(&config.ledger)?.service(service)
+    })
+    .await?;
+    Ok(ok(StatusCode::OK, translate::service(service, status)))
 }
 
 /// The client address Caddy recorded. Caddy replaces any client-supplied
@@ -677,6 +717,188 @@ mod tests {
         format!("/registry/v1/repositories/{RID}{query}")
     }
 
+    fn service_uri(query: &str) -> String {
+        format!("/registry/v1/services/ci{query}")
+    }
+
+    fn fixture(name: &str) -> Value {
+        let text = match name {
+            "service-ci.json" => include_str!("../../../registry-api/tests/v1/service-ci.json"),
+            "service-ci-unset.json" => {
+                include_str!("../../../registry-api/tests/v1/service-ci-unset.json")
+            }
+            _ => panic!("unknown fixture: {name}"),
+        };
+        serde_json::from_str(text).expect("fixture JSON")
+    }
+
+    #[tokio::test]
+    async fn the_ci_service_answers_the_v1_fixture_exactly() {
+        let harness = harness(Limits::default());
+        let last = "rad:zyT4ocmuv2yx1aT2B9CQVwtVoFzr";
+        let now = "2026-09-24T12:00:00Z";
+        let did = "did:key:z6MkiTDW6PdrfSXBWtaCfC6aPt7FrmW1xv8GtYRqGbZ83TWj";
+        sqlite::open(&harness.site.ledger)
+            .expect("ledger")
+            .execute(format!(
+                "INSERT INTO repositories VALUES ('{RID}', '{now}'), ('{last}', '{now}');
+             INSERT INTO entitlements VALUES ('{RID}', 'ci', '{now}'), ('{last}', 'ci', '{now}');
+             INSERT INTO services VALUES ('ci', '{did}')"
+            ))
+            .expect("service rows");
+        let (status, headers, body) =
+            send(&harness.router, Method::GET, &service_uri(""), &[], "").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(headers["cache-control"], "no-store");
+        assert_eq!(body, fixture("service-ci.json"));
+        assert!(harness.audit.0.lock().expect("audit lock").is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_unset_service_node_answers_the_unset_fixture() {
+        let harness = harness(Limits::default());
+        let (status, headers, body) =
+            send(&harness.router, Method::GET, &service_uri(""), &[], "").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(headers["cache-control"], "no-store");
+        assert_eq!(body, fixture("service-ci-unset.json"));
+    }
+
+    #[tokio::test]
+    async fn the_ci_service_lists_only_complete_registrations_in_rid_order() {
+        let harness = harness(Limits::default());
+        let rid_b = "rad:z2ugHAgrDmhTWVuS5FjpFfWYGHDcb";
+        let restoring = "rad:z3gqcJUoA1n9HaHKufZs5FCSGazv5";
+        let unverified = "rad:z4V1sjrXqjvFdnCUbxPFqd5p4DtH9";
+        let now = "2026-09-24T12:00:00Z";
+        let ledger = sqlite::open(&harness.site.ledger).expect("ledger");
+        for rid in [RID, rid_b, restoring, unverified] {
+            ledger
+                .execute(format!(
+                    "INSERT INTO repositories VALUES ('{rid}', '{now}');
+                 INSERT INTO entitlements VALUES ('{rid}', 'ci', '{now}')"
+                ))
+                .expect("entitled repository");
+        }
+        ledger.execute(format!(
+            "INSERT INTO pending VALUES ('{restoring}', NULL, '{now}'), ('{unverified}', '{NID}', '{now}')"
+        )).expect("pending registrations");
+        let (status, _, body) = send(&harness.router, Method::GET, &service_uri(""), &[], "").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let mut expected: Vec<Rid> = [RID, rid_b, restoring]
+            .map(|rid| rid.parse().expect("RID"))
+            .into();
+        expected.sort();
+        assert_eq!(body["repositories"], json!(expected));
+    }
+
+    #[tokio::test]
+    async fn only_a_known_service_path_answers() {
+        let harness = harness(Limits::default());
+        for uri in [
+            "/registry/v1/services/pages",
+            "/registry/v1/services/CI",
+            "/registry/v1/services/ci/",
+            "/registry/v1/services",
+            "/registry/v1/services/%FF",
+        ] {
+            let (status, _, body) = send(&harness.router, Method::GET, uri, &[], "").await;
+            assert_error(
+                status,
+                &body,
+                StatusCode::NOT_FOUND,
+                "invalid-request",
+                false,
+            );
+        }
+        let (status, _, body) = send(&harness.router, Method::PUT, &service_uri(""), &[], "").await;
+        assert_error(
+            status,
+            &body,
+            StatusCode::METHOD_NOT_ALLOWED,
+            "invalid-request",
+            false,
+        );
+        for query in ["?x=1", "?="] {
+            let (status, _, body) =
+                send(&harness.router, Method::GET, &service_uri(query), &[], "").await;
+            assert_error(
+                status,
+                &body,
+                StatusCode::BAD_REQUEST,
+                "invalid-request",
+                false,
+            );
+        }
+        let (status, _, body) =
+            send(&harness.router, Method::GET, &service_uri("?"), &[], "").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+
+    #[tokio::test]
+    async fn the_service_shares_the_status_limit() {
+        let harness = harness(Limits {
+            statuses: 0,
+            ..Limits::default()
+        });
+        let (status, _, body) = send(&harness.router, Method::GET, &service_uri(""), &[], "").await;
+        assert_error(status, &body, StatusCode::SERVICE_UNAVAILABLE, "busy", true);
+    }
+
+    #[tokio::test]
+    async fn a_version_1_ledger_answers_migration_pending_until_migrated() {
+        let harness = harness(Limits::default());
+        std::fs::remove_file(&harness.site.ledger).expect("remove ledger");
+        registry_testing::version1_ledger(&harness.site.ledger);
+        for uri in [service_uri(""), status_uri("")] {
+            let (status, headers, body) = send(&harness.router, Method::GET, &uri, &[], "").await;
+            assert_error(
+                status,
+                &body,
+                StatusCode::SERVICE_UNAVAILABLE,
+                "migration-pending",
+                true,
+            );
+            assert_eq!(headers["cache-control"], "no-store");
+        }
+        let header = harness.header(&key(1), Action::Add, RID).await;
+        let (status, _, body) = harness.signed(Method::PUT, &header, &[]).await;
+        assert_error(
+            status,
+            &body,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "migration-pending",
+            true,
+        );
+        let header = harness.header(&key(1), Action::Remove, RID).await;
+        let (status, _, body) = harness.signed(Method::DELETE, &header, &[]).await;
+        assert_error(
+            status,
+            &body,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "migration-pending",
+            true,
+        );
+        let (status, _, _) = send(&harness.router, Method::GET, "/registry", &[], "").await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, _, _) = send(
+            &harness.router,
+            Method::POST,
+            "/registry/v1/challenges",
+            &[],
+            "",
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED);
+        Registry::open_for_migrate(&harness.site.ledger)
+            .expect("ledger for migration")
+            .migrate(&CancellationToken::new())
+            .expect("migrate");
+        let (status, _, body) = send(&harness.router, Method::GET, &service_uri(""), &[], "").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body, fixture("service-ci-unset.json"));
+    }
+
     #[tokio::test]
     async fn challenges_last_sixty_seconds_and_are_never_cached() {
         let harness = harness(Limits::default());
@@ -907,6 +1129,10 @@ mod tests {
 
         use super::ApiError;
         for (error, status) in [
+            (
+                Error::MigrationPending(String::new()),
+                StatusCode::SERVICE_UNAVAILABLE,
+            ),
             (Error::InvalidRid(String::new()), StatusCode::BAD_REQUEST),
             (Error::NotDelegate(String::new()), StatusCode::FORBIDDEN),
             (Error::UnverifiedAdd(String::new()), StatusCode::CONFLICT),
@@ -1731,6 +1957,7 @@ mod tests {
         let harness = harness(Limits::default());
         let repository = format!("/registry/v1/repositories/{RID}");
         for (method, uri) in [
+            (Method::GET, "/registry/v1/services/pages"),
             (Method::GET, "/elsewhere"),
             (Method::PATCH, "/registry/v1/challenges"),
             (Method::PUT, repository.as_str()),
