@@ -419,8 +419,8 @@ rad-artifact show releases/<version> --repo rad:zyT4ocmuv2yx1aT2B9CQVwtVoFzr
 lists the four archives with their weforge.build locations, or the seed's
 next stats run counts the record. The observatory counts every
 `dev.radicle.artifact` object once per repository, with or without a tag or
-artifacts. That is not the same count as `rad-artifact stats`, which hides a
-release that has no artifacts.
+artifacts. `rad-artifact stats` reports the same total, but counts a release
+without artifacts as hidden rather than visible.
 
 ## Deploying the seed
 
@@ -493,71 +493,42 @@ with the next final release.
 ## Backfill
 
 The repository made three releases before it had one version, under package
-tags, and none has a release record. Three records are to be created for
-them, once, on the build host, so that weforge.build counts three before the
-first release under this procedure. The backfill is pending: no record below
-exists yet.
+tags. Each was given a release record afterwards, on the build host on
+2026-11-01, so that weforge.build counts them with the releases made by the
+procedure above:
 
-| Release | Commit | Record |
-| --- | --- | --- |
-| Seed release of 2026-10-12 | `164f260b` | `rad-artifact create 164f260b39c2dddf73fb1634a538b95a7b4c664d --repo rad:zyT4ocmuv2yx1aT2B9CQVwtVoFzr --no-input --json`, against the commit, no tag, no artifacts |
-| Command release of 2026-10-13 | `5a457e1e` | The four archives of 0.1.0, still in `release/artifacts/weforge-0.1.0/` on the build host, checked byte for byte against the copies weforge.build serves, then registered against the commit with their weforge.build URLs |
-| Seed release of 2026-10-14 | `64849807` | `rad-artifact create 64849807f8913c91a32d1e3c1fdd6cf0a5121594 --repo rad:zyT4ocmuv2yx1aT2B9CQVwtVoFzr --no-input --json`, against the commit, no tag, no artifacts |
+| Release | Commit | Record | Artifacts |
+| --- | --- | --- | --- |
+| Seed release of 2026-10-12 | `164f260b` | `690e9d549c387908f42a6c9b05020e8293a2b5ec` | None |
+| Command release of 2026-10-13 | `5a457e1e` | `fdbc8ff4be732d717f8f15640c9fa8e75a789749` | The four archives of 0.1.0, each with its weforge.build URL |
+| Seed release of 2026-10-14 | `64849807` | `c1ee7d3608ce20c4c731b39eb3e8520e859f68be` | None |
 
 Each record is made against its release's commit, not a package tag. A
 release then had a tag per package: two on each seed release's commit
 (`registry-0.1.0` and `observatory-0.1.0`, then `registry-0.1.1` and
 `observatory-0.1.1`) and three on the command release's (`weforge-0.1.0`,
-`weforge-conventions-0.1.0` and `weforge-registry-api-0.1.0`). A release
-record describes the repository's release, which has one record per commit
-and no version, so no package's tag is chosen over the others'. Such a record
-carries its creator's trust only, not a canonical tag's; its creator is a
-delegate, and `rad-artifact show` shows a delegate's records by default. The
-observatory counts it like any other record. `--repo` names the repository,
-so each command runs from any directory, and `--json` prints the new record's
-id and commit.
+`weforge-conventions-0.1.0` and `weforge-registry-api-0.1.0`). Such a release
+had no version of its own to name, so its record names the commit, and no
+package's tag is chosen over the others'. A record made against a commit
+carries its creator's trust only, not a canonical tag's; its creator, babbie,
+is a delegate, and `rad-artifact show` shows a delegate's records by default.
 
-The 0.1.0 archives are registered as `release/register` registers a release,
-against the commit and from the old directory, which the script does not
-read. First check that weforge.build serves each archive's bytes:
+The seed releases published no archives, so their records carry none. The
+0.1.0 archives were registered as `release/register` registers a release, but
+from `release/artifacts/weforge-0.1.0/` on the build host, which the script
+does not read: each archive was first compared byte for byte with the copy at
+`https://weforge.build/releases/weforge/0.1.0/`, then registered against the
+commit with its CID from `rad-artifact cid` and that URL as its location.
 
-```sh
-cd release/artifacts/weforge-0.1.0
-url=https://weforge.build/releases/weforge/0.1.0
-for target in x86_64-unknown-linux-musl aarch64-unknown-linux-musl \
-  x86_64-apple-darwin aarch64-apple-darwin; do
-  name=weforge-0.1.0-$target.tar.gz
-  curl -fsSL "$url/$name" | cmp - "$name" || { echo "STOP: $url/$name differs from $name" >&2; break; }
-done
-```
-
-Do not continue after a `STOP:` line. Then register each archive and its
-location, taking the CID from `rad-artifact cid`. The block stands alone, so
-it runs in a fresh shell:
+To read a record, name its commit:
 
 ```sh
-cd release/artifacts/weforge-0.1.0
-url=https://weforge.build/releases/weforge/0.1.0
-rid=rad:zyT4ocmuv2yx1aT2B9CQVwtVoFzr
-commit=5a457e1e6b045322aeafa5d614a85d6dc770e916
-for target in x86_64-unknown-linux-musl aarch64-unknown-linux-musl \
-  x86_64-apple-darwin aarch64-apple-darwin; do
-  name=weforge-0.1.0-$target.tar.gz
-  cid=$(rad-artifact cid "$name") &&
-    rad-artifact register "$name" --repo "$rid" --revision "$commit" \
-      --name "$name" --json --no-input &&
-    rad-artifact location add --repo "$rid" --cid "$cid" \
-      --revision "$commit" "$url/$name" ||
-    { echo "STOP: registering $name failed" >&2; break; }
-done
-rad-artifact show "$commit" --repo "$rid" --pretty
+rad-artifact show 164f260b39c2dddf73fb1634a538b95a7b4c664d --repo rad:zyT4ocmuv2yx1aT2B9CQVwtVoFzr
 ```
 
-Seed release of 2026-10-12. Record: `<object id>`, created `<date>`
-
-Command release of 2026-10-13. Record: `<object id>`, created `<date>`
-
-Seed release of 2026-10-14. Record: `<object id>`, created `<date>`
+`rad-artifact list` leaves out a release without artifacts unless given
+`--empty`, and `rad-artifact stats` counts one as hidden: here three in all,
+one visible. The observatory counts all three.
 
 ## Field tests
 
