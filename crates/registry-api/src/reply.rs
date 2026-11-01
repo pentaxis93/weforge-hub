@@ -18,7 +18,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::code::ErrorCode;
 use crate::request::Challenge;
-use crate::{NodeId, RepoId};
+use crate::{NodeDid, NodeId, RepoId};
 
 /// The reply to `POST /registry/v1/challenges`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -63,6 +63,17 @@ pub struct Status {
     pub seeding: Option<Seeding>,
     pub delegates: Vec<Delegate>,
     pub url: String,
+}
+
+/// The reply to `GET /registry/v1/services/{service}`: the serving node,
+/// when set, and the entitled repositories whose registration is complete.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Service {
+    pub service: String,
+    #[serde(deserialize_with = "nullable")]
+    pub node: Option<NodeDid>,
+    #[serde(with = "canonical_rids")]
+    pub repositories: Vec<RepoId>,
 }
 
 /// Work the seed has yet to do for the repository; `unverified` while an
@@ -236,6 +247,46 @@ mod canonical_rid {
     }
 }
 
+/// RIDs written and read only in their canonical `rad:z…` form.
+mod canonical_rids {
+    use serde::ser::SerializeSeq as _;
+    use serde::{Deserialize as _, Deserializer, Serialize, Serializer};
+
+    use crate::RepoId;
+
+    pub(super) fn serialize<S: Serializer>(
+        rids: &[RepoId],
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        struct CanonicalRid<'a>(&'a RepoId);
+
+        impl Serialize for CanonicalRid<'_> {
+            fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                serializer.collect_str(self.0)
+            }
+        }
+
+        let mut sequence = serializer.serialize_seq(Some(rids.len()))?;
+        for rid in rids {
+            sequence.serialize_element(&CanonicalRid(rid))?;
+        }
+        sequence.end()
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Vec<RepoId>, D::Error> {
+        Vec::<String>::deserialize(deserializer)?
+            .into_iter()
+            .map(|value| {
+                crate::canonical_rid(&value).ok_or_else(|| {
+                    serde::de::Error::custom("not a canonical repository identifier")
+                })
+            })
+            .collect()
+    }
+}
+
 /// A NID member, written and read only in its canonical `z6Mk…` form.
 mod canonical_nid {
     use serde::{Deserialize as _, Deserializer, Serializer};
@@ -261,12 +312,14 @@ mod tests {
 
     use super::{
         Added, ChallengeReply, Delegate, Discovery, ErrorReply, Pending, Policy, Removed, Scope,
-        Seeding, ServiceAddresses, Status,
+        Seeding, Service, ServiceAddresses, Status,
     };
     use crate::code::ErrorCode;
     use crate::{canonical_nid, canonical_rid};
 
     const RID: &str = "rad:z6k5SHCkrAeE5ZMJiURaLvBkEN3c";
+    const LAST_RID: &str = "rad:zyT4ocmuv2yx1aT2B9CQVwtVoFzr";
+    const DID: &str = "did:key:z6MkiTDW6PdrfSXBWtaCfC6aPt7FrmW1xv8GtYRqGbZ83TWj";
     const NID: &str = "z6MkiTDW6PdrfSXBWtaCfC6aPt7FrmW1xv8GtYRqGbZ83TWj";
     const OID: &str = "0123456789abcdef0123456789abcdef01234567";
     const HEX: &str = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08";
@@ -276,6 +329,10 @@ mod tests {
     }
 
     #[test]
+    #[allow(
+        clippy::too_many_lines,
+        reason = "all reply baselines are checked together"
+    )]
     fn every_reply_serializes_exactly_the_contracts_members_in_order() {
         let rid = canonical_rid(RID).expect("RID");
         let nid = canonical_nid(NID).expect("NID");
@@ -345,6 +402,22 @@ mod tests {
             }),
             "{\"registered\":false,\"added_at\":null,\"pending\":null,\"seeding\":null,\
              \"delegates\":[],\"url\":\"u\"}"
+        );
+        assert_eq!(
+            json(&Service {
+                service: "ci".into(),
+                node: Some(DID.parse().expect("DID")),
+                repositories: vec![rid, canonical_rid(LAST_RID).expect("last RID")],
+            }),
+            include_str!("../tests/v1/service-ci.json").trim_end_matches('\n')
+        );
+        assert_eq!(
+            json(&Service {
+                service: "ci".into(),
+                node: None,
+                repositories: vec![],
+            }),
+            include_str!("../tests/v1/service-ci-unset.json").trim_end_matches('\n')
         );
         assert_eq!(
             json(&ErrorReply::new(ErrorCode::NotDelegate, "no".to_owned())),

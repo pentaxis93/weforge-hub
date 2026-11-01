@@ -16,6 +16,7 @@
 
 mod authorization;
 mod code;
+mod did;
 mod reply;
 mod request;
 mod signature;
@@ -26,9 +27,10 @@ pub use radicle_core::{NodeId, RepoId};
 
 pub use authorization::{Authorization, InvalidAuthorization};
 pub use code::{ErrorCode, ReceivedCode, UnknownCode};
+pub use did::{InvalidNodeDid, NodeDid};
 pub use reply::{
     Added, ChallengeReply, Delegate, Discovery, ErrorDetail, ErrorReply, Pending, Policy, Removed,
-    Scope, Seeding, ServiceAddresses, Status,
+    Scope, Seeding, Service, ServiceAddresses, Status,
 };
 pub use request::{Action, Challenge, InvalidChallenge, signed_text};
 pub use signature::{BadSignature, SignError, sign, verify};
@@ -47,6 +49,9 @@ pub const DISCOVERY_PATH: &str = "/registry";
 /// `WeForge` Pages' name among the discovery document's
 /// [`services`](Discovery::services): the stem of its `.weforge/pages.toml`.
 pub const PAGES: &str = "pages";
+
+/// `WeForge` CI's service name.
+pub const CI: &str = "ci";
 
 /// The SSHSIG namespace every registry signature uses.
 pub const NAMESPACE: &str = "registry-v1@weforge.build";
@@ -72,6 +77,12 @@ pub fn repository_path(rid: &RepoId) -> String {
     format!("{PREFIX}/repositories/{rid}")
 }
 
+/// A service's path: `/registry/v1/services/{service}`.
+#[must_use]
+pub fn service_path(service: &str) -> String {
+    format!("{PREFIX}/services/{service}")
+}
+
 /// `value` as a RID, only in its canonical `rad:z…` form: the bare
 /// multibase form Radicle also parses is refused.
 #[must_use]
@@ -94,7 +105,7 @@ pub fn canonical_nid(value: &str) -> Option<NodeId> {
 
 #[cfg(test)]
 mod tests {
-    use super::{canonical_nid, canonical_rid, challenges_path, repository_path};
+    use super::{CI, canonical_nid, canonical_rid, challenges_path, repository_path, service_path};
 
     const RID: &str = "rad:z6k5SHCkrAeE5ZMJiURaLvBkEN3c";
     const NID: &str = "z6MkiTDW6PdrfSXBWtaCfC6aPt7FrmW1xv8GtYRqGbZ83TWj";
@@ -102,6 +113,7 @@ mod tests {
     #[test]
     fn paths_are_built_under_the_prefix() {
         let rid = canonical_rid(RID).expect("RID");
+        assert_eq!(service_path(CI), "/registry/v1/services/ci");
         assert_eq!(challenges_path(), "/registry/v1/challenges");
         assert_eq!(
             repository_path(&rid),

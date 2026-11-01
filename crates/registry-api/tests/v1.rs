@@ -18,11 +18,13 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use weforge_registry_api::{
     Added, CONTRACT, ChallengeReply, Delegate, Discovery, ErrorCode, ErrorReply, PAGES, Pending,
-    Policy, ReceivedCode, Removed, Scope, Seeding, ServiceAddresses, Status, canonical_nid,
-    canonical_rid,
+    Policy, ReceivedCode, Removed, Scope, Seeding, Service, ServiceAddresses, Status,
+    canonical_nid, canonical_rid,
 };
 
 const RID: &str = "rad:z6k5SHCkrAeE5ZMJiURaLvBkEN3c";
+const LAST_RID: &str = "rad:zyT4ocmuv2yx1aT2B9CQVwtVoFzr";
+const DID: &str = "did:key:z6MkiTDW6PdrfSXBWtaCfC6aPt7FrmW1xv8GtYRqGbZ83TWj";
 const NID: &str = "z6MkiTDW6PdrfSXBWtaCfC6aPt7FrmW1xv8GtYRqGbZ83TWj";
 const OID: &str = "0123456789abcdef0123456789abcdef01234567";
 const HEX: &str = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08";
@@ -36,6 +38,8 @@ const REMOVED_NOTHING: &str = "removed-nothing.json";
 const STATUS_UNREGISTERED: &str = "status-unregistered.json";
 const STATUS_PENDING: &str = "status-pending.json";
 const STATUS_REGISTERED: &str = "status-registered.json";
+const SERVICE_CI: &str = "service-ci.json";
+const SERVICE_CI_UNSET: &str = "service-ci-unset.json";
 const ERROR: &str = "error.json";
 const DISCOVERY: &str = "discovery.json";
 const DISCOVERY_UNSTAMPED: &str = "discovery-unstamped.json";
@@ -56,6 +60,9 @@ const ADDED: &[(&str, &[&str])] = &[
     ("added", &[]),
     ("removed", &[]),
     ("status", &[]),
+    // GET /registry/v1/services/{service} was added within v1; its reply's
+    // members are its baseline and these two files fix it.
+    ("service", &[]),
     ("discovery", &["/services"]),
     ("error", &[]),
 ];
@@ -89,6 +96,8 @@ fn readers() -> Vec<(&'static str, &'static str, Reads)> {
         ("status", STATUS_UNREGISTERED, reads::<Status>),
         ("status", STATUS_PENDING, reads::<Status>),
         ("status", STATUS_REGISTERED, reads::<Status>),
+        ("service", SERVICE_CI, reads::<Service>),
+        ("service", SERVICE_CI_UNSET, reads::<Service>),
         ("discovery", DISCOVERY, reads::<Discovery>),
         ("discovery", DISCOVERY_UNSTAMPED, reads::<Discovery>),
         ("error", ERROR, reads::<ErrorReply<ReceivedCode>>),
@@ -182,6 +191,22 @@ fn the_client_types_read_every_fixture() {
             url: URL.to_owned(),
         }
     );
+    assert_eq!(
+        serde_json::from_str::<Service>(&fixture(SERVICE_CI)).expect("service"),
+        Service {
+            service: "ci".into(),
+            node: Some(DID.parse().expect("DID")),
+            repositories: vec![rid, canonical_rid(LAST_RID).expect("last RID")],
+        }
+    );
+    assert_eq!(
+        serde_json::from_str::<Service>(&fixture(SERVICE_CI_UNSET)).expect("unset service"),
+        Service {
+            service: "ci".into(),
+            node: None,
+            repositories: vec![],
+        }
+    );
     let error: ErrorReply<ReceivedCode> = serde_json::from_str(&fixture(ERROR)).expect("error");
     assert_eq!(error.error.code, ErrorCode::NotDelegate);
     assert!(!error.error.retryable);
@@ -203,10 +228,14 @@ fn the_client_types_read_every_fixture() {
 }
 
 #[test]
+#[allow(
+    clippy::too_many_lines,
+    reason = "all reply baselines are checked together"
+)]
 fn a_server_sends_the_baseline_and_only_declared_additions() {
     let rid = canonical_rid(RID).expect("RID");
     let nid = canonical_nid(NID).expect("NID");
-    let sent: [(&str, &str, Value); 7] = [
+    let sent: [(&str, &str, Value); 9] = [
         (
             "challenge",
             CHALLENGE,
@@ -269,6 +298,24 @@ fn a_server_sends_the_baseline_and_only_declared_additions() {
                 }),
                 delegates: Vec::new(),
                 url: URL.to_owned(),
+            }),
+        ),
+        (
+            "service",
+            SERVICE_CI,
+            serde_json::to_value(Service {
+                service: "ci".into(),
+                node: Some(DID.parse().expect("DID")),
+                repositories: vec![rid, canonical_rid(LAST_RID).expect("last RID")],
+            }),
+        ),
+        (
+            "service",
+            SERVICE_CI_UNSET,
+            serde_json::to_value(Service {
+                service: "ci".into(),
+                node: None,
+                repositories: vec![],
             }),
         ),
         (
@@ -382,6 +429,18 @@ fn closed_enumerations_and_member_types_are_enforced() {
         json!("z6Mk")
     ));
     assert!(refused(STATUS_REGISTERED, "/url", Value::Null));
+    let refused_service = |pointer: &str, replacement: Value| {
+        let mut changed = value(SERVICE_CI);
+        *changed.pointer_mut(pointer).expect("member") = replacement;
+        serde_json::from_value::<Service>(changed).is_err()
+    };
+    assert!(refused_service("/node", json!(NID)));
+    assert!(refused_service("/node", json!("did:key:z6Mk")));
+    assert!(refused_service(
+        "/repositories/0",
+        json!(RID.trim_start_matches("rad:"))
+    ));
+    assert!(refused_service("/service", Value::Null));
     let duplicate = fixture(STATUS_UNREGISTERED).replacen('{', "{\"registered\":true,", 1);
     assert!(serde_json::from_str::<Status>(&duplicate).is_err());
 }
