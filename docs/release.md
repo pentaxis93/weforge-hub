@@ -326,23 +326,16 @@ The macOS archives are built and signed but not run.
 ### 6. Hand off
 
 weforge.build and the seed are operated from weforge-infra
-(`rad:z4UfkCMB1pmskpWMQUutj8yr7aLF3`), where the seed's pins have lived since
-2026-10-22. Open an issue there naming the version, whether it is a candidate,
-its tag and commit, and every file's checksum:
+(`rad:z4UfkCMB1pmskpWMQUutj8yr7aLF3`). Open an issue there naming the
+version, whether it is a candidate, its tag and commit, whether the ARM64
+qualification ran, and the checksum of each of the fifteen files:
 
 ```sh
 (cd release/artifacts/$version && sha256sum -- *)
 ```
 
-The procedure from here on needs a change to weforge-infra: its publisher
-accepting `X.Y.Z-rc.N`, its records naming the tag `releases/<version>`, the
-seed pinned by that tag, and `cargo xtask check-seed --expect
-releases/<version>` run after each deployment. That change is requested and
-must land before the first candidate, `releases/0.2.0-rc.1`, is published.
-
-Requested in weforge-infra issue `b2e159ce60d72fb6da0cf810d5aaf3d4f0b833ef`
-(`rad issue show b2e159ce60d72fb6da0cf810d5aaf3d4f0b833ef --repo
-rad:z4UfkCMB1pmskpWMQUutj8yr7aLF3`).
+Ops takes the release from there by "Publish a weforge release" in
+weforge-infra's `docs/operations.md`, once the tag answers on the seed.
 
 ### 7. Publish
 
@@ -428,12 +421,12 @@ Ops decides when the seed runs a release, final or candidate; nothing obliges
 the seed to run every release. To deploy one, ops builds `registry` and
 `observatory` with Nix from a source archive of the tag, passing its commit
 as `WEFORGE_COMMIT`, pins `releases/<version>` with that commit and the
-checksum of each binary it builds, and deploys them.
+hashes of the source and its dependencies, and deploys them.
 
-On the host, ops checks that each deployed program's `--version` names the
-pinned version and commit. It runs the deployed observatory once through its
-service and checks that the run exited 0 and published a valid stats file
-newer than the deployment. Then, from a Git clone of this repository at the
+In the seed's guest, ops checks that each deployed program's `--version`
+names the pinned version and commit. It runs the deployed observatory once
+through its service and checks that the run exited 0 and published a valid
+stats file newer than the deployment. Then, from a Git clone of this repository at the
 pinned tag, it runs:
 
 ```sh
@@ -441,8 +434,8 @@ cargo xtask check-seed --expect releases/<version>
 ```
 
 If any check fails, ops restores the previous pins, and the fix is a new
-version. Pinning by the release tag and running `check-seed` are part of the
-weforge-infra change requested in [Hand off](#6-hand-off).
+version. "Deploy the seed" in weforge-infra's `docs/operations.md` gives
+these steps.
 
 `cargo xtask check-seed` runs from a Git clone of this repository, such as
 the one at the pinned tag: a source archive has no Git history for it to use.

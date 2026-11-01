@@ -80,8 +80,7 @@ submit a Radicle patch.
 
 A release passes the everyday checks and the native suites before its merge.
 It is then tagged. WeForge's seed runs a release once weforge-infra
-(`rad:z4UfkCMB1pmskpWMQUutj8yr7aLF3`) pins and deploys it.
-[Deploying the seed](release.md#deploying-the-seed) describes the deployment
-going forward: the seed pinned by the release tag `releases/<version>` and
-checked with `cargo xtask check-seed`. Both wait on the change to weforge-infra
-requested in [Hand off](release.md#6-hand-off).
+(`rad:z4UfkCMB1pmskpWMQUutj8yr7aLF3`) pins it by its release tag
+`releases/<version>`, deploys it and checks it with
+`cargo xtask check-seed --expect`, as
+[Deploying the seed](release.md#deploying-the-seed) describes.
