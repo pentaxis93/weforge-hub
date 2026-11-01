@@ -10,6 +10,22 @@ raises the minor version and any other change the patch version.
 
 Not yet released.
 
+- Registry ledger version 2 adds `entitlements` and `services`.
+  `registry migrate` explicitly moves a version-1 ledger to version 2 in
+  one transaction under the reconcile lock, and succeeds without change on
+  version 2 without needing the lock.
+- `registry entitle` and `registry revoke` grant and revoke a repository's
+  service entitlement; `registry service set` records the service node's
+  `did:key:` DID. `ci` is the service name.
+- `GET /registry/v1/services/{service}`, added within v1, reports the node
+  and entitled repositories whose registration is complete, in RID order.
+  `service-ci.json` and `service-ci-unset.json` fix its reply baseline.
+- Registry codes gain `invalid-service`, `unregistered` and retryable
+  `migration-pending`. `registry serve` starts on a ledger awaiting migration
+  and answers requests that open it with `503 migration-pending`.
+- `weforge-registry-api` gains `CI`, `service_path`, `NodeDid` and `Service`
+  for the service endpoint and its canonical node DID.
+
 - One version for the repository, in the root manifest and inherited by
   every crate. A release is one signed tag `releases/<version>`; a release
   candidate is `X.Y.Z-rc.N`, tagged, built and published under its version

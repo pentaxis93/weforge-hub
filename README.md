@@ -84,7 +84,7 @@ interface their [contracts](contracts/) define.
 | --- | --- |
 | [`weforge`](crates/weforge/) | The `weforge` command, which adds a project to WeForge through Git, Radicle and registration, and reports how WeForge sees it. |
 | [`seed-radicle`](crates/seed-radicle/) | Shared library for reading Radicle storage and policies, running native actions, and checking storage safety. |
-| [`registry-core`](crates/registry-core/) | The registry's domain library: the ledger, add and remove, reconciliation, and status verification. |
+| [`registry-core`](crates/registry-core/) | The registry's domain library: the ledger and its migration, add and remove, entitlements and service nodes, reconciliation, and status verification. |
 | [`registry`](crates/registry/) | The `registry` program: admin commands with JSON envelopes, and `registry serve`, the HTTPS interface for delegates' signed add and remove requests. |
 | [`weforge-registry-api`](crates/registry-api/) | The registry API contract in Rust: its wire types, signed requests and evolution rules, shared by `registry serve` and the `weforge` client. |
 | [`weforge-status-api`](crates/status-api/) | The service status document in Rust: what a WeForge service reports about a repository, written by the service and read by `weforge status`. |

@@ -1,15 +1,16 @@
 # Registry API contract
 
 The registry API is WeForge's public interface for registering a repository
-and removing it again. A current delegate of the repository proves who they are
-by signing a one-time challenge with their Radicle Ed25519 key. `registry
-serve` verifies that signature and records the request in the registry's
-ledger. The registry's worker then fetches and verifies the repository, or
-unseeds it and deletes its storage.
+and removing it again, and for reading service nodes and entitlements. A
+current delegate of the repository proves who they are by signing a one-time
+challenge with their Radicle Ed25519 key. `registry serve` verifies that
+signature and records the request in the registry's ledger. The registry's
+worker then fetches and verifies the repository, or unseeds it and deletes
+its storage.
 
 This contract binds servers and clients. The [registry contract](registry.md)
-defines the ledger, the add and remove operations the API calls, and the
-status fields it returns. The [`weforge-registry-api`](../crates/registry-api/)
+defines the ledger, the operations the API calls, and the status and service
+fields it returns. The [`weforge-registry-api`](../crates/registry-api/)
 crate implements this contract's constants, paths, signed text,
 `Authorization` header, signatures, reply bodies and codes, for `registry
 serve` and the `weforge` client alike.
@@ -79,11 +80,12 @@ profile, so it answers while they cannot be read.
 | `PUT /registry/v1/repositories/{rid}` | signed | Add the repository. |
 | `DELETE /registry/v1/repositories/{rid}` | signed | Remove the repository. |
 | `GET /registry/v1/repositories/{rid}` | none | Report the repository's status. |
+| `GET /registry/v1/services/{service}` | none | Report the service's node and entitled repositories. Added within v1. |
 
 `{rid}` is the canonical `rad:z…` RID; a percent-encoded colon is decoded
 first. Every other path answers `404` and every other method `405`, both with
-`invalid-request`. Requests other than status have no body; a non-empty body
-is `invalid-request`.
+`invalid-request`. Challenge, add and remove requests have no body; a
+non-empty body is `invalid-request`.
 
 ### Issue a challenge
 
@@ -157,8 +159,29 @@ Explorer origin and defaults to `https://<host>`. WeForge's is
 `https://weforge.build/nodes/seed.weforge.build/<rid>`.
 
 Status takes no query; a request with a non-empty query is `invalid-request`.
-At most 32 status requests run at once; beyond that the answer is
-`503 busy`.
+Status and service reads share at most 32 concurrent slots; beyond that the
+answer is `503 busy`.
+
+### Services endpoint
+
+`GET /registry/v1/services/{service}` answers `200` for `ci` with:
+
+```json
+{"service":"ci","node":"did:key:z6MkiTDW6PdrfSXBWtaCfC6aPt7FrmW1xv8GtYRqGbZ83TWj","repositories":["rad:z6k5SHCkrAeE5ZMJiURaLvBkEN3c","rad:zyT4ocmuv2yx1aT2B9CQVwtVoFzr"]}
+```
+
+`node` is always present: a `did:key:` string carrying a canonical NID, or
+null when unset. `repositories` lists the entitled RIDs whose registration
+is complete, in RID order: the `Rid` type's own ordering by the identifier's
+bytes. This differs from text order when two RIDs encode to different
+lengths. The list is empty when none qualifies.
+
+A `{service}` other than the known name `ci` is `404 invalid-request`.
+A non-empty query is `invalid-request`, and any other method is
+`405 invalid-request`, as for status. The response carries
+`Cache-Control: no-store`. Service reads share status's 32 concurrency slots
+and answer `503 busy` when those slots are occupied. Each request opens the
+existing ledger through a read-only connection.
 
 ## Signed requests
 
@@ -240,7 +263,7 @@ on the HTTP status for a code they do not know, and on `retryable`.
 | 403 | `not-delegate` | no |
 | 404, 405 | `invalid-request` | no |
 | 409 | `unverified-add`, `reconciliation-pending` | yes |
-| 503 | `busy`, and every other retryable registry contract code | yes |
+| 503 | `busy`, `migration-pending` and every other retryable registry contract code | yes |
 | 500 | every other non-retryable registry contract code | no |
 
 A code in its own row takes that row's status. A `401` also carries
@@ -266,7 +289,9 @@ so the contract evolves within `/registry/v1` only in ways that break neither:
 - **Added endpoints.** An endpoint added within `/registry/v1` is marked as
   added in the endpoint table. A server that predates it answers `404`, and a
   client that requests it accepts that. Its reply's members arrived with it
-  and are its baseline. None has been added so far.
+  and are its baseline. `GET /registry/v1/services/{service}` is added
+  within v1; its three reply members, `service`, `node` and `repositories`,
+  are its baseline, fixed in `service-ci.json` and `service-ci-unset.json`.
 - **Codes are open.** `error.code` is an open value space, and a server may
   add codes within `/registry/v1`. A client acts on an unknown error code by
   its HTTP status and `retryable`.
@@ -289,6 +314,7 @@ baseline. The rest of the contract is held by these tests:
 | The signature and its interoperation with `ssh-keygen` | `signature.rs`'s tests; `tests/ssh_keygen.rs` |
 | The `Authorization` header's grammar and limit | `authorization.rs`'s tests |
 | Each code's HTTP status and retryability, and unknown codes | `code.rs`'s tests; `v1.rs`'s `an_unknown_error_code_is_kept` |
+| The service reply, with a node and with an unset node | `v1/service-ci.json`, `v1/service-ci-unset.json` and `v1.rs` |
 | Each reply's members and their order | `reply.rs`: `every_reply_serializes_exactly_the_contracts_members_in_order` |
 | Paths, methods, statuses, bodies and `Cache-Control` as served | the registry's `src/http/api.rs` tests and `tests/http.rs` |
 | The client against the server's own router | `crates/weforge/tests/registry_contract.rs` |
@@ -327,7 +353,13 @@ request and `via` says which path it came through.
 registry --ledger PATH --rad-home PROFILE serve --listen ADDR --public-host HOST [--explorer-url URL] [--pages-status-url URL]
 ```
 
-Every path is explicit; `RAD_HOME` is ignored. The ledger must already exist,
+Every path is explicit; `RAD_HOME` is ignored. The ledger must already exist.
+A version-1 ledger awaiting `registry migrate` is the one ledger error the
+service starts through: it writes `registry-listening` and answers every
+request that opens the ledger with `503 migration-pending` until the
+operator migrates. Discovery and challenges remain available. Every other
+ledger error stops it before it listens.
+
 `PROFILE` must be a directory, and `HOST` must be a lowercase hostname.
 `--explorer-url` is the Explorer origin for status links: exactly `https://`
 and a lowercase hostname, with no port, path (not even `/`), query or

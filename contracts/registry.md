@@ -6,9 +6,10 @@ authoritative. The seed's native seeding policies and repository storage are
 effects derived only from the ledger; they are never consulted to decide which
 repositories are registered.
 
-The library is a local operation boundary. Its caller authenticates a signed
-request and supplies the signer's canonical NID. Neither the library nor the
-CLI verifies SSH signatures, challenges, certificates, or HTTP requests.
+The library is a local operation boundary. For add and remove, its caller
+authenticates a signed request and supplies the signer's canonical NID.
+Neither the library nor the CLI verifies SSH signatures, challenges,
+certificates, or HTTP requests.
 Treating the signer NID as authenticated is a caller precondition, not a claim
 made by this interface. The program's `serve` command is the public interface
 that authenticates delegates, as the [registry API contract](registry-api.md)
@@ -19,20 +20,42 @@ defines.
 [`registry-core`](../crates/registry-core/src/lib.rs) exposes typed operations;
 the CLI owns JSON envelopes, journaling, and exit statuses.
 
-- `Registry::open` opens the version-1 ledger, initializing an empty database.
+- `Registry::open` opens the version-2 ledger, initializing an empty database.
   `Registry::open_existing` opens an existing ledger through a read-only
-  connection and never creates, initializes, or configures it; a missing file
+  connection and preserves the stored ledger and its schema; a missing file
   is `ledger-failed`. The CLI's status uses it, `work` uses it to refuse a
   missing ledger, and `registry serve` opens the ledger with it for every add,
-  remove, and status request. A registry opened this way still writes: add and
-  remove use their own short transactions. `open_for_reconcile` acquires the
-  reconcile lock before opening the ledger and returns `Ok(None)` when the lock
-  is held. `open_for_import` also locks first, but contention is
-  `lock-failed`. These constructors let callers preserve the CLI's ordering.
+  remove, status, and service request. A registry opened this way still writes:
+  add and remove use their own short transactions. `open_for_reconcile`
+  acquires the reconcile lock before opening the ledger and returns
+  `Ok(None)` when the lock is held. `open_for_import` also locks first, but
+  contention is `lock-failed`. A version-1 ledger with its exact layout is
+  `migration-pending` from these constructors once the lock, if any, is
+  acquired. `open_for_migrate` opens an existing ledger without the version
+  check, for `migrate(cancellation)`, and never creates the ledger or its
+  lock file: a missing ledger is `ledger-failed`, an exact version 1 is
+  opened under the lock (`lock-failed` when held), version 2 needs no lock,
+  and any other layout is the open error. `migrate` returns whether the call
+  moved the ledger to version 2.
 - `parse_rid` accepts only the canonical `rad:z…` RID and `parse_nid` only the
   canonical `z6Mk…` NID. Every other string, including the bare multibase RID
   and `did:key:` NID that Radicle's own parsers accept, is `invalid-rid` or
   `invalid-nid`.
+- `Service` is a closed enum with the single name `ci`; `FromStr` refuses
+  every other name as `invalid-service`. `NodeDid` holds `did:key:` followed
+  by a canonical NID, refuses any other form as `invalid-nid`, and prints
+  the DID as stored.
+- `entitle(rid, service, cancellation)` returns `Entitled`: `Granted` when
+  the call inserted the entitlement, or `AlreadyEntitled` when it existed.
+  A RID without a `repositories` row is `unregistered`; a pending
+  registration may be entitled.
+- `revoke(rid, service, cancellation)` returns `Revoked`: `Revoked` when it
+  deleted an entitlement, or `NotEntitled` when none existed, including
+  for a RID the registry does not hold.
+- `set_service_node(service, node, cancellation)` returns whether the stored
+  node changed. `service(service)` returns `ServiceStatus`: the node or
+  null, and the entitled RIDs whose registration is complete, in RID order,
+  through a read-only connection.
 - `Registration` is the state of a repository's registration, and the only
   place the library decides it. `Unregistered`: the registry holds nothing for
   the repository. `Pending`: an add awaits verification; it carries the
@@ -141,6 +164,10 @@ registry --ledger PATH --rad-home PROFILE [--rad RAD] remove RID --signer NID [-
 registry --ledger PATH --rad-home PROFILE [--rad RAD] status RID [--public-host HOST [--explorer-url URL]]
 registry --ledger PATH --rad-home PROFILE [--rad RAD] reconcile|restore|work [--timeout SECONDS]
 registry --ledger PATH --rad-home PROFILE import
+registry --ledger PATH --rad-home PROFILE [--rad RAD] entitle RID SERVICE
+registry --ledger PATH --rad-home PROFILE [--rad RAD] revoke RID SERVICE
+registry --ledger PATH --rad-home PROFILE [--rad RAD] service set SERVICE --node DID
+registry --ledger PATH --rad-home PROFILE migrate
 registry --ledger PATH --rad-home PROFILE serve --listen ADDR --public-host HOST [--explorer-url URL]
 ```
 
@@ -166,8 +193,9 @@ Diagnostics go to stderr. Exit status is 0 for success (including a busy
 reconciler and work left for retry), 1 for an operational, native, ledger, or
 storage failure, and 2 for invalid input. The
 [program conventions](conventions.md) give what the program shares with the
-others. `add`, `remove`, `status`, `import`, `reconcile` and `restore` are
-commands in their sense, and `work` and `serve` are services.
+others. `add`, `remove`, `status`, `import`, `reconcile`, `restore`,
+`entitle`, `revoke`, `service set` and `migrate` are commands in their sense,
+and `work` and `serve` are services.
 
 SIGINT and SIGTERM interrupt a command alike. It cancels the current step,
 kills its child process group, writes its envelope with the `interrupted`
@@ -194,8 +222,8 @@ without an envelope.
 
 ## Ledger
 
-The operator supplies one SQLite path outside the Radicle profile. Version 1 is
-exactly:
+The operator supplies one SQLite path outside the Radicle profile. Version 2
+contains exactly these four tables; version 1 contains the first two:
 
 ```sql
 CREATE TABLE repositories (
@@ -208,27 +236,45 @@ CREATE TABLE pending (
   requested_by  TEXT,
   requested_at  TEXT NOT NULL
 );
+
+CREATE TABLE entitlements (
+  rid         TEXT NOT NULL REFERENCES repositories(rid) ON DELETE CASCADE,
+  service     TEXT NOT NULL,
+  granted_at  TEXT NOT NULL,
+  PRIMARY KEY (rid, service)
+);
+
+CREATE TABLE services (
+  service  TEXT NOT NULL PRIMARY KEY,
+  node     TEXT NOT NULL
+);
 ```
 
-The schema version is `PRAGMA user_version = 1`. Opening an empty database
-creates version 1; future implementations migrate older supported versions
-forward in one transaction. Open validates only the version, exact table set,
-and exact column layouts; it does not run an exhaustive row audit. A newer
-version or changed schema is `unsupported-schema` or `corrupt-state`. Each
-operation validates the RID, NID, and timestamps of a row when it selects or
-affects that row, and refuses a malformed selected row as `corrupt-state`
-without silently repairing it. Reconcile validates only its selected pending
-rows and their joined repository rows, so an empty reconcile does not read
-unrelated repository rows. Status, remove, import, and restore likewise
-validate the rows they select or affect. SQLite uses rollback journaling,
-`synchronous=FULL`, parameterized queries, and a busy timeout no greater than
-five seconds. No transaction remains open over a native or Git command.
-Add, remove, and restore marking use short `BEGIN IMMEDIATE` transactions
-without taking the reconciliation lock; only `reconcile`, `work`, and import,
-an operator migration step, hold that lock (see below). The reconciler settles
-only the exact pending generation it observed: it deletes with `rid`,
-`requested_by IS`, and `requested_at` all matching. A changed row remains for
-the next run and produces retryable `superseded` pending work. If a same-signer
+The schema version is `PRAGMA user_version = 2`. Opening an empty database
+creates version 2. Every connection runs `PRAGMA foreign_keys = ON` before
+any transaction and reads it back to confirm enforcement. Removal and
+rejection drop entitlements through the foreign key's `ON DELETE CASCADE`
+in the transaction that deletes the repository row.
+
+Validation on open runs its reads inside one transaction and accepts exactly
+version 2 with the four tables, their exact column layouts and the foreign
+key read through `PRAGMA foreign_key_list(entitlements)`. Version 1 with its
+exact two-table layout is `migration-pending`; any other version is
+`unsupported-schema`, and a known version with another layout is
+`corrupt-state`. Row validation happens when an operation selects or affects
+a row: malformed RIDs, NIDs and timestamps are `corrupt-state`. Reconcile
+validates only its selected pending rows and their joined repository rows,
+so an empty reconcile does not read unrelated repository rows. Status,
+remove, import, and restore likewise validate the rows they select or affect.
+SQLite uses rollback journaling, `synchronous=FULL`, parameterized queries,
+and a busy timeout no greater than five seconds. No transaction remains open
+over a native or Git command. Add, remove, entitle, revoke, service-node
+changes and restore marking use short `BEGIN IMMEDIATE` transactions without
+taking the reconciliation lock; `reconcile`, `work`, `import` and the
+migration of a version-1 ledger hold that lock (see below). The reconciler settles only the exact pending
+generation it observed: it deletes with `rid`, `requested_by IS`, and
+`requested_at` all matching. A changed row remains for the next run and
+produces retryable `superseded` pending work. If a same-signer
 re-add would otherwise reproduce the same tuple within one-second timestamp
 precision, its `requested_at` advances by one second to remain a distinct
 generation.
@@ -289,6 +335,31 @@ command. It is the registry's audit line, as the
 `cli` and `client` and `user_agent` null; a parser rejection has null `rid` and
 `signer_nid`. This is the operation's audit record and contains no signature
 claim.
+
+## Entitlements and services
+
+`entitle` and `revoke` validate the RID and service before opening an existing
+ledger; `service set` validates the service and node DID before doing so.
+These operator commands rely on the caller's authorization and write only
+the ledger, with no audit line or native effect.
+
+Entitle checks for the repository row and inserts the entitlement in one
+`BEGIN IMMEDIATE` transaction. A registration pending verification may be
+entitled; a RID without a repository row fails with `unregistered`. Repeating
+an entitlement preserves its `granted_at` time and reports no change. Revoke
+reports whether it deleted an entitlement; absence succeeds without change,
+including for a RID the registry does not hold.
+
+`service set` reads the current node and upserts it in one transaction. It
+reports whether the stored node changed, so setting the same DID again
+succeeds without change. An absent service row represents an unset node;
+setting another DID rotates the node. `ci` is the only service name.
+
+The service read returns the node or null and the entitled repositories whose
+registration is complete. It sorts RIDs by the `Rid` type's ordering, by the
+identifier's bytes; text order can differ when encodings have different
+lengths. Selected `granted_at`, `service` and `node` values are validated;
+a malformed value is `corrupt-state`.
 
 ## Reconciliation and restore
 
@@ -461,6 +532,26 @@ the ledger transaction; native policy state is not ledger state, so it is never
 `corrupt-state`. The profile must be dedicated to the registry so another
 policy writer does not compete with its ledger.
 
+## Migration
+
+`migrate` opens an existing ledger and inspects its layout. On an exact
+version 1 it takes the reconcile lock, returning retryable `lock-failed` when
+it is held, so no settlement interleaves with the migration; then, in one
+`BEGIN IMMEDIATE` transaction, it validates the version-1 layout again,
+creates `entitlements` and `services`, and sets `user_version` to 2. On
+version 2 it validates the layout and succeeds without change, without the
+lock, so it confirms a migrated ledger while `work` holds the lock for as
+long as it runs. Any other layout is the open error. A missing ledger is
+`ledger-failed`; this command never creates one or its lock file.
+
+Between deployment and migration, commands that open the version-1 ledger
+and both services encounter `migration-pending`. `serve` starts through
+this error and answers requests that open the ledger with
+`503 migration-pending`; discovery and challenges remain available. `work`
+is refused with exit 1 before it touches the reconcile lock, so it leaves the
+lock available to `migrate`; its unit restarts it after migration. Only an
+explicit `registry migrate` moves the ledger to version 2.
+
 ## Storage checks
 
 Storage checks reject symlinks at `storage`, the RID directory, or anywhere
@@ -497,6 +588,24 @@ of add and remove reports such a run the same way.
   `rejected`.
 - Import: `command`, `ok`, `rid` (null), `imported`, `skipped`, `pending`,
   `error`.
+- Entitle: `command` (`entitle`), `ok`, `rid`, `service`, `entitled`,
+  `error`. `entitled` reports whether this call recorded the entitlement.
+- Revoke: `command` (`revoke`), `ok`, `rid`, `service`, `revoked`, `error`.
+  `revoked` reports whether this call deleted the entitlement.
+- Service set: `command` (`service-set`), `ok`, `rid` (null), `service`,
+  `node`, `set`, `error`. `set` reports whether the stored node changed.
+- Migrate: `command` (`migrate`), `ok`, `rid` (null), `version`, `migrated`,
+  `error`. `version` is the ledger version after success; `migrated` reports
+  whether this call moved it.
+
+For entitle and revoke, `rid` is echoed as the command line gave it, as add
+and remove echo it, so an invalid RID appears as given. `service` and `node`
+are echoed when valid and null when invalid or when validation never reached
+them. On failure, `entitled`, `revoked`, `set` and `migrated` are false, and
+`version` is null. A clap parse failure uses the named command's envelope,
+with null `rid`, `service` and `node` wherever those members occur. The
+command word `service`, with or without `set`, uses the `service-set`
+envelope.
 
 Outcome actions are `add`, `restore`, or `remove`. Results are `verified`,
 `policy-set`, `removed`, `rejected`, or `pending`.
@@ -507,7 +616,11 @@ No error code outside this table is emitted.
 
 | Code | Exit | Retryable | Meaning |
 | --- | ---: | :---: | --- |
-| `invalid-option`, `invalid-input`, `invalid-json`, `invalid-schema`, `invalid-rid`, `invalid-nid`, `invalid-host` | 2 | no | Caller input is malformed or inconsistent. |
+| `invalid-option`, `invalid-input`, `invalid-json`, `invalid-schema`, `invalid-rid`, `invalid-host` | 2 | no | Caller input is malformed or inconsistent. |
+| `invalid-nid` | 2 | no | The signer is not a canonical NID, or `--node` is not a `did:key:` followed by a canonical NID. |
+| `invalid-service` | 2 | no | The service name is not one the registry knows. |
+| `unregistered` | 1 | no | The registry holds nothing for the repository, so it cannot be entitled. |
+| `migration-pending` | 1 | yes | The ledger is an older version this program supports only after `migrate`. |
 | `unsupported-schema`, `corrupt-state` | 1 | no | Ledger schema/version or stored content is unsupported or corrupt. |
 | `ledger-contention`, `ledger-failed`, `lock-failed` | 1 | yes | Ledger or reconcile lock storage could not be used safely. |
 | `unverified-add`, `reconciliation-pending` | 1 | yes | Remove must wait for a pending add's verification or another pending effect; an add must wait for another signer's pending add. |

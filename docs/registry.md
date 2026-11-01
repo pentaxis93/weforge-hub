@@ -288,6 +288,58 @@ before retrying. The
 [contract's closed errors](../contracts/registry.md#closed-errors) define the
 exit status and retryability of each error.
 
+## Entitle repositories to a service
+
+The operator records which repositories a service may serve and the key of
+its node in the seed's registry. `ci` names WeForge CI. These commands use an
+existing ledger and write one compact JSON result to stdout, with no audit
+line; the operator authorizes each change on the host.
+
+Entitle a repository the registry holds, using its RID:
+
+```sh
+sudo -u seed /usr/local/libexec/weforge-seed/registry \
+  --ledger /var/lib/weforge-seed/ledger/registry.sqlite3 \
+  --rad-home /var/lib/radicle \
+  entitle rad:z6k5SHCkrAeE5ZMJiURaLvBkEN3c ci
+```
+
+`entitled: true` means this call recorded the entitlement; repeating it
+reports `entitled: false` and preserves the grant time. Entitling is possible
+while registration is pending, and the service endpoint lists the repository
+once the seed verifies it. An absent repository is `unregistered`. Removing
+or rejecting a repository drops its entitlements; adding it again requires a
+new entitlement.
+
+Revoke that entitlement with:
+
+```sh
+sudo -u seed /usr/local/libexec/weforge-seed/registry \
+  --ledger /var/lib/weforge-seed/ledger/registry.sqlite3 \
+  --rad-home /var/lib/radicle \
+  revoke rad:z6k5SHCkrAeE5ZMJiURaLvBkEN3c ci
+```
+
+`revoked: true` means this call deleted the entitlement. An absent entitlement
+succeeds with `revoked: false`, including for an absent repository.
+
+Set the CI node to its `did:key:` DID; the example illustrates the form,
+so substitute the CI node's key:
+
+```sh
+sudo -u seed /usr/local/libexec/weforge-seed/registry \
+  --ledger /var/lib/weforge-seed/ledger/registry.sqlite3 \
+  --rad-home /var/lib/radicle \
+  service set ci --node did:key:z6MkiTDW6PdrfSXBWtaCfC6aPt7FrmW1xv8GtYRqGbZ83TWj
+```
+
+`set: true` means the stored node changed; repeating the same DID succeeds
+with `set: false`. Before a node is set, the endpoint reports `node: null`.
+The CI guest's poller reads `GET /registry/v1/services/ci` to learn WeForge's
+CI node and the repositories it may serve. The seed's registry is the
+authority for that key and those entitlements; a repository's own key list
+cannot grant them.
+
 ## Reconcile and inspect
 
 Run pending work directly with a fresh 180-second budget for each RID:
@@ -373,17 +425,17 @@ journalctl --since YYYY-MM-DD | grep -E 'registry-request|seed-list-request'
 ```
 
 There are no automated limits beyond bounded concurrency: at most four adds
-or removes and 32 status checks run at once, and 10,000 challenges can be
-outstanding. Requests beyond those bounds are answered `503 busy` at once. Watch
-these lines and the disk for abuse.
+or removes and a shared pool of 32 status or service reads run at once, and
+10,000 challenges can be outstanding. Requests beyond those bounds are
+answered `503 busy` at once. Watch these lines and the disk for abuse.
 
 ## Back up and restore
 
 Back up the ledger with SQLite's online `.backup` command, using the `sqlite3`
 CLI or an equivalent SQLite backup API. Keep backups outside the Radicle
 profile. A backup of the ledger preserves which repositories are registered
-and the pending work; the profile's keys and node configuration need their own
-backup.
+and the pending work, entitlements and service node; the profile's keys and
+node configuration need their own backup.
 
 To recover a lost profile, restore the ledger, initialize or recover the node
 with its peer configuration, and start it. Then mark complete registrations
@@ -464,6 +516,51 @@ sudo systemctl daemon-reload
 sudo systemctl try-restart weforge-seed-worker.service weforge-seed-registry.service
 ```
 
+When upgrading a version-1 ledger to version 2, the order is install,
+restart the services, migrate, then confirm. Between the restart and
+migration, both services encounter `migration-pending` for about a minute:
+the registry service answers requests that open the ledger with
+`503 migration-pending`, while discovery and challenges remain available;
+the worker exits 1 before touching the reconcile lock, and its unit restarts
+it after 60 seconds. An observatory timer run during this window exits 1
+and leaves the published file in place; its next run after migration can
+publish normally.
+
+Before running `registry migrate`, back up the ledger as
+[Back up and restore](#back-up-and-restore) describes. Until migration,
+rolling back means reinstalling the previous release and restarting the
+services. After migration, that release refuses the version-2 ledger with
+`unsupported-schema`, stopping both services, so rollback also requires
+restoring the backup; any ledger changes since the backup, including
+entitlements and the service node, are lost.
+
+Run the migration with the new binary:
+
+```sh
+sudo -u seed /usr/local/libexec/weforge-seed/registry \
+  --ledger /var/lib/weforge-seed/ledger/registry.sqlite3 \
+  --rad-home /var/lib/radicle migrate
+```
+
+Success reports `version: 2`; `migrated` is true when this call moved the
+ledger and false when it was already at version 2, which it reports even
+while the worker runs. Migrating a version-1 ledger needs the reconcile lock:
+if a reconciler holds it, such as a worker the restart did not reach, the
+command reports retryable `lock-failed`; restart the worker, or wait for a
+one-shot reconcile to finish, and run it again. Confirm the ledger and public
+service reply:
+
+```sh
+sudo -u seed /usr/local/libexec/weforge-seed/registry \
+  --ledger /var/lib/weforge-seed/ledger/registry.sqlite3 \
+  --rad-home /var/lib/radicle \
+  status rad:z6k5SHCkrAeE5ZMJiURaLvBkEN3c
+curl -sS https://seed.weforge.build/registry/v1/services/ci
+```
+
+Status reports the repository's registration; the service reply reports the
+node or null and the entitled repositories with complete registrations.
+
 A command such as `registry status` runs the new binary as soon as it is
 installed. Restarting the worker interrupts the row it is working on; the row
 stays pending and the restarted worker takes it up again. Restarting the
@@ -510,9 +607,9 @@ registry: it gives the reason on stderr, prints no summary and exits 2.
 ## Upgrade from the seed-list names
 
 Before the registry had its name, the program was two binaries, `seed-list`
-and `seed-registry`, and the ledger was `seed-list.sqlite3`. The ledger's
-schema is unchanged; only its file name changes, so every service that opens
-it stops while it is renamed. A host running those names moves over once.
+and `seed-registry`, and the ledger was `seed-list.sqlite3`. Rename that
+ledger while every service that opens it is stopped, then follow the
+version-1 migration in [Upgrade](#upgrade) after starting the new services.
 
 Install `registry` as in [Install](#install), and review both example units'
 paths, public host and Explorer against the host. A host that publishes
@@ -571,9 +668,11 @@ sudo systemctl start weforge-seed-registry.service
 journalctl -u weforge-seed-registry.service -n 5
 ```
 
-The `registry-listening` line shows that the service opened the renamed
-ledger; a unit that still names the old file fails to start instead, and its
-journal names the path it could not use.
+The `registry-listening` line shows that the service found the renamed
+ledger, including one awaiting migration. Run `registry migrate` and the
+confirmation commands in [Upgrade](#upgrade) before restarting observatory
+timers. A unit that still names the old file fails to start, and its journal
+names the path it could not use.
 
 On a host that publishes observatory views, install the observatory's service
 unit, which names the renamed ledger, and start its timers again:
