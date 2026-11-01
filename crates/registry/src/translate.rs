@@ -43,6 +43,9 @@ pub const fn error_code(code: ErrorCode) -> api::ErrorCode {
         ErrorCode::StorageFailed => api::ErrorCode::StorageFailed,
         ErrorCode::OperationFailed => api::ErrorCode::OperationFailed,
         ErrorCode::Interrupted => api::ErrorCode::Interrupted,
+        ErrorCode::InvalidService => api::ErrorCode::InvalidService,
+        ErrorCode::Unregistered => api::ErrorCode::Unregistered,
+        ErrorCode::MigrationPending => api::ErrorCode::MigrationPending,
     }
 }
 
@@ -360,6 +363,9 @@ mod tests {
             Error::StorageFailed(message()),
             Error::OperationFailed(message()),
             Error::Interrupted(message()),
+            Error::InvalidService(message()),
+            Error::Unregistered(message()),
+            Error::MigrationPending(message()),
         ]
     }
 

@@ -16,7 +16,8 @@ mod worker;
 
 pub use error::{Error, ErrorCode};
 pub use model::{
-    DeregistrationCause, ExplorerUrl, Host, PublicUrl, Registration, parse_nid, parse_rid,
+    DeregistrationCause, ExplorerUrl, Host, NodeDid, PublicUrl, Registration, Service, parse_nid,
+    parse_rid,
 };
 pub(crate) use model::{Request, Step};
 pub use operations::{
@@ -49,8 +50,8 @@ mod tests {
     use std::str::FromStr as _;
 
     use super::{
-        DeregistrationCause, Error, ErrorCode, ExplorerUrl, Host, PublicUrl, Registration, Request,
-        Step, Timestamp, parse_nid, parse_rid,
+        DeregistrationCause, Error, ErrorCode, ExplorerUrl, Host, NodeDid, PublicUrl, Registration,
+        Request, Service, Step, Timestamp, parse_nid, parse_rid,
     };
     use seed_radicle::{Nid, Rid};
 
@@ -72,12 +73,61 @@ mod tests {
                 false,
             ),
             (Error::Interrupted("stop".to_owned()), "interrupted", true),
+            (
+                Error::InvalidService("x".to_owned()),
+                "invalid-service",
+                false,
+            ),
+            (Error::Unregistered("x".to_owned()), "unregistered", false),
+            (
+                Error::MigrationPending("x".to_owned()),
+                "migration-pending",
+                true,
+            ),
         ];
         for (error, code, retryable) in cases {
             assert_eq!(error.code().as_str(), code);
             assert_eq!(error.retryable(), retryable);
         }
         assert_eq!(ErrorCode::Superseded.as_str(), "superseded");
+    }
+
+    #[test]
+    fn service_names_are_closed() {
+        assert_eq!(Service::from_str("ci").unwrap(), Service::Ci);
+        assert_eq!(Service::Ci.as_str(), "ci");
+        assert_eq!(Service::Ci.to_string(), "ci");
+        for value in ["", "CI", "pages", " ci", "ci ", "ci\n"] {
+            assert_eq!(
+                Service::from_str(value).map_err(|error| error.code()),
+                Err(ErrorCode::InvalidService),
+                "{value:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_node_did_is_did_key_and_a_canonical_nid() {
+        let did = format!("did:key:{NID}");
+        let parsed = NodeDid::from_str(&did).unwrap();
+        assert_eq!(parsed.to_string(), did);
+        assert_eq!(parsed.nid(), &parse_nid(NID).unwrap());
+        assert_eq!(NodeDid::new(parse_nid(NID).unwrap()), parsed);
+        for value in [
+            NID,
+            "",
+            "did:key:",
+            &format!("did:key:{}", &NID[1..]),
+            &format!("DID:KEY:{NID}"),
+            &format!("did:key:{NID} "),
+            &format!(" did:key:{NID}"),
+        ] {
+            assert_eq!(
+                NodeDid::from_str(value).map_err(|error| error.code()),
+                Err(ErrorCode::InvalidNid),
+                "{value:?}"
+            );
+        }
     }
 
     #[test]

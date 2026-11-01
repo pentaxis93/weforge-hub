@@ -163,6 +163,72 @@ pub fn parse_nid(value: &str) -> Result<Nid, Error> {
         .ok_or_else(|| Error::InvalidNid(format!("invalid node identifier: '{value}'")))
 }
 
+/// A registry service, named by its closed public identifier.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Service {
+    Ci,
+}
+
+impl Service {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Ci => "ci",
+        }
+    }
+}
+
+impl fmt::Display for Service {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(self.as_str())
+    }
+}
+
+impl FromStr for Service {
+    type Err = Error;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value {
+            "ci" => Ok(Self::Ci),
+            _ => Err(Error::InvalidService(format!("unknown service: '{value}'"))),
+        }
+    }
+}
+
+/// A node's canonical `did:key:` identifier.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct NodeDid(Nid);
+
+impl NodeDid {
+    #[must_use]
+    pub const fn new(nid: Nid) -> Self {
+        Self(nid)
+    }
+
+    #[must_use]
+    pub const fn nid(&self) -> &Nid {
+        &self.0
+    }
+}
+
+impl fmt::Display for NodeDid {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "did:key:{}", self.0)
+    }
+}
+
+impl FromStr for NodeDid {
+    type Err = Error;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        value
+            .strip_prefix("did:key:")
+            .and_then(|nid| parse_nid(nid).ok())
+            .map(Self)
+            .ok_or_else(|| Error::InvalidNid(format!("invalid node DID: '{value}'")))
+    }
+}
+
 /// A public hostname, in lowercase: the registry signs it byte for byte, so
 /// one host has one spelling.
 #[derive(Clone, Debug, PartialEq, Eq)]

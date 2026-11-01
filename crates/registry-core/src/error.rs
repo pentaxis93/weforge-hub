@@ -33,6 +33,9 @@ pub enum ErrorCode {
     StorageFailed,
     OperationFailed,
     Interrupted,
+    InvalidService,
+    Unregistered,
+    MigrationPending,
 }
 
 impl ErrorCode {
@@ -66,6 +69,9 @@ impl ErrorCode {
             Self::StorageFailed => "storage-failed",
             Self::OperationFailed => "operation-failed",
             Self::Interrupted => "interrupted",
+            Self::InvalidService => "invalid-service",
+            Self::Unregistered => "unregistered",
+            Self::MigrationPending => "migration-pending",
         }
     }
 }
@@ -130,6 +136,9 @@ errors! {
     StorageFailed => StorageFailed,
     OperationFailed => OperationFailed,
     Interrupted => Interrupted,
+    InvalidService => InvalidService,
+    Unregistered => Unregistered,
+    MigrationPending => MigrationPending,
 }
 
 impl Error {
@@ -153,6 +162,7 @@ impl Error {
                 | ErrorCode::StorageFailed
                 | ErrorCode::OperationFailed
                 | ErrorCode::Interrupted
+                | ErrorCode::MigrationPending
         )
     }
 }

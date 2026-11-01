@@ -68,6 +68,9 @@ codes! {
     StorageFailed => "storage-failed",
     OperationFailed => "operation-failed",
     Interrupted => "interrupted",
+    InvalidService => "invalid-service",
+    Unregistered => "unregistered",
+    MigrationPending => "migration-pending",
 }
 
 impl ErrorCode {
@@ -95,6 +98,7 @@ impl ErrorCode {
                 | Self::StorageFailed
                 | Self::OperationFailed
                 | Self::Interrupted
+                | Self::MigrationPending
         )
     }
 
@@ -252,6 +256,7 @@ mod tests {
                     "radicle-command-failed",
                     "radicle-command-timeout",
                     "superseded",
+                    "migration-pending",
                     "storage-failed",
                     "operation-failed",
                     "interrupted",
@@ -266,7 +271,9 @@ mod tests {
                     "invalid-json",
                     "invalid-schema",
                     "invalid-nid",
+                    "invalid-service",
                     "invalid-host",
+                    "unregistered",
                     "unsupported-schema",
                     "corrupt-state",
                     "unsafe-storage",
