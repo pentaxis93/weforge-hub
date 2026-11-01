@@ -21,8 +21,8 @@ pub use model::{
 };
 pub(crate) use model::{Request, Step};
 pub use operations::{
-    Added, DelegateStatus, Identities, Imported, NativePolicy, NativeScope, Node, Registry,
-    Removed, SeedingStatus, Status,
+    Added, DelegateStatus, Entitled, Identities, Imported, NativePolicy, NativeScope, Node,
+    Registry, Removed, Revoked, SeedingStatus, ServiceStatus, Status,
 };
 pub use reconciler::{Action, Outcome, ReconcileReport, ResultKind, Totals};
 pub use timeout::Timeout;

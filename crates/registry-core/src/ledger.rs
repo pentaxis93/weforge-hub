@@ -3,7 +3,10 @@ use std::path::{Path, PathBuf};
 use seed_radicle::{Nid, Rid, Scope, SeedPolicy, SeedingPolicy};
 use sqlite::{Connection, OpenFlags, State};
 
-use crate::{Added, Error, Registration, Removed, Request, Timestamp, parse_nid, parse_rid};
+use crate::{
+    Added, Entitled, Error, NodeDid, Registration, Removed, Request, Revoked, Service,
+    ServiceStatus, Timestamp, parse_nid, parse_rid,
+};
 
 const SCHEMA_VERSION: i64 = 2;
 
@@ -308,6 +311,18 @@ fn parse_repository(rid: &str, added_at: &str) -> Result<(Rid, Timestamp), Error
     Ok((rid, added_at.parse()?))
 }
 
+fn parse_service(value: &str) -> Result<Service, Error> {
+    value
+        .parse()
+        .map_err(|_| Error::CorruptState("ledger contains an invalid service name".to_owned()))
+}
+
+fn parse_node(value: &str) -> Result<NodeDid, Error> {
+    value
+        .parse()
+        .map_err(|_| Error::CorruptState("ledger contains an invalid service node".to_owned()))
+}
+
 fn parse_pending(
     rid: &str,
     requested_by: Option<String>,
@@ -327,6 +342,22 @@ fn parse_pending(
         requested_by,
         requested_at: requested_at.parse()?,
     })
+}
+
+fn parse_pending_join(
+    rid: Option<String>,
+    requested_by: Option<String>,
+    requested_at: Option<String>,
+) -> Result<Option<Request>, Error> {
+    match (rid, requested_at) {
+        (Some(rid), Some(requested_at)) => {
+            parse_pending(&rid, requested_by, &requested_at).map(Some)
+        }
+        (None, None) => Ok(None),
+        _ => Err(Error::CorruptState(
+            "ledger join is inconsistent".to_owned(),
+        )),
+    }
 }
 
 impl Ledger {
@@ -543,6 +574,140 @@ impl Ledger {
         })
     }
 
+    pub(crate) fn entitle(
+        &self,
+        rid: &Rid,
+        service: Service,
+        now: Timestamp,
+    ) -> Result<Entitled, Error> {
+        self.immediate("entitle repository in", |tx| {
+            if tx.repository(rid)?.is_none() {
+                return Err(Error::Unregistered(
+                    "the registry holds nothing for the repository".to_owned(),
+                ));
+            }
+            if tx.entitlement(rid, service)?.is_some() {
+                return Ok(Entitled::AlreadyEntitled);
+            }
+            let mut insert = tx
+                .connection
+                .prepare("INSERT INTO entitlements (rid, service, granted_at) VALUES (?, ?, ?)")
+                .map_err(|error| ledger_error("entitle repository in", error))?;
+            let rid = rid.to_string();
+            let granted_at = now.to_string();
+            insert
+                .bind((1, rid.as_str()))
+                .and_then(|()| insert.bind((2, service.as_str())))
+                .and_then(|()| insert.bind((3, granted_at.as_str())))
+                .and_then(|()| insert.next().map(|_| ()))
+                .map_err(|error| ledger_error("entitle repository in", error))?;
+            Ok(Entitled::Granted)
+        })
+    }
+
+    pub(crate) fn revoke(&self, rid: &Rid, service: Service) -> Result<Revoked, Error> {
+        self.immediate("revoke entitlement in", |tx| {
+            let mut delete = tx
+                .connection
+                .prepare("DELETE FROM entitlements WHERE rid = ? AND service = ?")
+                .map_err(|error| ledger_error("revoke entitlement in", error))?;
+            let rid = rid.to_string();
+            delete
+                .bind((1, rid.as_str()))
+                .and_then(|()| delete.bind((2, service.as_str())))
+                .and_then(|()| delete.next().map(|_| ()))
+                .map_err(|error| ledger_error("revoke entitlement in", error))?;
+            Ok(if tx.connection.change_count() == 1 {
+                Revoked::Revoked
+            } else {
+                Revoked::NotEntitled
+            })
+        })
+    }
+
+    pub(crate) fn set_service_node(&self, service: Service, node: &NodeDid) -> Result<bool, Error> {
+        self.immediate("set service node in", |tx| {
+            let previous = tx.service_node(service)?;
+            let mut insert = tx
+                .connection
+                .prepare(
+                    "INSERT INTO services (service, node) VALUES (?, ?) \
+                     ON CONFLICT(service) DO UPDATE SET node = excluded.node",
+                )
+                .map_err(|error| ledger_error("set service node in", error))?;
+            let node_text = node.to_string();
+            insert
+                .bind((1, service.as_str()))
+                .and_then(|()| insert.bind((2, node_text.as_str())))
+                .and_then(|()| insert.next().map(|_| ()))
+                .map_err(|error| ledger_error("set service node in", error))?;
+            Ok(previous.as_ref() != Some(node))
+        })
+    }
+
+    pub(crate) fn service(&self, service: Service) -> Result<ServiceStatus, Error> {
+        let connection = self.connection(true)?;
+        execute(&connection, "BEGIN", "read")?;
+        let result = (|| {
+            let tx = LedgerTx {
+                connection: &connection,
+            };
+            let node = tx.service_node(service)?;
+            let mut statement = connection
+                .prepare(
+                    "SELECT e.rid, e.service, e.granted_at, r.added_at, \
+                     p.rid, p.requested_by, p.requested_at FROM entitlements e \
+                     JOIN repositories r ON r.rid = e.rid LEFT JOIN pending p ON p.rid = e.rid \
+                     ORDER BY e.rid",
+                )
+                .map_err(|error| ledger_error("read", error))?;
+            let mut repositories = Vec::new();
+            while statement
+                .next()
+                .map_err(|error| ledger_error("read", error))?
+                == State::Row
+            {
+                let rid: String = statement
+                    .read(0)
+                    .map_err(|error| ledger_error("read", error))?;
+                let service_name: String = statement
+                    .read(1)
+                    .map_err(|error| ledger_error("read", error))?;
+                let granted_at: String = statement
+                    .read(2)
+                    .map_err(|error| ledger_error("read", error))?;
+                let added_at: String = statement
+                    .read(3)
+                    .map_err(|error| ledger_error("read", error))?;
+                let (rid, added_at) = parse_repository(&rid, &added_at)?;
+                let row_service = parse_service(&service_name)?;
+                let _: Timestamp = granted_at.parse()?;
+                let pending_rid: Option<String> = statement
+                    .read(4)
+                    .map_err(|error| ledger_error("read", error))?;
+                let requested_by: Option<String> = statement
+                    .read(5)
+                    .map_err(|error| ledger_error("read", error))?;
+                let requested_at: Option<String> = statement
+                    .read(6)
+                    .map_err(|error| ledger_error("read", error))?;
+                let pending = parse_pending_join(pending_rid, requested_by, requested_at)?;
+                if row_service == service
+                    && Registration::from_rows(Some(added_at), pending).is_registered()
+                {
+                    repositories.push(rid);
+                }
+            }
+            repositories.sort();
+            execute(&connection, "COMMIT", "read")?;
+            Ok(ServiceStatus { node, repositories })
+        })();
+        if result.is_err() {
+            let _ = connection.execute("ROLLBACK");
+        }
+        result
+    }
+
     pub(crate) fn pending(&self) -> Result<Vec<PendingWork>, Error> {
         self.pending_ordered("p.rid")
     }
@@ -634,17 +799,7 @@ impl Ledger {
             let requested_at: Option<String> = statement
                 .read(4)
                 .map_err(|error| ledger_error("read", error))?;
-            let pending = match (pending_rid, requested_at) {
-                (Some(pending_rid), Some(requested_at)) => {
-                    Some(parse_pending(&pending_rid, requested_by, &requested_at)?)
-                }
-                (None, None) => None,
-                _ => {
-                    return Err(Error::CorruptState(
-                        "ledger join is inconsistent".to_owned(),
-                    ));
-                }
-            };
+            let pending = parse_pending_join(pending_rid, requested_by, requested_at)?;
             if Registration::from_rows(Some(added_at), pending).is_registered() {
                 rids.push(rid);
             }
@@ -852,6 +1007,58 @@ impl LedgerTx<'_> {
         parse_repository(&rid, &added_at).map(Some)
     }
 
+    fn entitlement(&self, rid: &Rid, service: Service) -> Result<Option<Timestamp>, Error> {
+        let mut statement = self
+            .connection
+            .prepare("SELECT service, granted_at FROM entitlements WHERE rid = ? AND service = ?")
+            .map_err(|error| ledger_error("read", error))?;
+        let rid = rid.to_string();
+        statement
+            .bind((1, rid.as_str()))
+            .and_then(|()| statement.bind((2, service.as_str())))
+            .map_err(|error| ledger_error("read", error))?;
+        if statement
+            .next()
+            .map_err(|error| ledger_error("read", error))?
+            == State::Done
+        {
+            return Ok(None);
+        }
+        let service: String = statement
+            .read(0)
+            .map_err(|error| ledger_error("read", error))?;
+        let granted_at: String = statement
+            .read(1)
+            .map_err(|error| ledger_error("read", error))?;
+        parse_service(&service)?;
+        granted_at.parse().map(Some)
+    }
+
+    fn service_node(&self, service: Service) -> Result<Option<NodeDid>, Error> {
+        let mut statement = self
+            .connection
+            .prepare("SELECT service, node FROM services WHERE service = ?")
+            .map_err(|error| ledger_error("read", error))?;
+        statement
+            .bind((1, service.as_str()))
+            .map_err(|error| ledger_error("read", error))?;
+        if statement
+            .next()
+            .map_err(|error| ledger_error("read", error))?
+            == State::Done
+        {
+            return Ok(None);
+        }
+        let service: String = statement
+            .read(0)
+            .map_err(|error| ledger_error("read", error))?;
+        let node: String = statement
+            .read(1)
+            .map_err(|error| ledger_error("read", error))?;
+        parse_service(&service)?;
+        parse_node(&node).map(Some)
+    }
+
     fn pending(&self, rid: &Rid) -> Result<Option<Request>, Error> {
         let mut statement = self
             .connection
@@ -893,10 +1100,12 @@ mod tests {
     use sqlite::State;
 
     use crate::fixture::{
-        OTHER, ledger_rows, ledger_sql, table_names, user_version, version1_ledger,
+        OTHER, entitlement_rows, ledger_rows, ledger_sql, service_rows, table_names, user_version,
+        version1_ledger,
     };
     use crate::{
-        Added, DeregistrationCause, ErrorCode, Registration, Registry, Removed, Request, Timestamp,
+        Added, DeregistrationCause, Entitled, ErrorCode, NodeDid, Registration, Registry, Removed,
+        Request, Revoked, Service, Timestamp,
     };
 
     use super::Ledger;
@@ -919,6 +1128,243 @@ mod tests {
         ));
         fs::create_dir(&directory).unwrap();
         directory
+    }
+
+    const RID_B: &str = "rad:z2ugHAgrDmhTWVuS5FjpFfWYGHDcb";
+    const DID: &str = "did:key:z6MkiTDW6PdrfSXBWtaCfC6aPt7FrmW1xv8GtYRqGbZ83TWj";
+    const OTHER_DID: &str = "did:key:z6MkrLMdcAhB15W2gjP2KYUrqJjr3VmP3HvpZPw3WcZxUr4t";
+
+    fn rid(value: &str) -> Rid {
+        value.parse().unwrap()
+    }
+
+    #[test]
+    fn entitle_refuses_a_repository_the_registry_does_not_hold() {
+        let directory = temp("entitle-absent");
+        let path = directory.join("ledger.sqlite3");
+        let ledger = Ledger::open(&path).unwrap();
+        for sql in [
+            String::new(),
+            format!("INSERT INTO pending VALUES ('{RID}', NULL, '{NOW}')"),
+        ] {
+            ledger_sql(&path, &sql);
+            let error = ledger.entitle(&rid(RID), Service::Ci, at(NOW)).unwrap_err();
+            assert_eq!(error.code(), ErrorCode::Unregistered);
+            assert!(!error.retryable());
+            assert!(entitlement_rows(&path).is_empty());
+        }
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn entitle_accepts_pending_and_registered_repositories_and_reports_repeats() {
+        for pending in [None, Some(Some(OTHER)), Some(None)] {
+            let directory = temp("entitle-held");
+            let path = directory.join("ledger.sqlite3");
+            let ledger = Ledger::open(&path).unwrap();
+            ledger_sql(
+                &path,
+                &format!("INSERT INTO repositories VALUES ('{RID}', '{NOW}')"),
+            );
+            if let Some(requester) = pending {
+                let requester = requester.map_or("NULL".to_owned(), |nid| format!("'{nid}'"));
+                ledger_sql(
+                    &path,
+                    &format!("INSERT INTO pending VALUES ('{RID}', {requester}, '{NOW}')"),
+                );
+            }
+            let before = ledger_rows(&path);
+            assert_eq!(
+                ledger.entitle(&rid(RID), Service::Ci, at(NOW)).unwrap(),
+                Entitled::Granted
+            );
+            let expected = vec![(RID.to_owned(), "ci".to_owned(), NOW.to_owned())];
+            assert_eq!(entitlement_rows(&path), expected);
+            assert_eq!(
+                ledger.entitle(&rid(RID), Service::Ci, at(LATER)).unwrap(),
+                Entitled::AlreadyEntitled
+            );
+            assert_eq!(entitlement_rows(&path), expected);
+            assert_eq!(ledger_rows(&path), before);
+            fs::remove_dir_all(directory).unwrap();
+        }
+    }
+
+    #[test]
+    fn revoke_reports_whether_it_removed_an_entitlement() {
+        let directory = temp("revoke");
+        let path = directory.join("ledger.sqlite3");
+        let ledger = Ledger::open(&path).unwrap();
+        assert_eq!(
+            ledger.revoke(&rid(RID), Service::Ci).unwrap(),
+            Revoked::NotEntitled
+        );
+        ledger_sql(
+            &path,
+            &format!("INSERT INTO repositories VALUES ('{RID}', '{NOW}')"),
+        );
+        assert_eq!(
+            ledger.revoke(&rid(RID), Service::Ci).unwrap(),
+            Revoked::NotEntitled
+        );
+        ledger.entitle(&rid(RID), Service::Ci, at(NOW)).unwrap();
+        assert_eq!(
+            ledger.revoke(&rid(RID), Service::Ci).unwrap(),
+            Revoked::Revoked
+        );
+        assert!(entitlement_rows(&path).is_empty());
+        assert_eq!(
+            ledger.revoke(&rid(RID), Service::Ci).unwrap(),
+            Revoked::NotEntitled
+        );
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn a_repositorys_entitlements_end_with_its_removal_and_its_rejection() {
+        for reject in [false, true] {
+            let directory = temp("entitlement-cascade");
+            let path = directory.join("ledger.sqlite3");
+            let ledger = Ledger::open(&path).unwrap();
+            let signer = Nid::from_str(OTHER).unwrap();
+            if reject {
+                assert_eq!(
+                    ledger.add(&rid(RID), &signer, at(NOW)).unwrap(),
+                    Added::Requested
+                );
+            } else {
+                ledger_sql(
+                    &path,
+                    &format!("INSERT INTO repositories VALUES ('{RID}', '{NOW}')"),
+                );
+            }
+            ledger.entitle(&rid(RID), Service::Ci, at(NOW)).unwrap();
+            assert_eq!(entitlement_rows(&path).len(), 1);
+            if reject {
+                let request = ledger.pending().unwrap().remove(0).request;
+                assert!(ledger.begin_rejection(&request).unwrap());
+            } else {
+                assert_eq!(
+                    ledger.mark_remove(&rid(RID), at(LATER)).unwrap(),
+                    Removed::Deregistering
+                );
+            }
+            assert!(entitlement_rows(&path).is_empty());
+            assert_eq!(
+                ledger.add(&rid(RID), &signer, at(LATER)).unwrap(),
+                Added::Requested
+            );
+            assert!(entitlement_rows(&path).is_empty());
+            fs::remove_dir_all(directory).unwrap();
+        }
+    }
+
+    #[test]
+    fn set_service_node_reports_whether_the_stored_node_changed() {
+        let directory = temp("service-set");
+        let path = directory.join("ledger.sqlite3");
+        let ledger = Ledger::open(&path).unwrap();
+        let node: NodeDid = DID.parse().unwrap();
+        assert!(ledger.set_service_node(Service::Ci, &node).unwrap());
+        assert_eq!(service_rows(&path), [("ci".to_owned(), DID.to_owned())]);
+        assert!(!ledger.set_service_node(Service::Ci, &node).unwrap());
+        assert_eq!(service_rows(&path), [("ci".to_owned(), DID.to_owned())]);
+        assert!(
+            ledger
+                .set_service_node(Service::Ci, &OTHER_DID.parse().unwrap())
+                .unwrap()
+        );
+        assert_eq!(
+            service_rows(&path),
+            [("ci".to_owned(), OTHER_DID.to_owned())]
+        );
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn service_lists_entitled_complete_registrations_in_rid_order_and_reads_an_absent_node_as_null()
+    {
+        let directory = temp("service-read");
+        let path = directory.join("ledger.sqlite3");
+        let ledger = Ledger::open(&path).unwrap();
+        let restoring = "rad:z3gqcJUoA1n9HaHKufZs5FCSGazv5";
+        let unverified = "rad:z4V1sjrXqjvFdnCUbxPFqd5p4DtH9";
+        let unentitled = "rad:z42hL2jL4XNk6K8oHQaSWfMgCL7ji";
+        for value in [RID, RID_B, restoring, unverified, unentitled] {
+            ledger_sql(
+                &path,
+                &format!("INSERT INTO repositories VALUES ('{value}', '{NOW}')"),
+            );
+        }
+        ledger_sql(
+            &path,
+            &format!(
+                "INSERT INTO pending VALUES ('{restoring}', NULL, '{NOW}');
+             INSERT INTO pending VALUES ('{unverified}', '{OTHER}', '{NOW}')"
+            ),
+        );
+        for value in [RID, RID_B, restoring, unverified] {
+            ledger.entitle(&rid(value), Service::Ci, at(NOW)).unwrap();
+        }
+        let before = ledger_rows(&path);
+        let entitlements = entitlement_rows(&path);
+        let status = ledger.service(Service::Ci).unwrap();
+        assert_eq!(status.node, None);
+        let mut expected = vec![rid(RID), rid(RID_B), rid(restoring)];
+        expected.sort();
+        assert_eq!(status.repositories, expected);
+        let text: Vec<String> = status
+            .repositories
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        let mut text_sorted = text.clone();
+        text_sorted.sort();
+        assert_ne!(text, text_sorted);
+        let node: NodeDid = DID.parse().unwrap();
+        ledger.set_service_node(Service::Ci, &node).unwrap();
+        let status = ledger.service(Service::Ci).unwrap();
+        assert_eq!(status.node, Some(node));
+        assert_eq!(status.repositories, expected);
+        assert_eq!(ledger_rows(&path), before);
+        assert_eq!(entitlement_rows(&path), entitlements);
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn malformed_service_rows_are_corrupt() {
+        for sql in [
+            format!("INSERT INTO services VALUES ('ci', '{OTHER}')"),
+            format!(
+                "INSERT INTO repositories VALUES ('{RID}', '{NOW}'); INSERT INTO entitlements VALUES ('{RID}', 'deploy', '{NOW}')"
+            ),
+            format!(
+                "INSERT INTO repositories VALUES ('{RID}', '{NOW}'); INSERT INTO entitlements VALUES ('{RID}', 'ci', 'yesterday')"
+            ),
+        ] {
+            let directory = temp("service-corrupt");
+            let path = directory.join("ledger.sqlite3");
+            let ledger = Ledger::open(&path).unwrap();
+            ledger_sql(&path, &sql);
+            let before = (
+                ledger_rows(&path),
+                entitlement_rows(&path),
+                service_rows(&path),
+            );
+            assert_eq!(
+                ledger.service(Service::Ci).unwrap_err().code(),
+                ErrorCode::CorruptState
+            );
+            assert_eq!(
+                (
+                    ledger_rows(&path),
+                    entitlement_rows(&path),
+                    service_rows(&path)
+                ),
+                before
+            );
+            fs::remove_dir_all(directory).unwrap();
+        }
     }
 
     #[test]

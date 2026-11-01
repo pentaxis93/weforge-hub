@@ -145,6 +145,39 @@ pub(crate) fn table_names(ledger: &Path) -> Vec<String> {
     names
 }
 
+/// Entitlements ordered by repository and service.
+pub(crate) fn entitlement_rows(ledger: &Path) -> Vec<(String, String, String)> {
+    let connection = sqlite::open(ledger).expect("open ledger");
+    let mut statement = connection
+        .prepare("SELECT rid, service, granted_at FROM entitlements ORDER BY rid, service")
+        .expect("select entitlements");
+    let mut rows = Vec::new();
+    while statement.next().expect("read entitlement") == sqlite::State::Row {
+        rows.push((
+            statement.read(0).expect("entitlement RID"),
+            statement.read(1).expect("entitlement service"),
+            statement.read(2).expect("entitlement time"),
+        ));
+    }
+    rows
+}
+
+/// Service nodes ordered by service.
+pub(crate) fn service_rows(ledger: &Path) -> Vec<(String, String)> {
+    let connection = sqlite::open(ledger).expect("open ledger");
+    let mut statement = connection
+        .prepare("SELECT service, node FROM services ORDER BY service")
+        .expect("select services");
+    let mut rows = Vec::new();
+    while statement.next().expect("read service") == sqlite::State::Row {
+        rows.push((
+            statement.read(0).expect("service name"),
+            statement.read(1).expect("service node"),
+        ));
+    }
+    rows
+}
+
 /// Every ledger row, read directly from SQLite in RID order.
 pub(crate) fn ledger_rows(ledger: &Path) -> (RepositoryRows, PendingRows) {
     let connection = sqlite::open(ledger).expect("open ledger");

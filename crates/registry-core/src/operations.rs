@@ -12,7 +12,7 @@ use seed_radicle::{
 use serde::Serialize;
 
 use crate::ledger::{Ledger, removable};
-use crate::{Error, Registration, Timeout, Timestamp};
+use crate::{Error, NodeDid, Registration, Service, Timeout, Timestamp};
 
 /// What an add found and did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -35,6 +35,32 @@ pub enum Removed {
     /// The repository was unregistered or already deregistering; nothing
     /// changed.
     NotRegistered,
+}
+
+/// What an entitlement request found and did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Entitled {
+    /// This call recorded the entitlement.
+    Granted,
+    /// The entitlement already existed; its grant time is unchanged.
+    AlreadyEntitled,
+}
+
+/// What a revocation found and did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Revoked {
+    /// This call removed the entitlement.
+    Revoked,
+    /// No entitlement existed; nothing changed.
+    NotEntitled,
+}
+
+/// A service's node and entitled repositories whose registration is complete.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ServiceStatus {
+    pub node: Option<NodeDid>,
+    /// Repositories in RID order, as returned by [`Registry::registered`].
+    pub repositories: Vec<Rid>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -347,6 +373,69 @@ impl Registry {
         self.ledger.migrate()
     }
 
+    /// Entitle a repository the registry holds, including a pending add.
+    ///
+    /// # Errors
+    ///
+    /// Returns `interrupted` when cancellation preceded the transaction,
+    /// `unregistered` when the registry holds no repository row, or a ledger error.
+    pub fn entitle(
+        &self,
+        rid: &Rid,
+        service: Service,
+        cancellation: &CancellationToken,
+    ) -> Result<Entitled, Error> {
+        if cancellation.is_cancelled() {
+            return Err(interrupted());
+        }
+        self.ledger.entitle(rid, service, Timestamp::now())
+    }
+
+    /// Revoke an entitlement, reporting whether one existed.
+    ///
+    /// # Errors
+    ///
+    /// Returns `interrupted` when cancellation preceded the transaction,
+    /// or a ledger error when the durable write cannot complete.
+    pub fn revoke(
+        &self,
+        rid: &Rid,
+        service: Service,
+        cancellation: &CancellationToken,
+    ) -> Result<Revoked, Error> {
+        if cancellation.is_cancelled() {
+            return Err(interrupted());
+        }
+        self.ledger.revoke(rid, service)
+    }
+
+    /// Set a service's node, reporting whether the stored node changed.
+    ///
+    /// # Errors
+    ///
+    /// Returns `interrupted` when cancellation preceded the transaction,
+    /// or a corruption or ledger error.
+    pub fn set_service_node(
+        &self,
+        service: Service,
+        node: &NodeDid,
+        cancellation: &CancellationToken,
+    ) -> Result<bool, Error> {
+        if cancellation.is_cancelled() {
+            return Err(interrupted());
+        }
+        self.ledger.set_service_node(service, node)
+    }
+
+    /// Read a service's node and entitled complete registrations in RID order.
+    ///
+    /// # Errors
+    ///
+    /// Returns a schema, corruption, or ledger read error.
+    pub fn service(&self, service: Service) -> Result<ServiceStatus, Error> {
+        self.ledger.service(service)
+    }
+
     /// Record a delegate's request that a repository belong to `WeForge`.
     ///
     /// A new registration is [`Added::Requested`]. Adding a registered
@@ -597,6 +686,84 @@ mod tests {
         let request = registry.ledger.pending().unwrap().remove(0).request;
         assert!(registry.ledger.settle(&request).unwrap());
         registry
+    }
+
+    #[test]
+    fn entitle_revoke_and_service_set_observe_cancellation() {
+        let directory = temp_dir("entitlement-cancel");
+        let path = directory.join("ledger.sqlite3");
+        let registry = Registry::open(&path).unwrap();
+        let rid = Rid::from_str(RID).unwrap();
+        let node = format!("did:key:{OTHER}").parse().unwrap();
+        let cancel = CancellationToken::new();
+        cancel.cancel();
+        for error in [
+            registry
+                .entitle(&rid, crate::Service::Ci, &cancel)
+                .unwrap_err(),
+            registry
+                .revoke(&rid, crate::Service::Ci, &cancel)
+                .unwrap_err(),
+            registry
+                .set_service_node(crate::Service::Ci, &node, &cancel)
+                .unwrap_err(),
+        ] {
+            assert_eq!(error.code(), ErrorCode::Interrupted);
+        }
+        assert!(crate::fixture::entitlement_rows(&path).is_empty());
+        assert!(crate::fixture::service_rows(&path).is_empty());
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn registry_entitlements_and_service_node_round_trip() {
+        let directory = temp_dir("entitlement-operations");
+        let path = directory.join("ledger.sqlite3");
+        let registry = Registry::open(&path).unwrap();
+        let rid = Rid::from_str(RID).unwrap();
+        let service = crate::Service::Ci;
+        let node: crate::NodeDid = format!("did:key:{OTHER}").parse().unwrap();
+        let cancel = CancellationToken::new();
+        assert_eq!(
+            registry.service(service).unwrap(),
+            crate::ServiceStatus {
+                node: None,
+                repositories: vec![]
+            }
+        );
+        registry
+            .add(&rid, &OTHER.parse().unwrap(), &cancel)
+            .unwrap();
+        assert_eq!(
+            registry.entitle(&rid, service, &cancel).unwrap(),
+            crate::Entitled::Granted
+        );
+        assert_eq!(
+            registry.entitle(&rid, service, &cancel).unwrap(),
+            crate::Entitled::AlreadyEntitled
+        );
+        assert!(registry.service(service).unwrap().repositories.is_empty());
+        let request = registry.ledger.pending().unwrap().remove(0).request;
+        registry.ledger.settle(&request).unwrap();
+        assert!(registry.set_service_node(service, &node, &cancel).unwrap());
+        assert!(!registry.set_service_node(service, &node, &cancel).unwrap());
+        assert_eq!(
+            registry.service(service).unwrap(),
+            crate::ServiceStatus {
+                node: Some(node),
+                repositories: vec![rid]
+            }
+        );
+        assert_eq!(
+            registry.revoke(&rid, service, &cancel).unwrap(),
+            crate::Revoked::Revoked
+        );
+        assert_eq!(
+            registry.revoke(&rid, service, &cancel).unwrap(),
+            crate::Revoked::NotEntitled
+        );
+        assert!(registry.service(service).unwrap().repositories.is_empty());
+        fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]
