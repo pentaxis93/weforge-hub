@@ -1440,7 +1440,7 @@ dependencies = [
 
 [[package]]
 name = "observatory"
-version = "0.2.0-dev"
+version = "0.2.0-rc.1"
 dependencies = [
  "clap",
  "radicle",
@@ -1934,7 +1934,7 @@ dependencies = [
 
 [[package]]
 name = "registry"
-version = "0.2.0-dev"
+version = "0.2.0-rc.1"
 dependencies = [
  "axum",
  "clap",
@@ -1957,7 +1957,7 @@ dependencies = [
 
 [[package]]
 name = "registry-core"
-version = "0.2.0-dev"
+version = "0.2.0-rc.1"
 dependencies = [
  "radicle",
  "seed-radicle",
@@ -1969,7 +1969,7 @@ dependencies = [
 
 [[package]]
 name = "registry-testing"
-version = "0.2.0-dev"
+version = "0.2.0-rc.1"
 dependencies = [
  "axum",
  "registry",
@@ -2234,14 +2234,14 @@ dependencies = [
 
 [[package]]
 name = "seed-httpd"
-version = "0.2.0-dev"
+version = "0.2.0-rc.1"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "seed-radicle"
-version = "0.2.0-dev"
+version = "0.2.0-rc.1"
 dependencies = [
  "git2",
  "radicle",
@@ -2661,7 +2661,7 @@ dependencies = [
 
 [[package]]
 name = "test-fixture"
-version = "0.2.0-dev"
+version = "0.2.0-rc.1"
 dependencies = [
  "rustix",
  "serde_json",
@@ -3082,7 +3082,7 @@ dependencies = [
 
 [[package]]
 name = "weforge"
-version = "0.2.0-dev"
+version = "0.2.0-rc.1"
 dependencies = [
  "clap",
  "radicle",
@@ -3108,7 +3108,7 @@ dependencies = [
 
 [[package]]
 name = "weforge-conventions"
-version = "0.2.0-dev"
+version = "0.2.0-rc.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -3118,7 +3118,7 @@ dependencies = [
 
 [[package]]
 name = "weforge-registry-api"
-version = "0.2.0-dev"
+version = "0.2.0-rc.1"
 dependencies = [
  "base64ct",
  "radicle-core",
@@ -3131,7 +3131,7 @@ dependencies = [
 
 [[package]]
 name = "weforge-status-api"
-version = "0.2.0-dev"
+version = "0.2.0-rc.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -3333,7 +3333,7 @@ dependencies = [
 
 [[package]]
 name = "xtask"
-version = "0.2.0-dev"
+version = "0.2.0-rc.1"
 dependencies = [
  "observatory",
  "registry-core",
