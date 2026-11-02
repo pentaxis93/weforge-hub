@@ -68,9 +68,9 @@ has its own evolution rule, stricter than v1's: every client of every
 future contract reads it, so its members are never renamed, removed or
 retyped. Members may be added, and a client ignores members it does not
 know. Only the exact path answers: `/registry/` is `404
-invalid-request`, any other method `405 invalid-request`, and a query or
-a non-empty body `invalid-request`. It reads neither the ledger nor the
-profile, so it answers while they cannot be read.
+invalid-request`, any method but `GET` and `HEAD` `405 invalid-request`,
+and a query or a non-empty body `invalid-request`. It reads neither the
+ledger nor the profile, so it answers while they cannot be read.
 
 ## Endpoints
 
@@ -84,8 +84,10 @@ profile, so it answers while they cannot be read.
 
 `{rid}` is the canonical `rad:z…` RID; a percent-encoded colon is decoded
 first. Every other path answers `404` and every other method `405`, both with
-`invalid-request`. Challenge, add and remove requests have no body; a
-non-empty body is `invalid-request`.
+`invalid-request`. The `GET` endpoints, discovery included, also answer
+`HEAD` as they answer `GET`, with the same status and headers and no body;
+`HEAD` is `405` on every other endpoint. Challenge, add and remove requests
+have no body; a non-empty body is `invalid-request`.
 
 ### Issue a challenge
 
@@ -177,8 +179,8 @@ bytes. This differs from text order when two RIDs encode to different
 lengths. The list is empty when none qualifies.
 
 A `{service}` other than the known name `ci` is `404 invalid-request`.
-A non-empty query is `invalid-request`, and any other method is
-`405 invalid-request`, as for status. The response carries
+A non-empty query is `invalid-request`, and any method but `GET` and
+`HEAD` is `405 invalid-request`, as for status. The response carries
 `Cache-Control: no-store`. Service reads share status's 32 concurrency slots
 and answer `503 busy` when those slots are occupied. Each request opens the
 existing ledger through a read-only connection.

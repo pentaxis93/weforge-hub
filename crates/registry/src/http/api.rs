@@ -1950,6 +1950,49 @@ mod tests {
         );
     }
 
+    async fn send_raw(
+        router: &Router,
+        method: Method,
+        uri: &str,
+    ) -> (StatusCode, HeaderMap, usize) {
+        let response = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(method)
+                    .uri(uri)
+                    .body(Body::empty())
+                    .expect("request"),
+            )
+            .await
+            .expect("router is infallible");
+        let status = response.status();
+        let headers = response.headers().clone();
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("response body");
+        (status, headers, bytes.len())
+    }
+
+    /// The contract's "HEAD on a GET endpoint answers as GET": the same
+    /// status and headers, and no body.
+    #[tokio::test]
+    async fn head_on_a_get_endpoint_answers_as_get_without_a_body() {
+        let harness = harness(Limits::default());
+        let repository = format!("/registry/v1/repositories/{RID}");
+        for uri in ["/registry", repository.as_str(), "/registry/v1/services/ci"] {
+            let (got_status, got_headers, got_body) =
+                send_raw(&harness.router, Method::GET, uri).await;
+            let (status, headers, body) = send_raw(&harness.router, Method::HEAD, uri).await;
+            assert!(got_body > 0, "{uri}: GET has a body");
+            assert_eq!(status, got_status, "{uri}");
+            assert_eq!(body, 0, "{uri}: HEAD has a body");
+            for name in ["cache-control", "content-type"] {
+                assert_eq!(headers.get(name), got_headers.get(name), "{uri}: {name}");
+            }
+        }
+    }
+
     /// The contract's "Every response has … `Cache-Control: no-store`",
     /// which no test held for refusals.
     #[tokio::test]
