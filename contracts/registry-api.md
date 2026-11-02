@@ -86,8 +86,8 @@ ledger nor the profile, so it answers while they cannot be read.
 first. Every other path answers `404` and every other method `405`, both with
 `invalid-request`. The `GET` endpoints, discovery included, also answer
 `HEAD` as they answer `GET`, with the same status and headers and no body;
-`HEAD` is `405` on every other endpoint. Challenge, add and remove requests
-have no body; a non-empty body is `invalid-request`.
+on the challenges path, which has no `GET`, `HEAD` is `405`. Challenge, add
+and remove requests have no body; a non-empty body is `invalid-request`.
 
 ### Issue a challenge
 

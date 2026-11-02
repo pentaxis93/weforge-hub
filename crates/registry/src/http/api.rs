@@ -1975,7 +1975,8 @@ mod tests {
     }
 
     /// The contract's "HEAD on a GET endpoint answers as GET": the same
-    /// status and headers, and no body.
+    /// status and headers, and no body; and on the challenges path, which
+    /// has no `GET`, `HEAD` is `405`.
     #[tokio::test]
     async fn head_on_a_get_endpoint_answers_as_get_without_a_body() {
         let harness = harness(Limits::default());
@@ -1986,11 +1987,16 @@ mod tests {
             let (status, headers, body) = send_raw(&harness.router, Method::HEAD, uri).await;
             assert!(got_body > 0, "{uri}: GET has a body");
             assert_eq!(status, got_status, "{uri}");
+            assert_eq!(headers, got_headers, "{uri}");
             assert_eq!(body, 0, "{uri}: HEAD has a body");
-            for name in ["cache-control", "content-type"] {
-                assert_eq!(headers.get(name), got_headers.get(name), "{uri}: {name}");
-            }
         }
+        let (status, _, _) = send_raw(
+            &harness.router,
+            Method::HEAD,
+            &registry_api::challenges_path(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
     }
 
     /// The contract's "Every response has … `Cache-Control: no-store`",
