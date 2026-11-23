@@ -7,6 +7,16 @@ key that made it. WeForge keeps registered repositories available and lets
 anyone find and read them at [weforge.build](https://weforge.build). The
 project stays in its own repository and keeps working without WeForge.
 
+## Source
+
+This repository's source is on Radicle, at `rad:zyT4ocmuv2yx1aT2B9CQVwtVoFzr`;
+read it at
+<https://weforge.build/nodes/seed.weforge.build/rad:zyT4ocmuv2yx1aT2B9CQVwtVoFzr>.
+GitHub holds a read-only mirror of its main branch and tags at
+<https://github.com/pentaxis93/weforge-hub>. GitHub is not the forge this
+repository is developed with: it takes no issues or pull requests. Propose a
+change, or report a problem, with a patch or an issue on Radicle.
+
 ## How projects work
 
 A participant is a Radicle identity: an Ed25519 key pair generated on the
@@ -105,7 +115,5 @@ To run a seed like WeForge's, start with [the WeForge seed](docs/seed.md).
 [CONTRIBUTING.md](CONTRIBUTING.md) describes the checks every change passes and
 how to submit a Radicle patch.
 [`docs/adr/`](docs/adr/) records weforge's own architecture decisions.
-
-The repository is published on Radicle as `rad:zyT4ocmuv2yx1aT2B9CQVwtVoFzr`.
 
 License: [MIT](LICENSE).

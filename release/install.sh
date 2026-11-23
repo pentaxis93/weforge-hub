@@ -9,7 +9,7 @@
 #                       https://weforge.build/releases/weforge by default
 #
 # The archive must match its SHA-256 checksum and carry a signature by a
-# delegate of the weforge repository, rad:zyT4ocmuv2yx1aT2B9CQVwtVoFzr, or
+# delegate of the weforge-hub repository, rad:zyT4ocmuv2yx1aT2B9CQVwtVoFzr, or
 # nothing is installed. The script runs only from its last line, so a
 # download cut short does nothing.
 
