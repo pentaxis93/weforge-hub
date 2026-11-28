@@ -112,6 +112,8 @@ To build or work on the command, start with its [README](crates/weforge/README.m
 The [release guide](docs/release.md) describes how the repository is released:
 one version, one signed tag, and the command's archives published and recorded.
 To run a seed like WeForge's, start with [the WeForge seed](docs/seed.md).
+To publish a project's binaries on WeForge's releases service, read
+[Publishing releases on WeForge](docs/releases.md).
 [CONTRIBUTING.md](CONTRIBUTING.md) describes the checks every change passes and
 how to submit a Radicle patch.
 [`docs/adr/`](docs/adr/) records weforge's own architecture decisions.

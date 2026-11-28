@@ -40,6 +40,10 @@ Not yet released.
   reason, the bytes against the quota and the notes, with a step for each
   file not served. `--json` carries the document's `releases` member. The
   warning for a seed that advertises no service now names both.
+- `docs/releases.md` is the publisher's guide to WeForge's releases service:
+  turning it on, canonical release tags, publishing with `rad-artifact`, the
+  addresses and `latest`, what the service refuses, quotas, withdrawal, the
+  signed `version` file an installer checks, and labels.
 
 - One version for the repository, in the root manifest and inherited by
   every crate. A release is one signed tag `releases/<version>`; a release

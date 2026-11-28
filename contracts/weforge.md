@@ -175,7 +175,8 @@ Releases are on when `config.toml` names the releases service's seed and
 `releases.toml` holds `enabled = true`, both on the repository's canonical
 default branch; a missing file, a file without the key, and `enabled = false`
 mean off. Every other key is reserved to the releases service, which owns the
-file's schema. `weforge` never writes the file.
+file's schema. `weforge` never writes the file. The
+[publisher's guide](../docs/releases.md) says what turning releases on does.
 
 ## The report
 
