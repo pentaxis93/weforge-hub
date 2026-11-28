@@ -1,0 +1,57 @@
+{
+  "schema_version": 1,
+  "rid": "rad:z3V6mdzcLjXgLXF8PJ9e7HXZFkLJw",
+  "run": "2026-11-28T12:05:00Z",
+  "stale_after": "2026-11-28T12:15:00Z",
+  "declared": true,
+  "names": [],
+  "notes": [
+    "release 4e4b162c26be946bd7732ede961d88d7d03a902a: its tag refs/tags/v0.3.0 is not canonical"
+  ],
+  "releases": {
+    "latest": "0.1.0",
+    "held": [
+      {"version": "0.2.0", "reason": "linux-arm64 is pending"}
+    ],
+    "bytes": 12584330,
+    "quota_bytes": 1073741824,
+    "file_quota_bytes": 268435456,
+    "versions": [
+      {"version": "0.2.0", "candidate": false,
+       "tag": "7d86d871880a8d7145f9cd8867f5bb8292f29166",
+       "refs": ["refs/tags/v0.2.0"],
+       "commit": "54563f95fefa691baa82a522156322c21f7d6df3",
+       "files": [
+         {"name": "linux-arm64", "cid": "bafkr4iax2rwutens5xk6irjufjzludfxz4e6jbe3l2mmczaizyi6axdtra",
+          "size": 6029312, "state": "pending",
+          "reason": "the bytes from https://example.org/linux-arm64 did not arrive in 1800 seconds"},
+         {"name": "linux-x86_64", "cid": "bafkr4ibqbucrgqnpzatvwflagxoaiuvaqwkb72vki5vuacrq6pjcp5qhfa",
+          "size": 6291456, "state": "serving", "reason": null},
+         {"name": "version", "cid": "bafkr4ic4utzykdgmgmnk7crfpvqinzjguo2cuy7brsyr2aqii6mfwmorra",
+          "size": 418, "state": "serving", "reason": null},
+         {"name": "version.sig", "cid": "bafkr4iditbsgqcapi3qfghnsih47rx27bn2fqwttbujzout3kagqr33k6q",
+          "size": 294, "state": "serving", "reason": null}
+       ]},
+      {"version": "0.2.0-rc.1", "candidate": true,
+       "tag": "3382932fe664e5e70f226d0f3cc6757638f9847d",
+       "refs": ["refs/tags/v0.2.0-rc.1", "refs/tags/releases/0.2.0-rc.1"],
+       "commit": "ba61dd761c5c281bad4a7301eadb63f1d53643f9",
+       "files": [
+         {"name": "notes.txt", "cid": "bafkr4ihdsu4op4t2pp2xttm3qwqqhqhqxbvwbn4iknbjku4nama2tro44y",
+          "size": null, "state": "skipped", "reason": "the record states no size for notes.txt"}
+       ]},
+      {"version": "0.1.0", "candidate": false,
+       "tag": "ef68b39be83b1314a52ad11d9f6d1d4c91967239",
+       "refs": ["refs/tags/v0.1.0"],
+       "commit": "ec0b4f0b5c90ed0fa911a2972ccc452641b31563",
+       "files": [
+         {"name": "linux-x86_64", "cid": "bafkr4ige2c4clzkuqhyracfhrinsgyzjfh3psomq5qstmbfekjch3snz7y",
+          "size": 6291456, "state": "serving", "reason": null},
+         {"name": "version", "cid": "bafkr4igrb7nb3kdu2zxoxnrob5hpgkdiuzg27mga2ydqsyg5mxwgoucr74",
+          "size": 412, "state": "serving", "reason": null},
+         {"name": "version.sig", "cid": "bafkr4igyamj7umhk43akp7l6so44u2llf6mblj4j25rp5ywzp6yiw3erz4",
+          "size": 294, "state": "serving", "reason": null}
+       ]}
+    ]
+  }
+}

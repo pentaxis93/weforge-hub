@@ -1,17 +1,29 @@
 //! The status document as the contract states it: every kind and state
-//! round-trips, a reader ignores members it does not know, and the times
-//! are written in UTC to the second.
+//! round-trips, a reader ignores members it does not know, the times are
+//! written in UTC to the second, and a releases document carries its
+//! `releases` member while a Pages document writes none.
 
 use serde_json::{Value, json};
 use time::macros::datetime;
-use weforge_status_api::{Document, Kind, Name, SCHEMA_VERSION, State};
+use weforge_status_api::{
+    Document, File, Held, Kind, Name, Releases, SCHEMA_VERSION, State, Version,
+};
 
 const RID: &str = "rad:zyT4ocmuv2yx1aT2B9CQVwtVoFzr";
 const TIP: &str = "8fa0b0e5b1f3c0d4e6a7b8c9d0e1f2a3b4c5d6e7";
 
 fn fixture() -> String {
-    let path =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/document.json");
+    read_fixture("document.json")
+}
+
+fn releases_fixture() -> String {
+    read_fixture("releases.json")
+}
+
+fn read_fixture(name: &str) -> String {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(name);
     std::fs::read_to_string(&path)
         .unwrap_or_else(|error| panic!("read {}: {error}", path.display()))
 }
@@ -25,6 +37,7 @@ fn document(names: Vec<Name>) -> Document {
         declared: true,
         names,
         notes: vec!["no canonical pages branch; its sites are kept".to_owned()],
+        releases: None,
     }
 }
 
@@ -213,4 +226,218 @@ fn a_document_time_carries_into_another_shape() {
         weforge_status_api::rfc3339::format(&read.at),
         "2026-10-30T18:20:11Z"
     );
+}
+
+#[test]
+fn a_releases_document_round_trips() {
+    let read: Document = serde_json::from_str(&releases_fixture()).expect("releases fixture");
+    assert!(read.names.is_empty());
+    assert_eq!(
+        read.notes,
+        [
+            "release 4e4b162c26be946bd7732ede961d88d7d03a902a: its tag refs/tags/v0.3.0 is not canonical"
+        ]
+    );
+    let releases = read.releases.clone().expect("releases member");
+    assert_eq!(releases.latest.as_deref(), Some("0.1.0"));
+    assert_eq!(
+        releases.held,
+        [Held {
+            version: "0.2.0".to_owned(),
+            reason: "linux-arm64 is pending".to_owned(),
+        }]
+    );
+    assert_eq!(releases.bytes, 12_584_330);
+    assert_eq!(releases.quota_bytes, 1024 * 1024 * 1024);
+    assert_eq!(releases.file_quota_bytes, 256 * 1024 * 1024);
+    assert_eq!(releases.versions.len(), 3);
+    let candidate = &releases.versions[1];
+    assert_eq!(
+        *candidate,
+        Version {
+            version: "0.2.0-rc.1".to_owned(),
+            candidate: true,
+            tag: "3382932fe664e5e70f226d0f3cc6757638f9847d".to_owned(),
+            refs: vec![
+                "refs/tags/v0.2.0-rc.1".to_owned(),
+                "refs/tags/releases/0.2.0-rc.1".to_owned(),
+            ],
+            commit: "ba61dd761c5c281bad4a7301eadb63f1d53643f9".to_owned(),
+            files: vec![File {
+                name: "notes.txt".to_owned(),
+                cid: "bafkr4ihdsu4op4t2pp2xttm3qwqqhqhqxbvwbn4iknbjku4nama2tro44y".to_owned(),
+                size: None,
+                state: State::Skipped,
+                reason: Some("the record states no size for notes.txt".to_owned()),
+            }],
+        }
+    );
+    let served = &releases.versions[0].files[1];
+    assert_eq!(served.size, Some(6_291_456));
+    assert_eq!(served.state, State::Serving);
+    assert_eq!(served.reason, None);
+
+    let text = serde_json::to_string(&read).expect("serialize");
+    assert_eq!(
+        serde_json::from_str::<Document>(&text).expect("reread"),
+        read
+    );
+
+    let mut unset = read;
+    let releases = unset.releases.as_mut().expect("releases member");
+    releases.latest = None;
+    releases.versions[0].files[1].size = None;
+    let value = serde_json::to_value(&unset).expect("serialize");
+    assert_eq!(value["releases"]["latest"], Value::Null);
+    assert_eq!(
+        value["releases"]["versions"][0]["files"][1]["size"],
+        Value::Null
+    );
+    assert_eq!(
+        serde_json::from_value::<Document>(value).expect("reread"),
+        unset
+    );
+}
+
+#[test]
+fn a_releases_document_writes_its_members_in_the_contracts_order() {
+    let document = Document {
+        names: Vec::new(),
+        releases: Some(Releases {
+            latest: None,
+            held: vec![Held {
+                version: "0.1.0".to_owned(),
+                reason: "version is pending".to_owned(),
+            }],
+            bytes: 0,
+            quota_bytes: 1,
+            file_quota_bytes: 1,
+            versions: vec![Version {
+                version: "0.1.0".to_owned(),
+                candidate: false,
+                tag: "ef68b39be83b1314a52ad11d9f6d1d4c91967239".to_owned(),
+                refs: vec!["refs/tags/v0.1.0".to_owned()],
+                commit: "ec0b4f0b5c90ed0fa911a2972ccc452641b31563".to_owned(),
+                files: vec![File {
+                    name: "version".to_owned(),
+                    cid: "bafkr4igrb7nb3kdu2zxoxnrob5hpgkdiuzg27mga2ydqsyg5mxwgoucr74".to_owned(),
+                    size: None,
+                    state: State::Pending,
+                    reason: None,
+                }],
+            }],
+        }),
+        ..document(Vec::new())
+    };
+    let text = serde_json::to_string(&document).expect("serialize");
+    let members = [
+        "schema_version",
+        "rid",
+        "run",
+        "stale_after",
+        "declared",
+        "names",
+        "notes",
+        "releases",
+        "latest",
+        "held",
+        "bytes",
+        "quota_bytes",
+        "file_quota_bytes",
+        "versions",
+    ]
+    .map(|member| text.find(&format!("\"{member}\":")).expect(member));
+    assert!(members.is_sorted(), "{text}");
+    assert!(
+        text.contains(concat!(
+            r#"{"version":"0.1.0","candidate":false,"#,
+            r#""tag":"ef68b39be83b1314a52ad11d9f6d1d4c91967239","#,
+            r#""refs":["refs/tags/v0.1.0"],"#,
+            r#""commit":"ec0b4f0b5c90ed0fa911a2972ccc452641b31563","#,
+            r#""files":[{"name":"version","#,
+            r#""cid":"bafkr4igrb7nb3kdu2zxoxnrob5hpgkdiuzg27mga2ydqsyg5mxwgoucr74","#,
+            r#""size":null,"state":"pending","reason":null}]}"#,
+        )),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_pages_document_writes_no_releases_member() {
+    let value = serde_json::to_value(document(Vec::new())).expect("serialize");
+    assert!(value.get("releases").is_none(), "{value}");
+    let contract: Document = serde_json::from_str(&fixture()).expect("fixture");
+    let text = serde_json::to_string(&contract).expect("serialize");
+    assert!(!text.contains("releases"), "{text}");
+}
+
+#[test]
+fn a_document_without_releases_reads() {
+    let read: Document = serde_json::from_str(&fixture()).expect("fixture");
+    assert_eq!(read.releases, None);
+}
+
+#[test]
+fn a_releases_file_state_is_the_contracts() {
+    let read = |state: &str| {
+        let mut value: Value = serde_json::from_str(&releases_fixture()).expect("fixture JSON");
+        value["releases"]["versions"][0]["files"][0]["state"] = json!(state);
+        serde_json::from_value::<Document>(value)
+    };
+    for state in ["serving", "pending", "skipped", "failed", "kept"] {
+        assert!(read(state).is_ok(), "{state}");
+    }
+    for state in ["withdrawn", "Serving"] {
+        assert!(read(state).is_err(), "{state}");
+    }
+}
+
+#[test]
+fn a_missing_releases_member_is_refused() {
+    let without = |pointer: &str, member: &str| {
+        let mut value: Value = serde_json::from_str(&releases_fixture()).expect("fixture JSON");
+        value
+            .pointer_mut(pointer)
+            .and_then(Value::as_object_mut)
+            .unwrap_or_else(|| panic!("{pointer}"))
+            .remove(member)
+            .unwrap_or_else(|| panic!("{pointer}/{member}"));
+        serde_json::from_value::<Document>(value)
+    };
+    for member in [
+        "latest",
+        "held",
+        "bytes",
+        "quota_bytes",
+        "file_quota_bytes",
+        "versions",
+    ] {
+        assert!(without("/releases", member).is_err(), "{member}");
+    }
+    for member in ["version", "reason"] {
+        assert!(without("/releases/held/0", member).is_err(), "{member}");
+    }
+    for member in ["version", "candidate", "tag", "refs", "commit", "files"] {
+        assert!(without("/releases/versions/0", member).is_err(), "{member}");
+    }
+    for member in ["name", "cid", "size", "state", "reason"] {
+        assert!(
+            without("/releases/versions/0/files/0", member).is_err(),
+            "{member}"
+        );
+    }
+}
+
+#[test]
+fn the_contracts_examples_are_the_fixtures() {
+    let path =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../contracts/service-status.md");
+    let contract = std::fs::read_to_string(&path)
+        .unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
+    for example in [fixture(), releases_fixture()] {
+        assert!(
+            contract.contains(&format!("```json\n{example}```\n")),
+            "{example}"
+        );
+    }
 }

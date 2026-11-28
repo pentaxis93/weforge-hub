@@ -25,6 +25,11 @@ Not yet released.
   and answers requests that open it with `503 migration-pending`.
 - `weforge-registry-api` gains `CI`, `service_path`, `NodeDid` and `Service`
   for the service endpoint and its canonical node DID.
+- The service status contract adds the optional `releases` member, which
+  WeForge's releases service writes, and `tip` is the commit a name serves
+  for any service. `weforge-status-api` gains `Document::releases`, omitted
+  when `None`, and the types `Releases`, `Held`, `Version` and `File`; a
+  `Document` built field by field now names `releases`.
 
 - One version for the repository, in the root manifest and inherited by
   every crate. A release is one signed tag `releases/<version>`; a release
