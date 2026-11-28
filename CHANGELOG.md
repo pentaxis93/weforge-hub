@@ -30,6 +30,11 @@ Not yet released.
   for any service. `weforge-status-api` gains `Document::releases`, omitted
   when `None`, and the types `Releases`, `Held`, `Version` and `File`; a
   `Document` built field by field now names `releases`.
+- `registry serve --releases-status-url URL` advertises the releases
+  service's status address as `{"services":{"releases":{"status":URL}}}`,
+  validated as `--pages-status-url` is; `weforge-registry-api` gains
+  `RELEASES`. `contracts/weforge.md` describes `.weforge/releases.toml`,
+  whose one key, `enabled`, turns releases on.
 
 - One version for the repository, in the root manifest and inherited by
   every crate. A release is one signed tag `releases/<version>`; a release

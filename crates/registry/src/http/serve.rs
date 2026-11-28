@@ -22,6 +22,15 @@ pub struct Options {
     pub public_host: String,
     pub explorer_url: Option<String>,
     pub pages_status_url: Option<String>,
+    pub releases_status_url: Option<String>,
+}
+
+/// `url`, given to `--<service>-status-url`, as a status address; a refusal
+/// names the service.
+fn status_url(service: &str, url: Option<&str>) -> Result<Option<StatusUrl>, String> {
+    url.map(StatusUrl::from_str)
+        .transpose()
+        .map_err(|error| format!("{service} {error}"))
 }
 
 fn config(options: Options) -> Result<(SocketAddr, Config), String> {
@@ -32,11 +41,8 @@ fn config(options: Options) -> Result<(SocketAddr, Config), String> {
         .map(ExplorerUrl::from_str)
         .transpose()
         .map_err(|error| error.to_string())?;
-    let pages_status_url = options
-        .pages_status_url
-        .as_deref()
-        .map(StatusUrl::from_str)
-        .transpose()?;
+    let pages_status_url = status_url("pages", options.pages_status_url.as_deref())?;
+    let releases_status_url = status_url("releases", options.releases_status_url.as_deref())?;
     // A ledger awaiting migration is the one error the service starts through:
     // add, remove, status and the service endpoint answer 503 migration-pending
     // until the operator migrates it.
@@ -51,6 +57,7 @@ fn config(options: Options) -> Result<(SocketAddr, Config), String> {
         public_host,
         explorer_url,
         pages_status_url,
+        releases_status_url,
     };
     api::open_profile(&config)
         .map_err(|error| error.to_string())?

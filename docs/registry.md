@@ -162,7 +162,10 @@ the directory where Pages publishes its status documents, such as
 `https://pages.weforge.build/status/`. The discovery document then advertises
 it, and `weforge status` reads each repository's document there; the
 [service status contract](../contracts/service-status.md) gives the shape.
-Without it the discovery document advertises no service.
+A seed whose repositories WeForge's releases service serves adds
+`--releases-status-url` in the same way, with the directory of that service's
+status documents, such as `https://releases.weforge.build/status/`. Without
+either flag the discovery document advertises no service.
 
 Install and start the unit:
 

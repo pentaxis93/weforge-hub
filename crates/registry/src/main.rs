@@ -92,6 +92,8 @@ enum Command {
         explorer_url: Option<String>,
         #[arg(long)]
         pages_status_url: Option<String>,
+        #[arg(long)]
+        releases_status_url: Option<String>,
     },
 }
 
@@ -1127,6 +1129,7 @@ fn main() -> Exit {
             public_host,
             explorer_url,
             pages_status_url,
+            releases_status_url,
         } => serve::serve(serve::Options {
             listen,
             ledger: cli.ledger,
@@ -1134,6 +1137,7 @@ fn main() -> Exit {
             public_host,
             explorer_url,
             pages_status_url,
+            releases_status_url,
         }),
         Command::Work { timeout } => work(&cli.ledger, &cli.rad_home, &cli.rad, timeout),
         _ => {

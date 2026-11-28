@@ -50,6 +50,10 @@ pub const DISCOVERY_PATH: &str = "/registry";
 /// [`services`](Discovery::services): the stem of its `.weforge/pages.toml`.
 pub const PAGES: &str = "pages";
 
+/// `WeForge`'s releases service's name among the discovery document's
+/// [`services`](Discovery::services): the stem of its `.weforge/releases.toml`.
+pub const RELEASES: &str = "releases";
+
 /// `WeForge` CI's service name.
 pub const CI: &str = "ci";
 

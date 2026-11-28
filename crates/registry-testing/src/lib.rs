@@ -137,6 +137,7 @@ pub fn serve(site: &Site, host: &str) -> SocketAddr {
             public_host: Host::from_str(host).expect("a public host"),
             explorer_url: None,
             pages_status_url: None,
+            releases_status_url: None,
         },
         Limits::default(),
         Arc::new(Silent),

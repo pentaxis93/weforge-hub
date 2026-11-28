@@ -17,7 +17,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use registry_api::{
     Action, Authorization, CONTRACT, ChallengeReply, DISCOVERY_PATH, Discovery, ErrorCode,
-    ErrorReply, PAGES, PREFIX, ServiceAddresses, signed_text,
+    ErrorReply, PAGES, PREFIX, RELEASES, ServiceAddresses, signed_text,
 };
 use registry_core::{Error, ExplorerUrl, Host, PublicUrl, Registry, Service, parse_rid};
 use seed_radicle::{CancellationToken, Nid, Profile, Rid};
@@ -42,7 +42,8 @@ const NO_RAD: &str = "/dev/null";
 
 /// Where the service finds its ledger and profile, the host it signs for,
 /// the Explorer its status links to (without one, `https://<public_host>`),
-/// and the Pages status address its discovery document advertises, if any.
+/// and the Pages and releases status addresses its discovery document
+/// advertises, if any.
 #[derive(Clone, Debug)]
 pub struct Config {
     pub ledger: PathBuf,
@@ -50,12 +51,14 @@ pub struct Config {
     pub public_host: Host,
     pub explorer_url: Option<ExplorerUrl>,
     pub pages_status_url: Option<StatusUrl>,
+    pub releases_status_url: Option<StatusUrl>,
 }
 
 /// A service's status address, as the discovery document advertises it:
 /// exactly `https://`, a lowercase hostname and a path that starts and ends
 /// in `/`, with no port, userinfo, query or fragment. Documents are named
-/// under it, so it ends in `/`.
+/// under it, so it ends in `/`. A refusal's message begins `status URL`, and
+/// the flag that took the value names its service before it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StatusUrl(String);
 
@@ -92,7 +95,7 @@ impl std::str::FromStr for StatusUrl {
             Ok(Self(value.to_owned()))
         } else {
             Err(
-                "pages status URL must be https://, a lowercase hostname and a path of \
+                "status URL must be https://, a lowercase hostname and a path of \
                  letters, digits, -, ., _ and ~ segments ending in /, without port, userinfo, \
                  query or fragment"
                     .to_owned(),
@@ -341,19 +344,22 @@ async fn discovery(
             version: version.version().to_owned(),
             commit: version.commit(),
             contracts: vec![CONTRACT.to_owned()],
-            services: shared
-                .config
-                .pages_status_url
-                .iter()
-                .map(|url| {
+            services: [
+                (PAGES, &shared.config.pages_status_url),
+                (RELEASES, &shared.config.releases_status_url),
+            ]
+            .into_iter()
+            .filter_map(|(service, url)| {
+                url.as_ref().map(|url| {
                     (
-                        PAGES.to_owned(),
+                        service.to_owned(),
                         ServiceAddresses {
                             status: Some(url.as_str().to_owned()),
                         },
                     )
                 })
-                .collect(),
+            })
+            .collect(),
         },
     )
 }
@@ -664,6 +670,7 @@ mod tests {
             public_host: Host::from_str(HOST).expect("host"),
             explorer_url: None,
             pages_status_url: None,
+            releases_status_url: None,
         };
         configure(&mut config);
         let router = router(config, limits, audit.clone());
@@ -1872,6 +1879,38 @@ mod tests {
             json!({"pages": {"status": "https://pages.example.com/status/"}})
         );
         assert_eq!(body["contracts"], json!(["weforge-registry-v1"]));
+    }
+
+    #[tokio::test]
+    async fn discovery_lists_the_releases_status_address() {
+        let harness = harness_configured(Limits::default(), |config| {
+            config.pages_status_url =
+                Some(StatusUrl::from_str("https://pages.example.com/status/").expect("status URL"));
+            config.releases_status_url = Some(
+                StatusUrl::from_str("https://releases.example.com/status/").expect("status URL"),
+            );
+        });
+        let (status, _, body) = send(&harness.router, Method::GET, "/registry", &[], "").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(
+            body["services"],
+            json!({"pages": {"status": "https://pages.example.com/status/"},
+                   "releases": {"status": "https://releases.example.com/status/"}})
+        );
+    }
+
+    #[tokio::test]
+    async fn discovery_without_releases_omits_it() {
+        let harness = harness_configured(Limits::default(), |config| {
+            config.pages_status_url =
+                Some(StatusUrl::from_str("https://pages.example.com/status/").expect("status URL"));
+        });
+        let (status, _, body) = send(&harness.router, Method::GET, "/registry", &[], "").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(
+            body["services"],
+            json!({"pages": {"status": "https://pages.example.com/status/"}})
+        );
     }
 
     #[test]

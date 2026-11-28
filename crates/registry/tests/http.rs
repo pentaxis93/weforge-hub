@@ -127,35 +127,51 @@ fn refuses_an_explorer_url_that_is_not_an_https_origin() {
     }
 }
 
-#[test]
-fn refuses_a_pages_status_url_that_is_not_an_https_directory() {
+/// Status addresses `serve` refuses for every service's flag.
+const REFUSED_STATUS_URLS: [&str; 5] = [
+    "http://status.example.com/status/",
+    "https://status.example.com/status",
+    "https://status.example.com:8443/status/",
+    "https://status.example.com/status/?page=1",
+    "https://Status.example.com/status/",
+];
+
+/// Assert that `serve` refuses each of [`REFUSED_STATUS_URLS`] given to
+/// `--<service>-status-url`, naming the service.
+fn refuses_status_urls(service: &str) {
     let root = TempDir::new();
     let home = root.0.join("profile");
     std::fs::create_dir(&home).expect("create profile");
     let ledger = root.0.join("ledger.sqlite3");
     Registry::open(&ledger).expect("create ledger");
 
-    for url in [
-        "http://pages.example.com/status/",
-        "https://pages.example.com/status",
-        "https://pages.example.com:8443/status/",
-        "https://pages.example.com/status/?page=1",
-        "https://Pages.example.com/status/",
-    ] {
+    for url in REFUSED_STATUS_URLS {
         let output = Command::new(binary())
             .args(arguments(&ledger, &home, "seed.example.com"))
-            .args(["--pages-status-url", url])
+            .args([&format!("--{service}-status-url"), url])
             .output()
             .expect("run registry serve");
 
         assert_eq!(
             failed(&output)["error"],
-            "pages status URL must be https://, a lowercase hostname and a path of \
-             letters, digits, -, ., _ and ~ segments ending in /, without port, userinfo, \
-             query or fragment",
+            format!(
+                "{service} status URL must be https://, a lowercase hostname and a path of \
+                 letters, digits, -, ., _ and ~ segments ending in /, without port, userinfo, \
+                 query or fragment"
+            ),
             "{url}"
         );
     }
+}
+
+#[test]
+fn refuses_a_pages_status_url_that_is_not_an_https_directory() {
+    refuses_status_urls("pages");
+}
+
+#[test]
+fn a_releases_status_url_is_validated_as_pages_is() {
+    refuses_status_urls("releases");
 }
 
 #[test]
@@ -169,6 +185,10 @@ fn serves_on_the_reported_address_until_sigterm() {
         .args(arguments(&ledger, &home, "seed.example.com"))
         .args(["--explorer-url", "https://explorer.example.com"])
         .args(["--pages-status-url", "https://pages.example.com/status/"])
+        .args([
+            "--releases-status-url",
+            "https://releases.example.com/status/",
+        ])
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .spawn()
@@ -230,7 +250,8 @@ fn serves_on_the_reported_address_until_sigterm() {
         discovery.json(),
         serde_json::json!({"service": "registry", "version": version, "commit": commit,
                            "contracts": ["weforge-registry-v1"],
-                           "services": {"pages": {"status": "https://pages.example.com/status/"}}})
+                           "services": {"pages": {"status": "https://pages.example.com/status/"},
+                                        "releases": {"status": "https://releases.example.com/status/"}}})
     );
     assert_eq!(http(address, "GET", "/registry/v1", &[]).status, 404);
 

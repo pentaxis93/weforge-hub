@@ -48,12 +48,12 @@ Every response has a JSON object body and `Cache-Control: no-store`.
   that report on this seed's repositories:
 
   ```json
-  {"service":"registry","version":"0.2.0","commit":"1b7605c69ec770223971786978f7e85225016da1","contracts":["weforge-registry-v1"],"services":{"pages":{"status":"https://pages.weforge.build/status/"}}}
+  {"service":"registry","version":"0.2.0","commit":"1b7605c69ec770223971786978f7e85225016da1","contracts":["weforge-registry-v1"],"services":{"pages":{"status":"https://pages.weforge.build/status/"},"releases":{"status":"https://releases.weforge.build/status/"}}}
   ```
 
   Each key is a service's name in WeForge: the stem of the
-  `.weforge/<name>.toml` file that turns the service on, `pages` for WeForge
-  Pages. Its value is an object of the service's public addresses.
+  `.weforge/<name>.toml` file that turns the service on: `pages` for WeForge
+  Pages and `releases` for WeForge's releases service. Its value is an object of the service's public addresses.
   `status` is where the service publishes one status document per
   repository under the [service status contract](service-status.md), an
   `https://` URL ending in `/`. A seed that advertises no service omits
@@ -352,7 +352,7 @@ request and `via` says which path it came through.
 ## Service
 
 ```text
-registry --ledger PATH --rad-home PROFILE serve --listen ADDR --public-host HOST [--explorer-url URL] [--pages-status-url URL]
+registry --ledger PATH --rad-home PROFILE serve --listen ADDR --public-host HOST [--explorer-url URL] [--pages-status-url URL] [--releases-status-url URL]
 ```
 
 Every path is explicit; `RAD_HOME` is ignored. The ledger must already exist.
@@ -372,7 +372,11 @@ address, which the discovery document advertises as
 hostname and a path that starts and ends in `/`, such as
 `https://pages.weforge.build/status/`, whose segments are non-empty runs of
 letters, digits, `-`, `.`, `_` and `~` other than `.` and `..`, with no port,
-userinfo, query or fragment. Without it, the discovery document has no `services`.
+userinfo, query or fragment. `--releases-status-url` is the releases
+service's status address, such as `https://releases.weforge.build/status/`,
+under the same rules, advertised as `{"services":{"releases":{"status":URL}}}`.
+Each is advertised only when given, and without either the discovery document
+has no `services`.
 
 A command-line error for a command line that names `serve`, such as an
 unknown or missing option or a value that does not parse as its type (`ADDR`

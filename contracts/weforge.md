@@ -153,6 +153,20 @@ Anything else at the path is kept as it is, and `warnings` carries
 The report's `status` is `ready` in every case. A non-delegate's `init` leaves
 the working tree as it was.
 
+`.weforge/releases.toml` is the releases service's file, which turns WeForge's
+releases on for a repository. It holds one key, `enabled`, a boolean at its
+top level:
+
+```toml
+enabled = true
+```
+
+Releases are on when `config.toml` names the releases service's seed and
+`releases.toml` holds `enabled = true`, both on the repository's canonical
+default branch; a missing file, a file without the key, and `enabled = false`
+mean off. Every other key is reserved to the releases service, which owns the
+file's schema. `weforge` never writes the file.
+
 ## The report
 
 Each command writes one report to stdout and nothing else there. It is JSON
