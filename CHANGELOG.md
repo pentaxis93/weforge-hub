@@ -35,6 +35,11 @@ Not yet released.
   validated as `--pages-status-url` is; `weforge-registry-api` gains
   `RELEASES`. `contracts/weforge.md` describes `.weforge/releases.toml`,
   whose one key, `enabled`, turns releases on.
+- `weforge status` reports WeForge releases when the seed advertises it:
+  latest, each held version, each version's files with their state and
+  reason, the bytes against the quota and the notes, with a step for each
+  file not served. `--json` carries the document's `releases` member. The
+  warning for a seed that advertises no service now names both.
 
 - One version for the repository, in the root manifest and inherited by
   every crate. A release is one signed tag `releases/<version>`; a release

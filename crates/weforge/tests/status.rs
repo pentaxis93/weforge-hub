@@ -2,7 +2,7 @@
 
 //! `weforge status` against the stub registry, which serves the discovery
 //! document and the registry's status, and here also `WeForge` Pages' status
-//! documents under `/status/`.
+//! documents under `/status/` and `WeForge` releases' under `/releases/`.
 
 mod support;
 
@@ -26,6 +26,11 @@ const TIP: &str = "8fa0b0e5b1f3c0d4e6a7b8c9d0e1f2a3b4c5d6e7";
 const RUN: &str = "2026-10-30T18:20:11Z";
 const FRESH: &str = "2999-01-01T00:00:00Z";
 const URL: &str = "https://weforge.build/nodes/seed.weforge.build/rad:zp3u5PhN9wrNpsGCwfkeedq6MYc";
+const TAG: &str = "5c1f0e2d3b4a59687766554433221100ffeeddcc";
+const CID: &str = "bafkr4ihkr4ld3m4gqkjf4reryxsy2s5tkbxprqkow6fin2iiyvreuzzab4";
+const FETCHING: &str = "https://ci.example.com/linux-arm64 answered HTTP 503";
+const TOO_LARGE: &str = "the file is larger than the 256 MiB a file may hold";
+const UNTAKEN: &str = "release 3f2a: its tag v0.3.0 is not a canonical reference";
 
 fn request(timeout: Option<&str>) -> StatusRequest {
     StatusRequest {
@@ -78,6 +83,61 @@ fn advertise(stub: &StubRegistry, address: &str) {
         status: 200,
         body: body.clone(),
     });
+}
+
+/// A releases document with a served version and a held one, whose files
+/// are serving, pending and skipped.
+fn releases_document(stale_after: &str) -> Value {
+    let file = |name: &str, size: Option<u64>, state: &str, reason: Option<&str>| json!({"name": name, "cid": CID, "size": size, "state": state, "reason": reason});
+    let version = |version: &str, files: Vec<Value>| {
+        json!({"version": version, "candidate": false, "tag": TAG,
+               "refs": [format!("refs/tags/v{version}")], "commit": TIP, "files": files})
+    };
+    json!({"schema_version": 1, "rid": RID, "run": RUN, "stale_after": stale_after,
+    "declared": true, "names": [], "notes": [UNTAKEN],
+    "releases": {
+        "latest": "0.1.0",
+        "held": [{"version": "0.2.0", "reason": "linux-arm64 is pending"}],
+        "bytes": 12_582_912, "quota_bytes": 1_073_741_824,
+        "file_quota_bytes": 268_435_456,
+        "versions": [
+            version("0.1.0", vec![file("version", Some(412), "serving", None)]),
+            version("0.2.0", vec![
+                file("linux-arm64", None, "pending", Some(FETCHING)),
+                file("setup.exe", Some(300_000_000), "skipped", Some(TOO_LARGE)),
+            ]),
+        ]}})
+}
+
+/// A seed whose registry answers `registered`, whose Pages answers each
+/// status document with `pages` and whose releases service answers each
+/// with `releases`, and which advertises both.
+fn seed_with_releases(
+    pages: impl Fn() -> Script + Send + 'static,
+    releases: impl Fn() -> Script + Send + 'static,
+) -> StubRegistry {
+    let stub = StubRegistry::start(move |request| {
+        if request.path().starts_with("/status/") {
+            pages()
+        } else if request.path().starts_with("/releases/") {
+            releases()
+        } else {
+            Script::Respond {
+                status: 200,
+                body: registry::status_body(true, None, URL),
+            }
+        }
+    });
+    let body = json!({"service": "registry", "version": "0.2.0", "commit": null,
+                      "contracts": [registry_api::CONTRACT],
+                      "services": {"pages": {"status": status_address(&stub)},
+                                   "releases": {"status": stub.url().replace("/registry/v1", "/releases/")}}})
+    .to_string();
+    stub.script_discovery(move |_| Script::Respond {
+        status: 200,
+        body: body.clone(),
+    });
+    stub
 }
 
 fn respond(body: String) -> impl Fn() -> Script + Send + 'static {
@@ -270,7 +330,7 @@ fn a_seed_without_pages_reports_registration_alone() {
     assert_eq!(
         json["warnings"],
         json!([
-            "The WeForge seed at 127.0.0.1 advertises no WeForge Pages status, so this report gives registration alone."
+            "The WeForge seed at 127.0.0.1 advertises no status for WeForge Pages or WeForge releases, so this report gives registration alone."
         ])
     );
     assert!(status_requests(&stub).is_empty());
@@ -564,4 +624,127 @@ fn without_a_checkout_or_rid_it_is_not_git() {
         "weforge status needs a repository ID or a checkout of a Radicle repository."
     );
     assert!(stub.all_requests().is_empty());
+}
+
+#[test]
+fn releases_are_reported_when_advertised() {
+    let f = Fixture::new();
+    let stub = seed_with_releases(
+        respond(document(&[serving(DERIVED, "derived")], FRESH)),
+        respond(releases_document(FRESH).to_string()),
+    );
+
+    let report = run(&f, &stub, &request(None)).unwrap();
+    let json = value(&report);
+
+    assert_eq!(json["status"], "ready");
+    assert_eq!(json["warnings"], json!([]));
+    assert_eq!(
+        json["next_steps"],
+        json!([
+            format!(
+                "linux-arm64 of 0.2.0 is not fetched yet: {FETCHING}. WeForge releases tries it again, waiting longer after each failed attempt; run weforge status again later."
+            ),
+            format!("setup.exe of 0.2.0 is not served: {TOO_LARGE}."),
+            format!("WeForge releases: {UNTAKEN}."),
+        ])
+    );
+    assert_eq!(
+        status_requests(&stub),
+        [format!("/status/{RID}.json")],
+        "Pages is read under its own address"
+    );
+    assert!(
+        stub.requests()
+            .iter()
+            .any(|request| request.path() == format!("/releases/{RID}.json")),
+        "the releases document is read under its own address"
+    );
+    assert_eq!(
+        render(&report, false),
+        format!(
+            "Status: ready\nRID: {RID}\nRegistered: yes\n\
+             WeForge Pages: declared, as of {RUN}\n\
+             \x20 {DERIVED} (derived): serving at 8fa0b0e\n\
+             WeForge releases: declared, as of {RUN}\n\
+             \x20 latest: 0.1.0\n\
+             \x20 held 0.2.0: linux-arm64 is pending\n\
+             \x20 0.1.0 version serving\n\
+             \x20 0.2.0 linux-arm64 pending: {FETCHING}\n\
+             \x20 0.2.0 setup.exe skipped: {TOO_LARGE}\n\
+             \x20 12582912 of 1073741824 bytes used\n\
+             \x20 note: {UNTAKEN}\n\
+             Next: linux-arm64 of 0.2.0 is not fetched yet: {FETCHING}. WeForge releases tries it again, waiting longer after each failed attempt; run weforge status again later.\n\
+             Next: setup.exe of 0.2.0 is not served: {TOO_LARGE}.\n\
+             Next: WeForge releases: {UNTAKEN}.\n"
+        )
+    );
+}
+
+#[test]
+fn a_seed_without_the_releases_service_reports_none_of_it() {
+    let f = Fixture::new();
+    let stub = seed(
+        true,
+        respond(document(&[serving(DERIVED, "derived")], FRESH)),
+    );
+    advertise(&stub, &status_address(&stub));
+
+    let report = run(&f, &stub, &request(None)).unwrap();
+    let json = value(&report);
+
+    assert_eq!(
+        json["services"],
+        json!({"pages": {"run": RUN, "stale_after": FRESH, "declared": true,
+                         "names": [serving(DERIVED, "derived")], "notes": []}})
+    );
+    assert_eq!(json["warnings"], json!([]));
+    assert_eq!(json["next_steps"], json!([]));
+    assert!(!render(&report, false).contains("releases"));
+}
+
+#[test]
+fn a_stale_releases_document_warns() {
+    let f = Fixture::new();
+    let stub = seed_with_releases(
+        respond(document(&[serving(DERIVED, "derived")], FRESH)),
+        respond(releases_document("2026-10-30T18:30:11Z").to_string()),
+    );
+
+    let json = value(&run(&f, &stub, &request(None)).unwrap());
+
+    assert_eq!(
+        json["warnings"],
+        json!([format!(
+            "WeForge releases has not polled since {RUN}; what it reports may be out of date."
+        )])
+    );
+}
+
+#[test]
+fn json_carries_the_releases_members() {
+    let f = Fixture::new();
+    let document = releases_document(FRESH);
+    let stub = seed_with_releases(
+        || Script::Respond {
+            status: 404,
+            body: String::new(),
+        },
+        respond(document.to_string()),
+    );
+
+    let report = run(&f, &stub, &request(None)).unwrap();
+    let json = value(&report);
+
+    let mut expected = document;
+    let members = expected.as_object_mut().unwrap();
+    members.remove("schema_version");
+    members.remove("rid");
+    assert_eq!(json["services"]["releases"], expected);
+    assert_eq!(json["services"]["pages"], Value::Null);
+    let text = render(&report, true);
+    assert!(
+        text.contains("\"services\":{\"pages\":null,\"releases\":{"),
+        "pages comes first: {text}"
+    );
 }

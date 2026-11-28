@@ -21,7 +21,7 @@ written in Rust and distributed as a single executable.
 | Command | Starting condition and result |
 | --- | --- |
 | `weforge init [DIRECTORY]` | Create the Git and Radicle layers where they are missing and register the repository with WeForge. Rerunning resumes. The result is a public Radicle repository. |
-| `weforge status [RID]` | Target the current Radicle checkout or an explicit `rad:z…` repository ID. Report whether the repository is registered and what the WeForge services the seed advertises report for it: today WeForge Pages, every name it serves or refuses and why. It reads only: no key, no node, no prompt. |
+| `weforge status [RID]` | Target the current Radicle checkout or an explicit `rad:z…` repository ID. Report whether the repository is registered and what the WeForge services the seed advertises report for it: WeForge Pages, every name it serves or refuses and why, and WeForge releases, each version's files with their state and why, latest and the bytes against the quota. It reads only: no key, no node, no prompt. |
 | `weforge remove [RID]` | Target the current Radicle checkout or an explicit `rad:z…` repository ID. Ask `[y/N]` before deleting only the seed's copy; automation supplies `--yes`. The local repository and other nodes' copies stay unchanged. |
 | `weforge tools` | Install or repair the Radicle tools WeForge uses: Radicle (`rad`, `radicle-node`, `git-remote-rad`), Radicle's artifact tools (`rad-artifact`, `rad-artifact-node`) and the Git and OpenSSH prerequisites. Compatible installed tools are reused and existing commands are never overwritten. It is safe to rerun, and the WeForge installer runs it. |
 
@@ -375,11 +375,13 @@ convention in
 checkout's `rad` remote, and needs no Radicle profile, so anyone can run it
 for any repository. It reads the discovery document and the registry's
 status as `init` does, under one timeout, then the document of each service
-it knows that the seed advertises, today WeForge Pages. The report says
-whether the repository is registered and, for WeForge Pages, each name with
-its kind, its state and the service's own reason, and its next steps say what
-the publisher can change: another label,
-a domain's TXT record, a declaration, or a poll to wait for. A document the
+it knows that the seed advertises: WeForge Pages and WeForge releases. The
+report says whether the repository is registered; for WeForge Pages, each
+name with its kind, its state and the service's own reason; and for WeForge
+releases, the latest version, each held version and why, each version's
+files with their state and reason, and the bytes against the quota. Its next
+steps say what the publisher can change: another label, a domain's TXT
+record, a declaration, a file the service refused, or a poll to wait for. A document the
 service has not rewritten in time is still reported, with a warning; a seed
 that advertises no service is reported for registration alone, with a
 warning. A website view of the same documents is a later change.
@@ -431,8 +433,9 @@ versions, and installation mechanisms remain to be selected and verified.
     after removal. Verify that fatal failures have no resume command.
 11. Read the status of a registered repository whose label is held, one
     whose label is refused, an unregistered one, one Pages holds nothing for,
-    and one on a seed that advertises no Pages; verify the report, its next
-    steps and that nothing local changes.
+    one whose releases have files serving, pending and skipped, one on a seed
+    that advertises Pages alone and one on a seed that advertises no service;
+    verify the report, its next steps and that nothing local changes.
 12. Run the host checks and macOS compile check for every change; qualify
     installation and node lifecycle on supported platform hosts, including
     WSL2 shutdown and restart, as [testing](testing.md) describes.

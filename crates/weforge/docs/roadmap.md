@@ -48,4 +48,4 @@ was published as signed archives on weforge.build on 2026-10-13, and the
 - Repair interrupted native Radicle creation from storage while retaining the RID and preserving signed repositories.
 - Recover registration after timeout or lost responses by reading current registry status.
 - Remove a repository from the seed with `weforge remove`, leaving the local repository and other nodes' copies unchanged.
-- Read how WeForge sees a repository with `weforge status`: its registration and every name WeForge Pages serves or refuses, with the reason, from the status document the seed advertises.
+- Read how WeForge sees a repository with `weforge status`: its registration, every name WeForge Pages serves or refuses, and every release file WeForge releases serves or refuses, each with the reason, from the status documents the seed advertises.

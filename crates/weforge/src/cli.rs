@@ -90,7 +90,7 @@ enum Command {
         #[arg(long)]
         timeout: Option<String>,
     },
-    /// Report how WeForge sees a repository: whether it is registered, and what WeForge Pages reports for it when the seed advertises Pages. Reads only; changes nothing.
+    /// Report how WeForge sees a repository: whether it is registered, and what WeForge Pages and WeForge releases report for it, each when the seed advertises it. Reads only; changes nothing.
     #[expect(
         clippy::doc_markdown,
         reason = "clap uses this documentation verbatim as command help"

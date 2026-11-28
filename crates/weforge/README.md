@@ -146,7 +146,8 @@ Run `weforge status` in a Radicle checkout, or pass its `rad:z…` ID from
 anywhere, to see how WeForge sees a repository: whether it is registered
 and, when the seed advertises WeForge Pages, every name the repository asks
 for or holds there, whether it is served, and the service's own reason when
-it is not:
+it is not. When the seed advertises WeForge releases, it reports each
+version's files the same way, with the latest version and the bytes used:
 
 ```text
 $ weforge status
@@ -199,10 +200,11 @@ describes the loopback registry.
 - Unseeded repositories are seeded with scope `all` before registration.
   Registration reads status first and adds only when unknown. It is ready
   when the registry reports the repository registered.
-- `weforge status` reads the registry's status and, when the seed
-  advertises WeForge Pages, its status document, and reports them with the
-  steps that would change them. Until the seed advertises Pages, it
-  reports registration alone, with a warning.
+- `weforge status` reads the registry's status and, for WeForge Pages and
+  WeForge releases each, the status document when the seed advertises the
+  service, and reports them with the steps that would change them. A seed
+  that advertises neither is reported for registration alone, with a
+  warning.
 - `weforge tools` installs or repairs Radicle, its artifact tools and Git and
   OpenSSH prerequisites. It reuses compatible tools, installs the rest from
   pinned, checksum-verified downloads under `~/.local/share/weforge/toolchains/`,

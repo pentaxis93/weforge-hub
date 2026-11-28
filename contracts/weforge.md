@@ -78,9 +78,9 @@ the repository, as `init` does, then the status document of each WeForge
 service it knows that the discovery document advertises, as the
 [service status contract](service-status.md) defines it:
 `<status><rid>.json` under the service's `status` address. This `weforge`
-knows WeForge Pages, `pages`; a service it does not know is left out of its
-report. Every read shares one `--timeout`, default `3m`, and an unreachable
-or busy seed or service is retried within it.
+knows WeForge Pages, `pages`, and WeForge releases, `releases`; a service it
+does not know is left out of its report. Every read shares one `--timeout`,
+default `3m`, and an unreachable or busy seed or service is retried within it.
 
 The report's `status` is `ready` when the registry answers that the
 repository is registered and `not_registered` when it answers that it is not,
@@ -89,22 +89,32 @@ service's part. It adds two members:
 
 - `registered`, the registry's answer; and
 - `services`, an object with one member per service it knows that the
-  seed advertises, `pages` first: the service's document less its
-  `schema_version` and `rid`, or null when the service answers `404` and so
-  holds nothing for the repository.
+  seed advertises, `pages` first, then `releases`: the service's document
+  less its `schema_version` and `rid`, the releases document's `releases`
+  member included, or null when the service answers `404` and so holds
+  nothing for the repository.
 
 ```json
 {"schema_version":1,"status":"ready","path":"/home/alice/docs","rid":"rad:z6k5SHCkrAeE5ZMJiURaLvBkEN3c","registered":true,"services":{"pages":{"run":"2026-10-30T18:20:11Z","stale_after":"2026-10-30T18:30:11Z","declared":true,"names":[{"name":"z6k5shckraee5zmjiuralvbken3c.weforge.page","kind":"derived","state":"serving","tip":"8fa0b0e5b1f3c0d4e6a7b8c9d0e1f2a3b4c5d6e7","reason":null},{"name":"docs.weforge.page","kind":"label","state":"skipped","tip":null,"reason":"the label docs is held by rad:zyT4ocmuv2yx1aT2B9CQVwtVoFzr"}],"notes":[]}},"warnings":[],"error":null,"resume":null,"next_steps":["docs.weforge.page is not served: the label docs is held by rad:zyT4ocmuv2yx1aT2B9CQVwtVoFzr. Choose another label in .weforge/pages.toml."]}
 ```
 
-`next_steps` says what the publisher can do about each name that is not
-served and each note: choose another label, check a domain's entry and TXT
-record, wait for the service's next poll. For a `404` it gives both
-readings: the repository does not declare the service, or the declaration
-was pushed after the service's last poll. A seed that advertises no service
-this `weforge` knows gives `services` as `{}` and a warning. A document whose
+`next_steps` says what the publisher can do about each name or file that is
+not served and each note: choose another label, check a domain's entry and
+TXT record, wait for the service's next poll. A file the releases service
+skipped has its reason as its step, since the reason says what the service
+refused. For a `404` it gives both readings: the repository does not declare
+the service, or the declaration was pushed after the service's last poll. A seed that advertises no service
+this `weforge` knows gives `services` as `{}` and a warning; one that
+advertises some of them reports those and no warning. A document whose
 `stale_after` has passed is reported as it is, with a warning that the
 service has not polled since its `run`.
+
+The text form gives one block per service, with its first line
+`<service>: declared|not declared, as of <run>`. Pages' block has a line per
+name. The releases block has `latest: <version>` or `latest: none`, a line
+`held <version>: <reason>` for each held version, a line
+`<version> <name> <state>[: <reason>]` for each file, then
+`<bytes> of <quota> bytes used`. Each block ends with its notes.
 
 A status failure uses the codes `init` uses for the same reads:
 `incompatible-seed` for the discovery document, `public-unavailable` for a

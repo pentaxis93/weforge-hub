@@ -1,14 +1,14 @@
 //! `weforge status`: how `WeForge` sees one repository, read from the seed's
 //! registry and from the status document of each `WeForge` service this
-//! command knows that the seed advertises, today `WeForge` Pages. It needs no
-//! key and changes nothing.
+//! command knows that the seed advertises: `WeForge` Pages and `WeForge`
+//! releases. It needs no key and changes nothing.
 
 use std::fmt::Write as _;
 use std::time::Instant;
 
-use registry_api::PAGES;
+use registry_api::{PAGES, RELEASES};
 use serde::Serialize;
-use status_api::{Document, Kind, Name, SCHEMA_VERSION, State};
+use status_api::{Document, Kind, Name, Releases, SCHEMA_VERSION, State};
 use time::OffsetDateTime;
 
 use crate::{
@@ -27,6 +27,42 @@ use crate::{
 /// What the `pages.toml` steps name.
 const PAGES_FILE: &str = ".weforge/pages.toml";
 
+/// What the `releases.toml` steps name.
+const RELEASES_FILE: &str = ".weforge/releases.toml";
+
+/// A `WeForge` service this command knows: its name in the discovery
+/// document, the name the report gives it, the file that turns it on, the
+/// steps its document gives and where the report carries it.
+struct Known {
+    key: &'static str,
+    title: &'static str,
+    file: &'static str,
+    /// What turning the service on publishes, for the steps.
+    publishes: &'static str,
+    /// What the publisher can do about what the document reports.
+    steps: fn(&str, &ServiceStatus) -> Vec<String>,
+    /// Where the report carries the service's part.
+    part: fn(&mut Services) -> &mut Option<Option<ServiceStatus>>,
+}
+
+const KNOWN_PAGES: Known = Known {
+    key: PAGES,
+    title: "WeForge Pages",
+    file: PAGES_FILE,
+    publishes: "its site",
+    steps: pages_steps,
+    part: |services| &mut services.pages,
+};
+
+const KNOWN_RELEASES: Known = Known {
+    key: RELEASES,
+    title: "WeForge releases",
+    file: RELEASES_FILE,
+    publishes: "its releases",
+    steps: releases_steps,
+    part: |services| &mut services.releases,
+};
+
 /// What each `WeForge` service this command knows reports for the
 /// repository, `WeForge` Pages first. A service the seed does not advertise
 /// is absent; one that holds nothing for the repository is null.
@@ -34,6 +70,8 @@ const PAGES_FILE: &str = ".weforge/pages.toml";
 pub struct Services {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pages: Option<Option<ServiceStatus>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub releases: Option<Option<ServiceStatus>>,
 }
 
 /// A service's status document, less the `schema_version` and `rid` the
@@ -47,6 +85,9 @@ pub struct ServiceStatus {
     pub declared: bool,
     pub names: Vec<Name>,
     pub notes: Vec<String>,
+    /// The releases service's own member; a Pages document has none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub releases: Option<Releases>,
 }
 
 impl From<Document> for ServiceStatus {
@@ -57,6 +98,7 @@ impl From<Document> for ServiceStatus {
             declared: document.declared,
             names: document.names,
             notes: document.notes,
+            releases: document.releases,
         }
     }
 }
@@ -75,42 +117,81 @@ pub(crate) fn write_text(report: &Report, out: &mut String) {
 
 impl Services {
     fn write_text(&self, out: &mut String) {
-        let Some(pages) = &self.pages else {
-            return;
-        };
-        let Some(pages) = pages else {
-            out.push_str("WeForge Pages: holds nothing for this repository\n");
-            return;
-        };
-        let _ = writeln!(
-            out,
-            "WeForge Pages: {}, as of {}",
-            if pages.declared {
-                "declared"
-            } else {
-                "not declared"
-            },
-            status_api::rfc3339::format(&pages.run)
-        );
-        for name in &pages.names {
-            let mut line = format!(
-                "  {} ({}): {}",
-                name.name,
-                kind(name.kind),
-                state(name.state)
-            );
-            if let Some(tip) = &name.tip {
-                let _ = write!(line, " at {}", tip.get(..7).unwrap_or(tip));
+        for (known, service) in [
+            (&KNOWN_PAGES, &self.pages),
+            (&KNOWN_RELEASES, &self.releases),
+        ] {
+            if let Some(service) = service {
+                write_service(known, service.as_ref(), out);
             }
-            if let Some(reason) = &name.reason {
+        }
+    }
+}
+
+/// One service's block: its first line, then one line per name, its
+/// releases and one per note.
+fn write_service(known: &Known, service: Option<&ServiceStatus>, out: &mut String) {
+    let Some(service) = service else {
+        let _ = writeln!(out, "{}: holds nothing for this repository", known.title);
+        return;
+    };
+    let _ = writeln!(
+        out,
+        "{}: {}, as of {}",
+        known.title,
+        if service.declared {
+            "declared"
+        } else {
+            "not declared"
+        },
+        status_api::rfc3339::format(&service.run)
+    );
+    for name in &service.names {
+        let mut line = format!(
+            "  {} ({}): {}",
+            name.name,
+            kind(name.kind),
+            state(name.state)
+        );
+        if let Some(tip) = &name.tip {
+            let _ = write!(line, " at {}", tip.get(..7).unwrap_or(tip));
+        }
+        if let Some(reason) = &name.reason {
+            let _ = write!(line, ": {reason}");
+        }
+        let _ = writeln!(out, "{}", sanitize(&line));
+    }
+    if let Some(releases) = &service.releases {
+        write_releases(releases, out);
+    }
+    for note in &service.notes {
+        let _ = writeln!(out, "  note: {}", sanitize(note));
+    }
+}
+
+/// The releases member's lines: `latest`, each held version, each file and
+/// the bytes against the quota.
+fn write_releases(releases: &Releases, out: &mut String) {
+    let latest = releases.latest.as_deref().unwrap_or("none");
+    let _ = writeln!(out, "  latest: {}", sanitize(latest));
+    for held in &releases.held {
+        let line = format!("  held {}: {}", held.version, held.reason);
+        let _ = writeln!(out, "{}", sanitize(&line));
+    }
+    for version in &releases.versions {
+        for file in &version.files {
+            let mut line = format!("  {} {} {}", version.version, file.name, state(file.state));
+            if let Some(reason) = &file.reason {
                 let _ = write!(line, ": {reason}");
             }
             let _ = writeln!(out, "{}", sanitize(&line));
         }
-        for note in &pages.notes {
-            let _ = writeln!(out, "  note: {}", sanitize(note));
-        }
     }
+    let _ = writeln!(
+        out,
+        "  {} of {} bytes used",
+        releases.bytes, releases.quota_bytes
+    );
 }
 
 fn kind(kind: Kind) -> &'static str {
@@ -170,37 +251,45 @@ pub fn run(request: &StatusRequest, env: &mut Environment) -> Result<Report, Err
     let client = Client::new(&config).map_err(located)?;
     let status = flow::lookup(&client, &rid, &env.processes, deadline)
         .map_err(|stop| located(stop.into_error()))?;
-    let advertised = client
-        .discovered()
-        .and_then(|discovery| discovery.services.get(PAGES))
-        .and_then(|service| service.status.clone());
     let mut warnings = Vec::new();
     let mut next_steps = registration_steps(&rid, &status);
     let mut services = Services::default();
-    match advertised {
-        None => warnings.push(format!(
-            "The WeForge seed at {} advertises no WeForge Pages status, so this report gives registration alone.",
-            config.host()
-        )),
-        Some(address) => {
-            let url = document_url(&address, &rid, config.is_loopback()).map_err(located)?;
-            let document = read_pages(&client, &url, &rid, env, deadline).map_err(located)?;
-            match &document {
-                None => next_steps.push(format!(
-                    "WeForge Pages holds nothing for {rid}. To publish a site, commit {PAGES_FILE} with enabled = true beside .weforge/config.toml on the default branch; if you just pushed it, allow WeForge Pages one poll and run weforge status again."
-                )),
-                Some(pages) => {
-                    if OffsetDateTime::now_utc() > pages.stale_after {
-                        warnings.push(format!(
-                            "WeForge Pages has not polled since {}; what it reports may be out of date.",
-                            status_api::rfc3339::format(&pages.run)
-                        ));
-                    }
-                    next_steps.extend(pages_steps(&rid, pages));
+    for known in [&KNOWN_PAGES, &KNOWN_RELEASES] {
+        let Some(address) = client
+            .discovered()
+            .and_then(|discovery| discovery.services.get(known.key))
+            .and_then(|service| service.status.clone())
+        else {
+            continue;
+        };
+        let url = document_url(known, &address, &rid, config.is_loopback()).map_err(located)?;
+        let document = read_document(known, &client, &url, &rid, env, deadline).map_err(located)?;
+        match &document {
+            None => next_steps.push(format!(
+                "{title} holds nothing for {rid}. To publish {publishes}, commit {file} with enabled = true beside .weforge/config.toml on the default branch; if you just pushed it, allow {title} one poll and run weforge status again.",
+                title = known.title,
+                publishes = known.publishes,
+                file = known.file,
+            )),
+            Some(service) => {
+                if OffsetDateTime::now_utc() > service.stale_after {
+                    warnings.push(format!(
+                        "{} has not polled since {}; what it reports may be out of date.",
+                        known.title,
+                        status_api::rfc3339::format(&service.run)
+                    ));
                 }
+                next_steps.extend(declaration_step(known, &rid, service));
+                next_steps.extend((known.steps)(&rid, service));
             }
-            services.pages = Some(document);
         }
+        *(known.part)(&mut services) = Some(document);
+    }
+    if services.pages.is_none() && services.releases.is_none() {
+        warnings.push(format!(
+            "The WeForge seed at {} advertises no status for WeForge Pages or WeForge releases, so this report gives registration alone.",
+            config.host()
+        ));
     }
     Ok(Report {
         schema_version: 1,
@@ -244,15 +333,20 @@ fn registration_steps(rid: &str, status: &Status) -> Vec<String> {
     }
 }
 
+/// The step for a repository whose files do not turn the service on.
+fn declaration_step(known: &Known, rid: &str, service: &ServiceStatus) -> Option<String> {
+    (!service.declared).then(|| {
+        format!(
+            "{rid} does not turn {} on; commit {} with enabled = true beside .weforge/config.toml on the default branch to publish {}.",
+            known.title, known.file, known.publishes
+        )
+    })
+}
+
 /// What the publisher can do about each name that is not served and each
 /// repository-level note.
 fn pages_steps(rid: &str, pages: &ServiceStatus) -> Vec<String> {
     let mut steps = Vec::new();
-    if !pages.declared {
-        steps.push(format!(
-            "{rid} does not turn WeForge Pages on; commit {PAGES_FILE} with enabled = true beside .weforge/config.toml on the default branch to publish its site."
-        ));
-    }
     for name in &pages.names {
         let reason = name
             .reason
@@ -291,10 +385,49 @@ fn pages_steps(rid: &str, pages: &ServiceStatus) -> Vec<String> {
     steps
 }
 
+/// What the publisher can do about each file that is not served and each
+/// repository-level note, a release the service does not take among them.
+/// A skipped file's reason is the step: it says what the service refused.
+fn releases_steps(_rid: &str, service: &ServiceStatus) -> Vec<String> {
+    let mut steps = Vec::new();
+    for version in service
+        .releases
+        .iter()
+        .flat_map(|releases| &releases.versions)
+    {
+        for file in &version.files {
+            let reason = file
+                .reason
+                .as_deref()
+                .map(|reason| format!(": {reason}"))
+                .unwrap_or_default();
+            let file_name = format!("{} of {}", file.name, version.version);
+            steps.push(match file.state {
+                State::Serving => continue,
+                State::Pending => format!(
+                    "{file_name} is not fetched yet{reason}. WeForge releases tries it again, waiting longer after each failed attempt; run weforge status again later."
+                ),
+                State::Skipped => format!("{file_name} is not served{reason}."),
+                State::Failed => format!(
+                    "{file_name} failed{reason}. WeForge releases tries it again only from a location it has not tried."
+                ),
+                State::Kept => format!("{file_name} is kept as it was{reason}."),
+            });
+        }
+    }
+    steps.extend(
+        service
+            .notes
+            .iter()
+            .map(|note| format!("WeForge releases: {note}.")),
+    );
+    steps
+}
+
 /// The repository's document under the advertised status address. The
 /// address must be an `https://` URL ending in `/`, or, for a loopback
 /// registry, `http://127.0.0.1`, with no credentials, query or fragment.
-fn document_url(address: &str, rid: &str, loopback: bool) -> Result<String, Error> {
+fn document_url(known: &Known, address: &str, rid: &str, loopback: bool) -> Result<String, Error> {
     let parsed = reqwest::Url::parse(address).ok();
     let usable = parsed.as_ref().is_some_and(|url| {
         let scheme = match url.scheme() {
@@ -317,15 +450,17 @@ fn document_url(address: &str, rid: &str, loopback: bool) -> Result<String, Erro
         Err(Error::new(
             ErrorCode::PublicUnavailable,
             format!(
-                "The WeForge seed advertises WeForge Pages' status at {}, which is not an https:// address ending in /.",
+                "The WeForge seed advertises {}' status at {}, which is not an https:// address ending in /.",
+                known.title,
                 sanitize(address)
             ),
         ))
     }
 }
 
-/// Pages' document for `rid` at `url`: `None` for `404`.
-fn read_pages(
+/// The service's document for `rid` at `url`: `None` for `404`.
+fn read_document(
+    known: &Known,
     client: &Client,
     url: &str,
     rid: &str,
@@ -335,7 +470,10 @@ fn read_pages(
     let answer = flow::service_document(client, url, &env.processes, deadline, |detail| {
         let mut error = Error::new(
             ErrorCode::ToolFailed,
-            format!("WeForge Pages could not report on {rid} before the timeout: {detail}."),
+            format!(
+                "{} could not report on {rid} before the timeout: {detail}.",
+                known.title
+            ),
         );
         error.recovery =
             "Run the command again, with a longer --timeout if the connection is slow.".into();
@@ -344,12 +482,12 @@ fn read_pages(
     let body = match answer {
         ServiceAnswer::Missing => return Ok(None),
         ServiceAnswer::Unexpected(status) => {
-            return Err(outside(url, &format!("it answered HTTP {status}")));
+            return Err(outside(known, url, &format!("it answered HTTP {status}")));
         }
         ServiceAnswer::Document(body) => body,
     };
     if body.len() > MAX_STATUS_BYTES {
-        return Err(outside(url, "the document is larger than 1 MiB"));
+        return Err(outside(known, url, "the document is larger than 1 MiB"));
     }
     let version = serde_json::from_slice::<serde_json::Value>(&body)
         .ok()
@@ -360,20 +498,23 @@ fn read_pages(
         });
     if let Some(version) = version.filter(|version| *version != u64::from(SCHEMA_VERSION)) {
         let mut error = outside(
+            known,
             url,
             &format!("its schema_version is {version}, and this weforge reads {SCHEMA_VERSION}"),
         );
         if version > u64::from(SCHEMA_VERSION) {
-            error.recovery =
-                "This weforge is older than WeForge Pages. Upgrade weforge, then run the command again."
-                    .into();
+            error.recovery = format!(
+                "This weforge is older than {}. Upgrade weforge, then run the command again.",
+                known.title
+            );
         }
         return Err(error);
     }
     let document: Document = serde_json::from_slice(&body)
-        .map_err(|_| outside(url, "it is not a service status document"))?;
+        .map_err(|_| outside(known, url, "it is not a service status document"))?;
     if document.rid != rid {
         return Err(outside(
+            known,
             url,
             &format!("it reports on {}", sanitize(&document.rid)),
         ));
@@ -381,15 +522,18 @@ fn read_pages(
     Ok(Some(document.into()))
 }
 
-/// `WeForge` Pages answered outside the service status contract.
-fn outside(url: &str, detail: &str) -> Error {
+/// The service answered outside the service status contract.
+fn outside(known: &Known, url: &str, detail: &str) -> Error {
     let mut error = Error::new(
         ErrorCode::PublicUnavailable,
         format!(
-            "WeForge Pages' answer at {url} does not follow the service status contract: {detail}."
+            "{}' answer at {url} does not follow the service status contract: {detail}.",
+            known.title
         ),
     );
-    error.recovery =
-        "Run the command again later; if it persists, WeForge Pages needs its operator.".into();
+    error.recovery = format!(
+        "Run the command again later; if it persists, {} needs its operator.",
+        known.title
+    );
     error
 }
