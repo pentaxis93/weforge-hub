@@ -114,19 +114,14 @@ The migration-window refusal was settled as a new retryable code rather than
 `unsupported-schema`, which stays non-retryable for a ledger newer than the
 program. A ledger awaiting an operator's migration is the condition the
 retryable classification exists for: the same request succeeds later with no
-change by the caller. Learning API Styles (`learningapistyles.epub`, sha256
-6ecc3f5c…, `OEBPS/ch02.html#chapter-api-design-patterns-request-retry`,
-"Request Retry", read in full) states the rule: a failure on the API side is
-retried later, once the issue is likely resolved. Building Microservices
-(`buildingmicroservices2ndedition.epub`, sha256 b5de62e5…,
-`OEBPS/ch05.html#emulate-endpoints`, "Emulate the Old Interface", read in
-full) describes expand and contract as the way to phase a breaking change
-without a window; the home's decision 9 considered and declined it, and this
-design does not reopen that. Building Evolutionary Architectures
-(`buildingevolutionaryarchitectures2ndedition.epub`, sha256 c5ff5ad9…,
-`OEBPS/ch06.html#idm45887149046016`, "Evolving Schemas", read in full)
-treats migrations as versioned with the code and immutable once applied,
-which the idempotent `migrate` follows.
+change by the caller. A failure on the API side is retried later, once the
+issue is likely resolved (library record, 1). Expand and contract is the
+way to phase a breaking change without a window (library record, 2); the
+home's decision 9 considered and declined it, and this design does not
+reopen that. Migrations are versioned with the code and immutable once
+applied (library record, 3), which the idempotent `migrate` follows. What the
+reference library gave is kept privately in `pentaxis93-library:
+citations/weforge/2026-11-01-weforge-ci-design.md`.
 
 ## The ledger
 

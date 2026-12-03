@@ -57,26 +57,20 @@ read:
   commit plus an optional annotated tag, identified by an object id; a
   record linked to a canonical tag inherits the tag's multi-delegate trust;
   the tag must be pushed and canonical before registering against it.
-- **Zero Trust Networks**, 9781492096597,
-  `zerotrustnetworks2ndedition.epub`, sha256 `705bf405`,
-  `OEBPS/ch07.html#decoupling_release_and_artifact_version`, "Decoupling
-  Release and Artifact Versions", read in full. Build artifacts are
-  immutable, write once; the public version is "a separate choice for the
-  project"; the distribution system maps release versions to artifact
-  identities. The release record has this shape: files by content hash,
-  the version carried by the tag.
-- **Building Microservices**, 9781492034025,
-  `buildingmicroservices2ndedition.epub`, sha256 `b5de62e5`,
-  `OEBPS/ch07.html#idm45699528416944`, "Pattern: Monorepo", read in full.
-  One repository lets a change land atomically across the programs it
-  builds; atomic commit is not atomic deploy. A release of the repository
-  does not oblige the seed to deploy in lockstep with users installing the
-  command.
-- **Software Supply Chain Security**, 9781098133702, ch09 "Build
-  Management, DevSecOps, and Release Management", read in full. Assessment
-  level only; not adequate for this question. The library has no release
-  engineering text: searched release, versioning, monorepo, semantic
-  versioning, tagging across cards and tables of contents.
+- **The reference library**, read for what the literature on release
+  engineering says about versions, artifacts and a repository's release. What
+  it gave is kept privately in `pentaxis93-library:
+  citations/weforge/2026-10-26-radicle-releases-design.md`. Build artifacts
+  are immutable and written once, and the public version is a separate
+  choice for the project (library record, 1). The release record has this
+  shape: files by content hash, the version carried by the tag. One
+  repository lets a change land atomically across the programs it builds;
+  atomic commit is not atomic deploy, so a release of the repository does
+  not oblige the seed to deploy in lockstep with users installing the
+  command (library record, 2). One further passage was read at assessment
+  level only and was not adequate for this question; the library has no
+  release engineering text (library record, 3). The record lists no
+  corrections to the catalogue.
 
 ## Goals
 

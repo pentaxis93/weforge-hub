@@ -31,17 +31,16 @@ Nix, and a reviewed deploy is a gate a human can hold. The question is where
 that reason applies and where it does not. The line cannot be drawn by what a
 service does for its users, such as "agent services follow, request-serving
 services pin"; the established sources draw it elsewhere, and agree on these
-points:
+points. What the reference library gave is kept privately in
+`pentaxis93-library: citations/weforge/0002-a-service-follows-its-trunk-when-four-tests-hold.md`.
 
 - Pin what you do not own or cannot test yourself, and admit its changes by
-  reviewed, automated bumps (Ford, Parsons, Kua and Sadalage, *Building
-  Evolutionary Architectures*, "Remove Needless Variability" and "Mitigate
-  External Change"; Renovate's dependency-pinning guidance).
+  reviewed, automated bumps (library record, 1; Renovate's
+  dependency-pinning guidance).
 - Following the trunk is for the deployable you build and test yourself, and
   is sound only when every commit on it is validated by automated means before
-  it becomes a build (Newman, *Building Microservices*, "Continuous Delivery
-  Versus Continuous Deployment"; DORA's continuous delivery and trunk-based
-  development capabilities; Google SRE, "Release Engineering").
+  it becomes a build (library record, 2; DORA's continuous delivery and
+  trunk-based development capabilities; Google SRE, "Release Engineering").
 - Frequency is safe only with small, reversible changes and cheap rollback
   (DORA; AWS Well-Architected OPS05-BP09).
 - Things with many consumers or one-way state get the slower treatment
@@ -54,8 +53,8 @@ points:
   reason, never a stand-in for missing tests (Humble and Farley, *Continuous
   Delivery*; Fowler, "ContinuousDelivery").
 - Deferred upgrades compound into systems nobody dares touch, and the cure is
-  doing the painful thing more often until it is routine (Hohpe, *The Software
-  Architect Elevator*, "If It Hurts, Do It More Often").
+  doing the painful thing more often until it is routine (library record,
+  3).
 
 They disagree in one place. Some Google teams deploy every build that passes
 its tests; Argo CD advises pinning production to a tag or commit, and Debian
