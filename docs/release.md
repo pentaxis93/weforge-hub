@@ -4,10 +4,13 @@ This guide is for whoever releases this repository. The repository has one
 version, and one release is one signed tag, `releases/<version>`, on a
 `main` commit. Every release builds, signs and publishes the `weforge`
 command's archives on weforge.build, whether or not the command changed, and
-registers them in a Radicle release record against the tag. weforge.build
-counts those records as the repository's releases. The seed's `registry` and
-`observatory` are built from the same tag by ops, who operate weforge.build
-and the seed from weforge-infra, when they deploy it.
+registers them in a Radicle release record against the tag. Each final release
+becomes the version the [installer](../release/install.sh) selects by default.
+The installer asks for that version's archive for the user's platform, so a
+final release without the archives would break fresh command installs.
+weforge.build counts the records as the repository's releases. When ops
+deploys the seed from weforge-infra, it builds the seed's `registry` and
+`observatory` from the same tag.
 
 ## Three kinds of version
 

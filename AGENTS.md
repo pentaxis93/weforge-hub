@@ -9,12 +9,13 @@ Decisions that bind more than one WeForge repository are recorded in weforge-com
 
 Checks, from the repository root:
 
-    export CARGO_BUILD_JOBS=2
     cargo fmt --check
     cargo clippy --all-targets -- -D warnings
     cargo test
     cargo xtask check-versions
     cargo xtask check-macos
+
+On shared hosts, set `CARGO_BUILD_JOBS=2` to limit build concurrency.
 
 Delivery: none from this repository. A change is done once its patch is merged
 to `main`; command changes reach users with the next final release, made by

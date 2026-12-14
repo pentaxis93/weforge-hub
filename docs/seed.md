@@ -40,9 +40,10 @@ With Rust 1.98.0 selected by [`rust-toolchain.toml`](../rust-toolchain.toml), bu
 from the repository root:
 
 ```sh
-export CARGO_BUILD_JOBS=2
 cargo build --release -p registry -p observatory
 ```
+
+On shared hosts, set `CARGO_BUILD_JOBS=2` to limit build concurrency.
 
 Build exactly these two packages. Cargo unifies the features of a dependency
 across every package in one build, so a wider selection, such as the whole

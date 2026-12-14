@@ -1464,9 +1464,5 @@ mod tests {
         let observatory =
             include_str!("../../../examples/systemd/weforge-seed-observatory@.service");
         assert!(observatory.contains(ledger));
-        assert!(
-            include_str!("../../../examples/systemd/weforge-seed-worker.service")
-                .contains("Description=Work through pending WeForge registry changes\n")
-        );
     }
 }

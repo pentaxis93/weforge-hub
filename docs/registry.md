@@ -36,11 +36,14 @@ checkout, build both of the seed's programs together, as the
 at its stable entry point:
 
 ```sh
-CARGO_BUILD_JOBS=2 cargo build --locked --release -p registry -p observatory
+cargo build --locked --release -p registry -p observatory
 sudo install -d -o root -g root -m 0755 /usr/local/libexec/weforge-seed
 sudo install -o root -g root -m 0755 target/release/registry \
   /usr/local/libexec/weforge-seed/registry
 ```
+
+On shared hosts, set `CARGO_BUILD_JOBS=2` for the Cargo build to limit
+concurrency.
 
 Both services execute `/usr/local/libexec/weforge-seed/registry`. The same
 directory holds the seed's other operator binary, `observatory`, which the
