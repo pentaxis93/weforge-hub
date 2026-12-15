@@ -98,8 +98,9 @@ and remove requests have no body; a non-empty body is `invalid-request`.
 ```
 
 The challenge is 32 random bytes. It is valid for 60 seconds and for exactly
-one signed request. At most 10,000 challenges are outstanding; beyond that the
-answer is `503 busy`. A restart forgets every outstanding challenge.
+one signed request. The server bounds the number of outstanding challenges
+and answers `503 busy` when the challenge store is full. A restart forgets
+every outstanding challenge.
 
 ### Add and remove
 
@@ -161,8 +162,8 @@ Explorer origin and defaults to `https://<host>`. WeForge's is
 `https://weforge.build/nodes/seed.weforge.build/<rid>`.
 
 Status takes no query; a request with a non-empty query is `invalid-request`.
-Status and service reads share at most 32 concurrent slots; beyond that the
-answer is `503 busy`.
+Status and service reads share a bounded pool of concurrent slots. When the
+pool is full, the server answers `503 busy`.
 
 ### Services endpoint
 
@@ -181,8 +182,8 @@ lengths. The list is empty when none qualifies.
 A `{service}` other than the known name `ci` is `404 invalid-request`.
 A non-empty query is `invalid-request`, and any method but `GET` and
 `HEAD` is `405 invalid-request`, as for status. The response carries
-`Cache-Control: no-store`. Service reads share status's 32 concurrency slots
-and answer `503 busy` when those slots are occupied. Each request opens the
+`Cache-Control: no-store`. Service reads share the status read pool and
+answer `503 busy` when all its slots are occupied. Each request opens the
 existing ledger through a read-only connection.
 
 ## Signed requests
@@ -234,8 +235,9 @@ For a signed request the server, in order:
 
 1. validates the body, the RID and the header grammar (`invalid-request`,
    `invalid-rid`);
-2. reserves one of at most four concurrent add or remove slots, or answers
-   `busy` without spending the challenge;
+2. reserves a slot in the bounded pool shared by add and remove, or answers
+   `503 busy`
+   without spending the challenge;
 3. spends the challenge; an unknown, spent or expired challenge is
    `invalid-challenge`, and the three cases are indistinguishable;
 4. verifies the signature over the text it rebuilds (`bad-signature`); the

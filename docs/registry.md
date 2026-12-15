@@ -106,6 +106,8 @@ importing; a one-shot `reconcile` releases it when it finishes. Once adopted,
 use the ledger to decide which repositories are registered; importing node
 inventory is not a recovery procedure.
 
+Ledger connections wait up to five seconds for SQLite to release a busy lock.
+
 ## Run the worker
 
 The example [service](../examples/systemd/weforge-seed-worker.service) runs
@@ -115,6 +117,7 @@ second. Each row gets the full `--timeout` budget, 180 seconds in the example,
 so a slow fetch delays the rows behind it by up to that long. A row that stays
 pending is retried after a minute, but new rows go ahead of retries and failing
 rows take turns, so a row that keeps failing never holds up a newer request.
+The example's 180-second budget is also the default.
 
 The worker never creates a ledger and refuses to start with `ledger-failed`
 until one exists, so [import the node](#import-an-existing-node) first. A host

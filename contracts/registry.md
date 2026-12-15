@@ -99,9 +99,9 @@ the CLI owns JSON envelopes, journaling, and exit statuses.
   host byte for byte. `PublicUrl::new(host, explorer)` pairs a public host
   with an optional Explorer and builds the status URL.
 - `Timeout` is the time the seed may spend on one piece of pending work.
-  `Timeout::from_secs(seconds)` refuses zero as `invalid-option`, and
-  `Timeout::DEFAULT` is 180 seconds. Reconcile, restore and work take a
-  `Timeout`, so none of them can be given a zero budget.
+  `Timeout::from_secs(seconds)` refuses zero as `invalid-option`.
+  Reconcile, restore and work take a `Timeout`, so each gets a positive
+  budget. `Timeout::DEFAULT` supplies the default budget.
 - `reconcile(node, timeout, cancellation)` and
   `restore(node, timeout, cancellation)` return `ReconcileReport`, containing
   `busy`, per-RID `Outcome` values, and `Totals`. Each outcome has an `Action`,
@@ -122,10 +122,10 @@ the CLI owns JSON envelopes, journaling, and exit statuses.
   not attempted, oldest `requested_at` first with ties broken by the order
   they were recorded (SQLite `rowid`), and then the one whose last attempt in
   this run started longest ago. When none is ready it looks again after
-  `options.idle`. `WorkOptions::new(timeout)` sets one second of idle wait and
-  one minute of retry delay. Cancellation, including one that interrupts a
-  request, returns `Ok(())` and leaves that request pending. A reconcile lock
-  held elsewhere is `lock-failed`, and a ledger or storage failure that would
+  `options.idle`. `WorkOptions::new(timeout)` supplies
+  the default idle interval and retry delay. Cancellation, including when it
+  interrupts a request, returns `Ok(())` and leaves that request pending.
+  A reconcile lock held elsewhere is `lock-failed`, and a ledger or storage failure that would
   stop `reconcile` is returned as the plain error, without a report.
 - `import(profile, cancellation)` returns `Imported`, with sorted `imported`,
   `skipped`, and `pending` RID lists.
@@ -267,8 +267,8 @@ validates only its selected pending rows and their joined repository rows,
 so an empty reconcile does not read unrelated repository rows. Status,
 remove, import, and restore likewise validate the rows they select or affect.
 SQLite uses rollback journaling, `synchronous=FULL`, parameterized queries,
-and a busy timeout no greater than five seconds. No transaction remains open
-over a native or Git command. Add, remove, entitle, revoke, service-node
+and a bounded busy wait. No transaction remains open over a native or Git
+command. Add, remove, entitle, revoke, service-node
 changes and restore marking use short `BEGIN IMMEDIATE` transactions without
 taking the reconciliation lock; `reconcile`, `work`, `import` and the
 migration of a version-1 ledger hold that lock (see below). The reconciler settles only the exact pending
@@ -390,10 +390,10 @@ After the fetch, it reads the node's own `refs/rad/id` identity document through
 with library reads does not change the observable acceptance rule or order.
 
 The configured timeout is a fresh monotonic budget for each pending request.
-`rad seed` and `rad unseed` each receive at most ten seconds of it, and the
-sync timeout is a positive integral number of seconds within that request's
-remaining budget. A run may therefore take up to the number of selected
-requests times the configured timeout. Sync exit zero is not evidence of a
+The reconciler caps the time for each `rad seed` and `rad unseed` call within
+that budget. The sync timeout is a positive integral number of seconds
+within the request's remaining budget. A run may therefore take up to the
+number of selected requests times the configured timeout. Sync exit zero is not evidence of a
 usable copy:
 only successful identity inspection establishes usability. The identity read
 first applies the [storage checks](#storage-checks). Any
@@ -448,13 +448,14 @@ ledger file that does not exist is refused with `ledger-failed` before the lock
 file is created. It then waits, checking for cancellation, while another
 process holds `<ledger>.lock`, and holds the lock from then until it exits.
 It processes pending work as the library's `work` describes, giving each
-request a fresh `--timeout` budget (default 180 seconds). A request left
-pending by a failure is retried after one minute, and an unverified add still
+request a fresh `--timeout` budget, using the default when the option is
+omitted. A request left pending by a failure
+becomes eligible again after its retry delay, and an unverified add still
 expires after seven days. Requests not yet attempted are taken before any
 retry, and requests that keep failing take turns, least recently attempted
-first, so they cannot hold up newer requests even when an attempt lasts longer
-than the minute. The attempt history and cool-downs live in the process's
-memory and start empty after a restart.
+first. New requests are still taken before retries when an attempt takes
+longer than its retry delay. The attempt history and cool-downs live in the
+process's memory and start empty after a restart.
 
 For each processed request, `work` writes one compact outcome object,
 `{rid, action, result, error}` as in the reconcile envelope, followed by a
