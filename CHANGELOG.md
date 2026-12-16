@@ -8,7 +8,7 @@ raises the minor version and any other change the patch version.
 
 ## 0.2.0
 
-Not yet released.
+2026-12-16
 
 - Registry ledger version 2 adds `entitlements` and `services`.
   `registry migrate` explicitly moves a version-1 ledger to version 2 in
