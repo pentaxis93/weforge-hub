@@ -6,6 +6,10 @@ libraries they and other WeForge services build on. One version covers the
 repository. Before 1.0, a change that breaks a contract under `contracts/`
 raises the minor version and any other change the patch version.
 
+## 0.2.1
+
+Not yet released.
+
 ## 0.2.0
 
 2026-12-16
