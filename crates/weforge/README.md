@@ -57,7 +57,7 @@ Run `weforge init` at the project root, or give that root as `DIRECTORY`.
 It reuses existing Git and Radicle layers and completes registration. A public
 Radicle repository can join WeForge through its delegate's invocation; a
 non-delegate can attach a working copy when it is already registered.
-Project files, history and staged or unstaged work are preserved.
+Project files, history, and staged or unstaged work are preserved.
 
 A delegate's `init` also leaves `.weforge/config.toml` in the project, naming
 the seed. WeForge services read it from the repository's default branch beside
@@ -135,7 +135,7 @@ and directory of the invocation; a native-creation repair also supplies the
 name and description needed to keep the RID. Local project work remains usable.
 Other failures report an error with recovery guidance where applicable.
 
-Every invocation observes current Git, Radicle and registry state. Rerunning
+Every invocation observes current Git, Radicle, and registry state. Rerunning
 resumes missing work and reads registry status again, including after a lost
 add response. After removal, a delegate's `init` can register the repository
 again.
@@ -187,10 +187,10 @@ describes the loopback registry.
   `rad init`, attaches with native `rad init --existing`, or reuses an existing
   public repository. A delegate's run writes one project file,
   `.weforge/config.toml`, and every run keeps every other project file,
-  history and work as it finds them.
+  history, and work as it finds them.
 - Initialization requires a project root and a named branch. Subdirectories,
-  nested locations, bare repositories, detached `HEAD` and private Radicle
-  repositories are refused. Linked worktrees, `.git` files and symlinks work.
+  nested locations, bare repositories, detached `HEAD`, and private Radicle
+  repositories are refused. Linked worktrees, `.git` files, and symlinks work.
 - Delegates can register repositories. A non-delegate can attach and seed an
   already registered repository, but an unregistered one gives
   `permission-denied` before local environment or Radicle changes.
@@ -205,11 +205,11 @@ describes the loopback registry.
   service, and reports them with the steps that would change them. A seed
   that advertises neither is reported for registration alone, with a
   warning.
-- `weforge tools` installs or repairs Radicle, its artifact tools and Git and
+- `weforge tools` installs or repairs Radicle, its artifact tools, and Git and
   OpenSSH prerequisites. It reuses compatible tools, installs the rest from
   pinned, checksum-verified downloads under `~/.local/share/weforge/toolchains/`,
   and links them into `~/.local/bin` without overwriting existing commands.
-  Each tool is reported as reused, installed or blocked. Artifact tools are
+  Each tool is reported as reused, installed, or blocked. Artifact tools are
   installed even beside an existing Radicle; a shadowing `rad-artifact` stays
   in place and is reported. `init` runs the same operation; `--no-install`
   limits it to reuse.
@@ -224,10 +224,10 @@ describes the loopback registry.
 ## What has been verified
 
 Native development checks cover Linux x86_64; installer and login-startup checks
-are adapter-level, so real Ubuntu/Debian, macOS, Linux ARM64 and WSL2 lifecycle
+are adapter-level, so real Ubuntu/Debian, macOS, Linux ARM64, and WSL2 lifecycle
 verification remains open. The macOS code is compile-checked for Apple Silicon
 by `cargo xtask check-macos` and has never been run. Public native checks use a
-loopback registry, disposable identities and foreground seed services.
+loopback registry, disposable identities, and foreground seed services.
 
 Tests in `tests/init.rs` and `tests/registry_native.rs` verify that when
 registration completes, `init` lists `View it at <url>.` first among its

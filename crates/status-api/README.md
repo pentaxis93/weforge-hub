@@ -21,9 +21,9 @@ the repository and is not published on crates.io.
 
 ## What the crate holds
 
-- `Document`, the document, and `Name`, `Kind` and `State`, the names it
+- `Document`, the document, and `Name`, `Kind`, and `State`, the names it
   lists;
-- `Releases`, the releases service's added member, with `Held`, `Version`
+- `Releases`, the releases service's added member, with `Held`, `Version`,
   and `File`, the versions and files it lists;
 - `SCHEMA_VERSION`, the shape version a document carries;
 - `Document::file_name`, the document's name under the service's address;

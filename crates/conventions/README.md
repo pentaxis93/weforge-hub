@@ -2,7 +2,7 @@
 
 The conventions [WeForge](https://weforge.build)'s programs share, as a Rust
 library: how a program ends, what it writes where, the form of an error code,
-what a signal does and how a program names its version.
+what a signal does, and how a program names its version.
 
 The crate is internal to WeForge's programs, the `weforge` command and the
 programs that run the WeForge seed. It is versioned and released with the
@@ -14,15 +14,15 @@ The [conventions contract](https://weforge.build/nodes/seed.weforge.build/rad:zy
 is the authority. In short:
 
 - **Endings.** A program exits 0 when it did what was asked, 1 when it
-  failed and 2 when the invocation cannot be acted on. A command that SIGINT
+  failed, and 2 when the invocation cannot be acted on. A command that SIGINT
   or SIGTERM interrupts is ended by that signal and does not exit with 128
   plus its number.
 - **Output.** stdout carries the result and nothing else. Progress,
-  diagnostics and events go to stderr. Machine-readable output is compact
+  diagnostics, and events go to stderr. Machine-readable output is compact
   JSON, one document to a line.
 - **Error codes.** A code is kebab-case, and each program's codes are a
   closed list.
-- **Signals.** A command stops its work, cleans up and ends by the signal
+- **Signals.** A command stops its work, cleans up, and ends by the signal
   within five seconds. A service stops and exits 0, or 1 when it failed.
 - **Version.** Every program answers `--version` with its version line,
   `<program> <version> (<commit>)`, which names the commit its build came
@@ -34,11 +34,11 @@ is the authority. In short:
 | --- | --- |
 | `Exit` | The three ordinary exits. `main` may return it. |
 | `code::is_kebab` | Tests that a code has the contract's form. |
-| `output` | Writers for a result, an event and a diagnostic, and `finish`, which fails a command whose result could not be written. A diagnostic's reason is made printable, and each of its lines carries the program's prefix. |
+| `output` | Writers for a result, an event, and a diagnostic, and `finish`, which fails a command whose result could not be written. A diagnostic's reason is made printable, and each of its lines carries the program's prefix. |
 | `Stop` | Observes a stop request. A service polls it. |
 | `Ending` | A command's ending policy: it ends the command by the signal that interrupted it. |
 | `Version` and `version!` | A program's version and the commit its build came from. Its `Display` is the version line after the program's name. |
-| `build::stamp` | Called from a program's `build.rs`: records the commit `version!` reads, from `WEFORGE_COMMIT`, the package's `.cargo_vcs_info.json` or Git, and tells Cargo when to record it again. |
+| `build::stamp` | Called from a program's `build.rs`: records the commit `version!` reads, from `WEFORGE_COMMIT`, the package's `.cargo_vcs_info.json`, or Git, and tells Cargo when to record it again. |
 
 The crate does not own `main` and does not parse arguments.
 

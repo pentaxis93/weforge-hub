@@ -25,12 +25,12 @@ crates.io.
 - `signed_text`, the exact bytes a client signs;
 - `sign` and `verify`, for the SSHSIG signature in the registry's namespace;
 - `Authorization`, the `WeForge-SSHSIG` header;
-- the reply bodies, such as `Status`, `Added` and `ErrorReply`; and
+- the reply bodies, such as `Status`, `Added`, and `ErrorReply`; and
 - `ErrorCode`, the closed set a server emits, and `ReceivedCode`, what a
   client reads.
 
 It holds no HTTP client or server. Sending requests, asking for a new
-challenge, polling and classifying replies belong to the client; routing and
+challenge, polling, and classifying replies belong to the client; routing and
 challenge storage belong to the service.
 
 ## Example
