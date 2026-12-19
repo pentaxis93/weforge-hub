@@ -36,6 +36,13 @@ GitHub holds a read-only mirror of its main branch and tags at
 repository is developed with: it takes no issues or pull requests. Propose a
 change, or report a problem, with a patch or an issue on Radicle.
 
+## Contact
+
+Patches and issues go through Radicle, but you can ask questions, report
+problems, or suggest changes by emailing
+<a href="mailto:contact@weforge.build">contact@weforge.build</a> even without
+a Radicle identity.
+
 ## Bring a project to WeForge
 
 You run `weforge` on your own machine. We run the seed, an always-on Radicle
