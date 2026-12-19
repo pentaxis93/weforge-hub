@@ -10,7 +10,8 @@ Here in `weforge-hub` we build the `weforge` command that brings your project
 to WeForge and the programs that keep it available while you're offline.
 Anyone can find your project and read it in the
 [Explorer](https://weforge.build/nodes/seed.weforge.build). The factory
-itself and the Explorer have their own repositories.
+itself is in [weforge-method](https://weforge.build/nodes/seed.weforge.build/rad:z2LuffJQq988nTwt4xePkdaD8kpYE).
+The Explorer is in [weforge-explorer](https://weforge.build/nodes/seed.weforge.build/rad:zfDzx7HXQQjT1x9ue1iMyHsjydQy).
 
 A test you inherited catches a bug you're about to bring back. The contributor
 who wrote it has long since moved on. You'd like to read the patch that fixed
