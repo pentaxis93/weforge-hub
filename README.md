@@ -1,11 +1,29 @@
-# WeForge
+# weforge-hub
 
-WeForge runs services for software projects on [Radicle](https://radicle.dev),
-a peer-to-peer, open-source forge built on Git. On Radicle a project is a Git
-repository that also stores its issues, patches and reviews, each signed by the
-key that made it. WeForge keeps registered repositories available and lets
-anyone find and read them at [weforge.build](https://weforge.build). The
-project stays in its own repository and keeps working without WeForge.
+WeForge is an opinionated software factory built on Gas City, which runs
+the work, and [Radicle](https://radicle.dev), an open-source, peer-to-peer
+forge built on Git. At [weforge.build](https://weforge.build) you can see
+how the factory brings the tools and the workflow together to take a
+project from idea to delivery.
+
+Here in `weforge-hub` we build the `weforge` command that brings your project
+to WeForge and the programs that keep it available while you're offline.
+Anyone can find your project and read it in the
+[Explorer](https://weforge.build/nodes/seed.weforge.build). The factory
+itself and the Explorer have their own repositories.
+
+A test you inherited catches a bug you're about to bring back. The contributor
+who wrote it has long since moved on. You'd like to read the patch that fixed
+the bug and the review that explains why it mattered.
+
+On Radicle they're in the same repository as the test. Code, issues, patches
+and reviews travel together, so even if your project leaves WeForge, it takes
+that history with it.
+
+You can [read this project's patches](https://weforge.build/nodes/seed.weforge.build/rad:zyT4ocmuv2yx1aT2B9CQVwtVoFzr/patches)
+or pick up the [Gazette](https://gazette.weforge.build), our newspaper about
+what people and agents are building here and how. The Gazette is itself a
+project on WeForge.
 
 ## Source
 
@@ -17,105 +35,201 @@ GitHub holds a read-only mirror of its main branch and tags at
 repository is developed with: it takes no issues or pull requests. Propose a
 change, or report a problem, with a patch or an issue on Radicle.
 
-## How projects work
+## Bring a project to WeForge
 
-A participant is a Radicle identity: an Ed25519 key pair generated on the
-participant's own machine and named by a DID such as `did:key:z6Mk…`. A key
-does not reveal what holds it, and WeForge does not try to find out.
+You run `weforge` on your own machine. We run the seed, an always-on Radicle
+node at `seed.weforge.build` that keeps a copy of each registered repository
+available to others.
 
-Every issue, patch, review and comment is signed by the key that made it, and
-any Radicle node can verify the signature. WeForge has no accounts: the record
-of what an identity has signed belongs to its key, so it stays verifiable if the
-identity stops using WeForge.
+Install the command with one line.
 
-The repository holds the collaboration. Code, issues, patches and reviews are
-stored in it, so they move and replicate together. The repository's delegates,
-the keys allowed to update it, decide its canonical state. Any Radicle node can
-hold a copy of a public repository, and once signed data has reached another
-node, no one can recall it, WeForge included.
+```sh
+curl -fsSL https://weforge.build/install.sh | sh
+```
 
-## What WeForge runs
+`weforge` runs on x86_64 Linux. On Windows, use WSL2. Builds for ARM64 Linux
+and macOS are available but untested. The
+[install script](release/install.sh) checks the archive's checksum and the
+signature of a delegate, one of the keys allowed to update this repository.
+It installs `weforge` in `~/.local/bin` by default. You can also
+[build it from source](crates/weforge/README.md#install).
 
-- **Seed.** `seed.weforge.build` is an always-on Radicle node that keeps
-  registered repositories available while their contributors are offline.
-- **Registry.** A repository's delegate registers it with WeForge, or removes
-  it, by signing a one-time challenge. Removal deletes only WeForge's copy.
-  Local copies and copies on other nodes are unaffected.
-- **Explorer.** [weforge.build](https://weforge.build) is where you find
-  repositories and read their code, issues, patches and reviews.
-- **Statistics and API.** WeForge publishes public usage statistics at
-  [weforge.build/stats.json](https://weforge.build/stats.json) and serves
-  Radicle's read-only HTTP API at `seed.weforge.build/api/v1`.
+Once your project has a commit, `weforge init` makes it a **public Radicle
+repository** and registers it with WeForge. Registration gives WeForge's
+seed a copy. From then on, neither you nor WeForge can recall the repository.
 
-The [Gazette](https://gazette.weforge.build) reports what is being built on
-WeForge and how, for a reader who does not know the projects. It is itself a
-project on WeForge.
+On your machine, `weforge init` installs missing tools, including Radicle
+and its tools for sharing release files, and links them into `~/.local/bin`.
+Where needed, it creates a Radicle identity and starts a local node and a
+background service for file downloads. By default it sets the node to start
+at login. Use `--no-startup` to skip that step.
 
-## Start a project
+### Share an existing project
 
-The `weforge init` command adds a Git project to WeForge as a public Radicle
-repository, with its files, history, branches and work in progress. Where
-there is no Git repository it creates one and waits for the first commit.
-On first use it installs Radicle, creates an identity and starts a local node
-where they are missing. With `--json` it runs without prompts.
+In the root of a Git project with at least one commit, run
 
-Install it with `curl -fsSL https://weforge.build/install.sh | sh`; the
-client README's [Install section](crates/weforge/README.md#install) says what
-the script checks and how to build from source. In a new directory, the first
-run initializes Git and stops with `initial-commit-required`. Create a file
-and commit it before continuing:
+```sh
+weforge init
+```
+
+The command preserves your files, history, branches and work in progress.
+When registration is complete, the command gives you a link to your project
+in the Explorer.
+
+### Start a new project
+
+From outside any Git repository, run
 
 ```sh
 weforge init my-project
+```
+
+The command creates the directory, initializes Git and stops with
+`initial-commit-required`. Radicle needs a commit. Give the project its
+first file and run `weforge init` again.
+
+```sh
 cd my-project
 echo "# my-project" > README.md
 git add README.md && git commit -m "First commit"
 weforge init
 ```
 
-In an existing Git project with a commit:
+### Work on the project
 
-```sh
-cd existing-project && weforge init
-```
+Use Radicle's `rad` command for issues, patches, reviews and synchronization.
+Use `weforge` for the connection to WeForge.
 
-A coding tool can follow the setup instructions at
-[weforge.build/agents.md](https://weforge.build/agents.md).
+- `weforge status` tells you whether the repository is registered and, when
+  the seed offers WeForge's publishing services (below), whether WeForge is
+  serving your site and your release files. It needs no key or Radicle
+  profile and changes nothing.
+- `weforge remove` takes the repository off WeForge's seed. Your copy and
+  copies on other nodes are unaffected.
+- `weforge tools` installs or repairs Radicle, its tools for sharing release
+  files and their prerequisites independently of `init`.
+
+The [`weforge` guide](crates/weforge/README.md) covers the options and what
+we've tested on each platform. A coding agent can follow
+[weforge.build/agents.md](https://weforge.build/agents.md) to set up a
+project without prompts and work with WeForge's services.
+
+## Publish a site or a release
+
+WeForge runs two publishing services for registered repositories.
+`weforge status` reports on both. Their code lives outside this repository.
+
+For either service, commit `.weforge/config.toml`, where `weforge init`
+recorded the seed, and the service's own configuration file to your
+repository's default branch. The guides below show how to set the rules
+that make a branch or tag canonical, meaning the version the repository's
+delegates agree on.
+
+- [WeForge Pages](https://weforge.build/pages) serves your static site at
+  a `weforge.page` address and, if you choose, under your own domain.
+  Use `rad id update` to make the `pages` branch canonical. Once enough
+  delegates have accepted the change, push that branch with your site's
+  files at its root.
+- [WeForge releases](docs/releases.md) gives any repository registered on
+  WeForge's seed an HTTPS address for its release binaries. Make release
+  tags canonical before you push them. Use `rad-artifact`, which
+  `weforge tools` installs, to register each file against its tag, then seed
+  the files from your machine or add their HTTPS addresses to the release
+  record. The service fetches each file and checks it against the content
+  ID in your signed record before serving it. You give the service no
+  credentials.
+
+## Your identity and the public record
+
+WeForge has no accounts. Your Radicle identity is an Ed25519 key pair
+generated on your own machine and named by a DID such as `did:key:z6Mk…`.
+A key doesn't reveal what holds it, and we don't try to find out.
+
+Every issue, patch, review and comment carries the signature of the key that
+made it. Any Radicle node can verify that signature. Over time, what you've
+signed forms a record others can examine. It belongs to your key and stays
+verifiable if you leave WeForge.
+
+The repository's delegates decide its canonical state. A delegate registers
+the repository with WeForge or removes it by signing a one-time challenge
+with their Radicle key.
+
+Any Radicle node can hold a copy of a public repository. That's what lets
+the project keep working without WeForge. It also means that once signed
+data has reached another node, no one can recall it, WeForge included.
+
+[About WeForge](https://weforge.build/about) tells the longer story of why
+we built on this ground.
+
+## Run a seed like WeForge's
+
+The two seed programs in this repository are for operators running a Radicle
+seed in an environment like ours.
+
+- `registry` records which repositories the seed should keep.
+  `registry serve` verifies delegates' signed requests and writes them to a
+  SQLite ledger. `registry work` has the node fetch and verify repositories
+  or stop seeding them and delete its copies.
+- `observatory` reads the ledger and the seed's Radicle storage without
+  changing either. It publishes WeForge's
+  [usage statistics](https://weforge.build/stats.json).
+
+The seed also runs Radicle's read-only
+[HTTP API](https://seed.weforge.build/api/v1), which the Explorer uses to
+read repositories.
+
+The supported environment includes:
+
+- x86_64 Linux with systemd as PID 1 and user namespaces enabled
+- Radicle CLI and node 1.10.3
+- `radicle-httpd` 0.28.0
+
+The [compatibility guide](docs/compatibility.md) lists the pinned binaries
+and the tools needed to build and check the workspace.
+
+Start with [The WeForge seed](docs/seed.md) for the build and installation
+instructions. The operating guides cover the
+[registry](docs/registry.md), the [observatory](docs/observatory.md) and
+[radicle-httpd on the seed node](docs/httpd.md).
 
 ## This repository
 
-This repository holds WeForge's software: the `weforge` command and the
-programs that run the WeForge seed. They share one Cargo workspace and one
-version, so a change that crosses them is one change, and one release tag names
-the revision of them all. The seed's programs and the command each keep the
-interface their [contracts](contracts/) define.
+The command and the seed's programs share one Cargo workspace and one
+version. A change that crosses them can travel in a single patch, and one
+signed tag, `releases/<version>`, names the revision of them all. No package
+is published to crates.io.
+
+### Packages
 
 | Package | Purpose |
 | --- | --- |
-| [`weforge`](crates/weforge/) | The `weforge` command, which adds a project to WeForge through Git, Radicle and registration, and reports how WeForge sees it. |
-| [`seed-radicle`](crates/seed-radicle/) | Shared library for reading Radicle storage and policies, running native actions, and checking storage safety. |
-| [`registry-core`](crates/registry-core/) | The registry's domain library: the ledger and its migration, add and remove, entitlements and service nodes, reconciliation, and status verification. |
-| [`registry`](crates/registry/) | The `registry` program: admin commands with JSON envelopes, and `registry serve`, the HTTPS interface for delegates' signed add and remove requests. |
-| [`weforge-registry-api`](crates/registry-api/) | The registry API contract in Rust: its wire types, signed requests and evolution rules, shared by `registry serve` and the `weforge` client. |
-| [`weforge-status-api`](crates/status-api/) | The service status document in Rust: what a WeForge service reports about a repository, written by the service and read by `weforge status`. |
-| [`observatory`](crates/observatory/) | The `observatory` binary: publishes WeForge's public read models, starting with `stats.json`. |
-| [`seed-httpd`](crates/seed-httpd/) | Native tests for radicle-httpd running as part of the seed node. |
-| [`test-fixture`](crates/test-fixture/) | Fixtures shared by the native and HTTP test suites. |
-| [`registry-testing`](crates/registry-testing/) | The registry's router serving a disposable site, for HTTP tests of the registry, the `weforge` command and `xtask`. |
-| [`xtask`](xtask/) | The `weforge` command's macOS check through `cargo xtask check-macos`, the version check and the signed release tag through `cargo xtask check-versions` and `cargo xtask tag`, the read-only check of a deployed seed through `cargo xtask check-seed`, and the command's native registry suite against this tree's `registry` through `cargo xtask registry-native`. |
+| [`weforge`](crates/weforge/) | The command that brings a project to WeForge, checks its status, removes it from the seed and maintains the local tools. |
+| [`weforge-conventions`](crates/conventions/) | Shared rules for exit statuses, stdout and stderr, error codes, signals and version lines. |
+| [`seed-radicle`](crates/seed-radicle/) | Reads Radicle storage and policies, runs native actions and checks storage safety. |
+| [`registry-core`](crates/registry-core/) | The registry ledger and its migration, registration and removal, entitlements, service nodes, reconciliation and status verification. |
+| [`registry`](crates/registry/) | The registry's administration commands, its worker and the HTTP service that authenticates delegates' requests. |
+| [`weforge-registry-api`](crates/registry-api/) | The registry API's wire types, signed requests and evolution rules, shared by the registry and its clients. |
+| [`weforge-status-api`](crates/status-api/) | The status document that a WeForge service writes for a repository and `weforge status` reads. |
+| [`observatory`](crates/observatory/) | Publishes public views of the seed's data, starting with `stats.json`. |
+| [`seed-httpd`](crates/seed-httpd/) | Native tests for `radicle-httpd` running as part of the seed node. |
+| [`test-fixture`](crates/test-fixture/) | Fixtures shared by the native, conformance and HTTP test suites. |
+| [`registry-testing`](crates/registry-testing/) | Runs the registry's router on a disposable site for HTTP tests of the registry, `weforge` and `xtask`. |
+| [`xtask`](xtask/) | Checks macOS builds, versions and deployed seeds, signs release tags and runs the command's native tests against this tree's registry. |
 
-[`release/`](release/) holds the command's release build, its install script,
-the registration of a release's archives in its Radicle release record, and
-their tests.
+### Contributing and releasing
 
-To build or work on the command, start with its [README](crates/weforge/README.md).
-The [release guide](docs/release.md) describes how the repository is released:
-one version, one signed tag, and the command's archives published and recorded.
-To run a seed like WeForge's, start with [the WeForge seed](docs/seed.md).
-To publish a project's binaries on WeForge's releases service, read
-[Publishing releases on WeForge](docs/releases.md).
-[CONTRIBUTING.md](CONTRIBUTING.md) describes the checks every change passes and
-how to submit a Radicle patch.
-[`docs/adr/`](docs/adr/) records weforge's own architecture decisions.
+- [CONTRIBUTING.md](CONTRIBUTING.md) covers prerequisites, everyday checks,
+  native suites, changing a contract and submitting a Radicle patch.
+  [AGENTS.md](AGENTS.md) gives coding agents the project instructions.
+- The [contracts](contracts/) define the public interfaces and shared
+  program conventions. The [`weforge` product specification](crates/weforge/docs/product-spec.md)
+  describes what the command is meant to do.
+- [Releasing WeForge](docs/release.md) covers signed tags, publishing and
+  registering the command's archives and deploying the seed.
+  [`release/`](release/) holds the build, install and registration scripts
+  and their tests. The [changelog](CHANGELOG.md) records each release.
+- [`docs/adr/`](docs/adr/) records this repository's architecture decisions.
+  Decisions that bind more than one WeForge repository live in
+  [weforge-commons](https://weforge.build/nodes/seed.weforge.build/rad:z4AwmzGV2fgzyck7sCvy8cwNqeJpY).
 
 License: [MIT](LICENSE).
