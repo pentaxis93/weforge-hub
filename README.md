@@ -1,14 +1,14 @@
 # weforge-hub
 
-WeForge is an opinionated software factory built on Gas City, which runs
-the work, and [Radicle](https://radicle.dev), an open-source, peer-to-peer
-forge built on Git. At [weforge.build](https://weforge.build) you can see
-how the factory brings the tools and the workflow together to take a
-project from idea to delivery.
+WeForge is our own software factory, built on Gas City, which runs the work,
+and [Radicle](https://radicle.dev), an open-source, peer-to-peer forge built
+on Git. It is also the public forge where that work lives, at
+[weforge.build](https://weforge.build), with the Gazette and the docs.
 
-Here in `weforge-hub` we build the `weforge` command that brings your project
-to WeForge and the programs that keep it available while you're offline.
-Anyone can find your project and read it in the
+Here in `weforge-hub` we build the `weforge` command, which registers a
+repository on WeForge's seed, and the programs that keep the seed's
+repositories available while their contributors are offline. Anyone can find
+those repositories and read them in the
 [Explorer](https://weforge.build/nodes/seed.weforge.build). The factory
 itself is in [weforge-method](https://weforge.build/nodes/seed.weforge.build/rad:z2LuffJQq988nTwt4xePkdaD8kpYE).
 The Explorer is in [weforge-explorer](https://weforge.build/nodes/seed.weforge.build/rad:zfDzx7HXQQjT1x9ue1iMyHsjydQy).
@@ -46,6 +46,12 @@ a Radicle identity.
 
 ## Bring a project to WeForge
 
+The seed holds WeForge's own repositories and, in time, those of people
+WeForge invites. The `weforge` command is for them, not for other projects.
+`weforge init` makes a project a **public Radicle repository** and registers
+it with WeForge, which gives WeForge's seed a copy. From then on, neither you
+nor WeForge can recall the repository.
+
 You run `weforge` on your own machine. We run the seed, an always-on Radicle
 node at `seed.weforge.build` that keeps a copy of each registered repository
 available to others.
@@ -63,9 +69,7 @@ signature of a delegate, one of the keys allowed to update this repository.
 It installs `weforge` in `~/.local/bin` by default. You can also
 [build it from source](crates/weforge/README.md#install).
 
-Once your project has a commit, `weforge init` makes it a **public Radicle
-repository** and registers it with WeForge. Registration gives WeForge's
-seed a copy. From then on, neither you nor WeForge can recall the repository.
+`weforge init` needs a project with at least one commit.
 
 On your machine, `weforge init` installs missing tools, including Radicle
 and its tools for sharing release files, and links them into `~/.local/bin`.

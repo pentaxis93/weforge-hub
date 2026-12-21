@@ -6,6 +6,10 @@ built on Git. It runs `git init` and `rad init` where their layers are missing,
 then registers the repository with WeForge. The result is a public Radicle
 repository, seeded by the local node and by WeForge.
 
+The command is for WeForge's own repositories and, in time, those of people
+WeForge invites, not for other projects. Once the repository has reached
+another node, no one can recall it, WeForge included.
+
 A new directory becomes a Git repository and waits for its first commit.
 Create a file, commit it, and run `init` again to continue:
 
