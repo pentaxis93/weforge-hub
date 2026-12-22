@@ -46,8 +46,9 @@ a Radicle identity.
 
 ## Register a repository on WeForge's seed
 
-The seed holds WeForge's own repositories and, in time, those of people
-WeForge invites. The `weforge` command is for them, not for other projects.
+The seed holds the repositories of WeForge and of its operator's other
+projects and, in time, those of people WeForge invites. The `weforge` command
+is for them, not for other projects.
 `weforge init` makes a project a **public Radicle repository** and registers
 it with WeForge, which gives WeForge's seed a copy. From then on, neither you
 nor WeForge can recall the repository.
