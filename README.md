@@ -44,7 +44,7 @@ problems, or suggest changes by emailing
 <a href="mailto:contact@weforge.build">contact@weforge.build</a> even without
 a Radicle identity.
 
-## Bring a project to WeForge
+## Register a repository on WeForge's seed
 
 The seed holds WeForge's own repositories and, in time, those of people
 WeForge invites. The `weforge` command is for them, not for other projects.
@@ -124,8 +124,9 @@ Use `weforge` for the connection to WeForge.
 
 The [`weforge` guide](crates/weforge/README.md) covers the options and what
 we've tested on each platform. A coding agent can follow
-[weforge.build/agents.md](https://weforge.build/agents.md) to set up a
-project without prompts and work with WeForge's services.
+[weforge.build/agents.md](https://weforge.build/agents.md) to read the forge
+and, for a repository that is WeForge's own or invited, to register it without
+prompts.
 
 ## Publish a site or a release
 
@@ -216,7 +217,7 @@ is published to crates.io.
 
 | Package | Purpose |
 | --- | --- |
-| [`weforge`](crates/weforge/) | The command that brings a project to WeForge, checks its status, removes it from the seed, and maintains the local tools. |
+| [`weforge`](crates/weforge/) | The command that registers a repository on WeForge's seed, checks its status, removes it from the seed, and maintains the local tools. |
 | [`weforge-conventions`](crates/conventions/) | Shared rules for exit statuses, stdout and stderr, error codes, signals, and version lines. |
 | [`seed-radicle`](crates/seed-radicle/) | Reads Radicle storage and policies, runs native actions, and checks storage safety. |
 | [`registry-core`](crates/registry-core/) | The registry ledger and its migration, registration and removal, entitlements, service nodes, reconciliation, and status verification. |
