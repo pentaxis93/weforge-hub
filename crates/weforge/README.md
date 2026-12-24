@@ -14,7 +14,7 @@ for confirmation. Once the repository has reached another node, no one can
 recall it, WeForge included.
 
 A new directory becomes a Git repository and waits for its first commit.
-Create a file, commit it, and run `init` again to continue:
+Create a file, commit it, and run `init` again to publish it:
 
 ```sh
 weforge init my-project
@@ -25,7 +25,8 @@ weforge init
 ```
 
 The first run stops with `initial-commit-required`; it creates no project files.
-In an existing Git project with a commit:
+In an existing Git project that is WeForge's operator's or invited, with a
+commit:
 
 ```sh
 cd existing-project && weforge init

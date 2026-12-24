@@ -217,8 +217,9 @@ create a different repository once the document is gone.
 
 The repository's Radicle identity document governs authority. Creating it
 makes the running identity the delegate. Once it exists, registering the
-repository with WeForge is a delegate's act. `init` reads the delegates in
-local storage and compares them with the profile's identity before making
+repository with WeForge is a delegate's act. The command and the registry check
+that authority, not whether the project was invited. `init` reads the delegates
+in local storage and compares them with the profile's identity before making
 changes to the Radicle or local environment layers.
 
 A non-delegate's run reads registry status first. If the repository is not

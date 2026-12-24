@@ -12,8 +12,8 @@ WeForge invites. Neither registration open to anyone nor an install that works
 on a stranger's machine is intended, as weforge-commons
 (`rad:z4AwmzGV2fgzyck7sCvy8cwNqeJpY`) records in
 `docs/adr/0047-the-weforge-ecosystem-has-no-front-door-and-weforge-does-not-aim-at-mass-adoption.md`.
-The registry still accepts a repository from any delegate who signs for it,
-until a change here closes that path.
+The registry still registers a public repository for any delegate who signs for
+it, until a change here closes that path.
 
 Verify `weforge init` registration with WeForge in production. The CLI has a
 built-in production endpoint, and native checks exercise the registry with

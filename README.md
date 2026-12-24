@@ -80,9 +80,10 @@ Where needed, it creates a Radicle identity and starts a local node and a
 background service for file downloads. By default it sets the node to start
 at login. Use `--no-startup` to skip that step.
 
-### Share an existing project
+### Register an existing project
 
-In the root of a Git project with at least one commit, run
+If the Git project is ours or one we invited, and has at least one commit, run
+this in its root:
 
 ```sh
 weforge init
@@ -92,9 +93,10 @@ The command preserves your files, history, branches, and work in progress.
 When registration is complete, the command gives you a link to your project
 in the Explorer.
 
-### Start a new project
+### Register a new project
 
-From outside any Git repository, run
+If the project is ours or one we invited, run this from outside any Git
+repository:
 
 ```sh
 weforge init my-project
@@ -102,7 +104,7 @@ weforge init my-project
 
 The command creates the directory, initializes Git, and stops with
 `initial-commit-required`. Radicle needs a commit. Give the project its
-first file and run `weforge init` again.
+first file and run `weforge init` again to publish it.
 
 ```sh
 cd my-project
