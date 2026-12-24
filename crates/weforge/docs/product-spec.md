@@ -7,9 +7,13 @@ implementation limits and the [roadmap](roadmap.md) for project direction.
 ## Audience and purpose
 
 WeForge CLI adds a project to WeForge, a peer-to-peer system using Radicle.
-Its primary human audience includes people building with coding agents who
-have little coding experience and may find Git intimidating. Coding agents
-also use the CLI directly.
+It is for the projects of WeForge's operator and, later, of those WeForge
+invites. Neither registration open to anyone nor an install that works on a
+stranger's machine is a goal, as weforge-commons
+(`rad:z4AwmzGV2fgzyck7sCvy8cwNqeJpY`) records in
+`docs/adr/0047-the-weforge-ecosystem-has-no-front-door-and-weforge-does-not-aim-at-mass-adoption.md`.
+Its users may build with coding agents, have little coding experience and find
+Git intimidating. Coding agents also use the CLI directly.
 
 One command follows `git init` and `rad init`: it creates the Git and Radicle
 layers where they are missing and registers the repository with WeForge.

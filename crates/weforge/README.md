@@ -1,15 +1,17 @@
 # weforge
 
-`weforge init` adds a project to [WeForge](https://weforge.build), which runs
-services for projects on [Radicle](https://radicle.dev), a peer-to-peer forge
-built on Git. It runs `git init` and `rad init` where their layers are missing,
-then registers the repository with WeForge. The result is a public Radicle
-repository, seeded by the local node and by WeForge.
+[WeForge](https://weforge.build) is its operator's software factory and the
+public forge where that work lives, on [Radicle](https://radicle.dev), a
+peer-to-peer forge built on Git. `weforge init` adds a project to it: it runs
+`git init` and `rad init` where their layers are missing, then registers the
+repository with WeForge. The result is a public Radicle repository, seeded by
+the local node and by WeForge.
 
 The command is for the repositories of WeForge and of its operator's other
 projects and, in time, those of people WeForge invites, not for other
-projects. Once the repository has reached
-another node, no one can recall it, WeForge included.
+projects. It does not check for an invitation, and it publishes without asking
+for confirmation. Once the repository has reached another node, no one can
+recall it, WeForge included.
 
 A new directory becomes a Git repository and waits for its first commit.
 Create a file, commit it, and run `init` again to continue:
@@ -59,8 +61,8 @@ for the other platforms.
 ## Use
 
 Run `weforge init` at the project root, or give that root as `DIRECTORY`.
-It reuses existing Git and Radicle layers and completes registration. A public
-Radicle repository can join WeForge through its delegate's invocation; a
+It reuses existing Git and Radicle layers and completes registration. For an
+existing public Radicle repository, a delegate's run registers it; a
 non-delegate can attach a working copy when it is already registered.
 Project files, history, and staged or unstaged work are preserved.
 

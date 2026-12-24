@@ -12,10 +12,11 @@ serves it over HTTPS:
 https://releases.weforge.build/<project>/<version>/<file>
 ```
 
-This guide is for a delegate of a Radicle repository who knows Radicle and
-not WeForge. It covers turning the service on, publishing a release, the
-addresses, what the service refuses and why, and how an installer can check
-what it downloads.
+This guide is for a delegate of a registered repository who knows Radicle and
+not WeForge. Registration is for the projects of WeForge's operator and those
+WeForge invites. The guide covers turning the service on, publishing a
+release, the addresses, what the service refuses and why, and how an
+installer can check what it downloads.
 
 ## How it works
 

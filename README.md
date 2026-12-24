@@ -9,8 +9,9 @@ Here in `weforge-hub` we build the `weforge` command, which registers a
 repository on WeForge's seed, and the programs that keep the seed's
 repositories available while their contributors are offline. Anyone can find
 those repositories and read them in the
-[Explorer](https://weforge.build/nodes/seed.weforge.build). The factory
-itself is in [weforge-method](https://weforge.build/nodes/seed.weforge.build/rad:z2LuffJQq988nTwt4xePkdaD8kpYE).
+[Explorer](https://weforge.build/nodes/seed.weforge.build). Registration is
+for our own projects and those we invite. The factory itself is in
+[weforge-method](https://weforge.build/nodes/seed.weforge.build/rad:z2LuffJQq988nTwt4xePkdaD8kpYE).
 The Explorer is in [weforge-explorer](https://weforge.build/nodes/seed.weforge.build/rad:zfDzx7HXQQjT1x9ue1iMyHsjydQy).
 
 A test you inherited catches a bug you're about to bring back. The contributor
@@ -18,7 +19,7 @@ who wrote it has long since moved on. You'd like to read the patch that fixed
 the bug and the review that explains why it mattered.
 
 On Radicle they're in the same repository as the test. Code, issues, patches,
-and reviews travel together, so even if your project leaves WeForge, it takes
+and reviews travel together, so even if a project leaves WeForge, it takes
 that history with it.
 
 You can [read this project's patches](https://weforge.build/nodes/seed.weforge.build/rad:zyT4ocmuv2yx1aT2B9CQVwtVoFzr/patches)
@@ -51,7 +52,8 @@ projects and, in time, those of people WeForge invites. The `weforge` command
 is for them, not for other projects.
 `weforge init` makes a project a **public Radicle repository** and registers
 it with WeForge, which gives WeForge's seed a copy. From then on, neither you
-nor WeForge can recall the repository.
+nor WeForge can recall the repository. The command does not check for an
+invitation, and it publishes without asking you to confirm.
 
 You run `weforge` on your own machine. We run the seed, an always-on Radicle
 node at `seed.weforge.build` that keeps a copy of each registered repository

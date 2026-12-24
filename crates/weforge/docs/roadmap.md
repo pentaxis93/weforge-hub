@@ -7,31 +7,30 @@ The [product specification](product-spec.md) defines the intended experience.
 
 ## Direction
 
+Registration is for the projects of WeForge's operator and, later, of those
+WeForge invites. Neither registration open to anyone nor an install that works
+on a stranger's machine is intended, as weforge-commons
+(`rad:z4AwmzGV2fgzyck7sCvy8cwNqeJpY`) records in
+`docs/adr/0047-the-weforge-ecosystem-has-no-front-door-and-weforge-does-not-aim-at-mass-adoption.md`.
+The registry still accepts a repository from any delegate who signs for it,
+until a change here closes that path.
+
 Verify `weforge init` registration with WeForge in production. The CLI has a
 built-in production endpoint, and native checks exercise the registry with
 disposable nodes. A live run against `seed.weforge.build`, which has served
 the registry since 2026-09-26, has not been made yet.
 
-Verify prerequisite installation and node lifecycle on real Ubuntu/Debian
-x86_64 and ARM64 hosts and on WSL2. Login, protected key handling and WSL
-shutdown/restart need those environments; development container and adapter
-checks cannot establish platform support.
-
 Keep the macOS support compiling. `cargo xtask check-macos` type-checks and
 lints the command for Apple Silicon with every change, but the support has never
-been run or qualified on a Mac. Its qualification, on Intel and Apple Silicon,
-waits for macOS hosts, which WeForge does not have.
+been run or qualified on a Mac.
 
-Keep initialization understandable for newcomers and usable by coding tools.
+Keep initialization understandable and usable by coding tools.
 Keep seed operations bounded per repository and preserve repository identity
 as the seeding infrastructure grows.
 
 Support release-artifact downloads without project setup. An installation has
 the tools but need not have a Radicle profile or a running artifact daemon;
 add a dedicated entry point when that need appears.
-
-Verify the artifact daemon under systemd and WSL2 on real hosts, alongside the
-node lifecycle verification above, and under launchd once macOS hosts exist.
 
 ## Implemented outcomes
 
