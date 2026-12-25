@@ -80,7 +80,8 @@ repository therefore gives a warning, rather than `invalid-input`.
 `--existing` and `--timeout` apply on every run and are checked first.
 
 `init` creates the Radicle layer with native `rad init`, passing `--public`,
-`--name`, `--description` and `--no-confirm`. Attachment runs
+`--no-seed`, `--name`, `--description` and `--no-confirm`, so nothing is
+seeded or announced until the seed accepts the add. Attachment runs
 `rad init --existing RID --no-confirm`. The default branch is the current
 branch, as in `rad init`.
 
@@ -102,9 +103,10 @@ The three layers are observed in order and created only where missing:
 | WeForge | Registry ledger | Registry status endpoint |
 
 Before creating the Radicle layer, `init` ensures the local environment it
-needs. Every Radicle repository it finds is checked for seeding; an unseeded
-repository is seeded with scope `all`, as by `rad seed <rid>`. A repository
-created with `rad init --no-seed` is seeded before registration.
+needs. Every Radicle repository it registers or finds registered is checked
+for seeding; an unseeded repository is seeded with scope `all`, as by
+`rad seed <rid>`, once the seed accepts the add or reports the repository
+pending or registered.
 `init` writes one project file, `.weforge/config.toml`, as
 [The `.weforge` directory](#the-weforge-directory) describes, and keeps every
 other project file, history and work as it finds them.
@@ -217,10 +219,12 @@ create a different repository once the document is gone.
 
 The repository's Radicle identity document governs authority. Creating it
 makes the running identity the delegate. Once it exists, registering the
-repository with WeForge is a delegate's act. The command and the registry check
-that authority, not whether the project was invited. `init` reads the delegates
-in local storage and compares them with the profile's identity before making
-changes to the Radicle or local environment layers.
+repository with WeForge is a delegate's act. The seed's admission door checks
+whether the signing identity is invited before the command seeds or announces
+the repository, refusing an uninvited add before the command sends the
+repository's contents off the machine. `init` reads the delegates in local storage and
+compares them with the profile's identity before making changes to the Radicle
+or local environment layers.
 
 A non-delegate's run reads registry status first. If the repository is not
 registered, it reports `permission-denied` and changes nothing. If registered,
@@ -303,10 +307,13 @@ registers only after seeding, fetching and verifying public access and the
 requester's delegate authority.
 
 Every run reads status: registered means done, pending means wait, and unknown
-means add. When an add is needed, the node connects to the seed and announces
-the repository, then the profile's key signs the request. Registration retries
-transient connections and polls within `--timeout`, three minutes by default.
-That budget does not limit tool installation or local setup.
+means add. When an add is needed, the profile's key signs and sends the add
+first. Once the seed accepts the add, or reports a registration already
+pending, `init` seeds the repository if needed, connects the node to the seed
+and announces the repository. If the seed refuses an uninvited identity,
+`init` stops before seeding or announcing it. Registration retries transient
+connections and polls within `--timeout`, three minutes by default. That budget
+does not limit tool installation or local setup.
 
 Text reports name the result in Git's terms:
 
@@ -424,9 +431,11 @@ versions, and installation mechanisms remain to be selected and verified.
 6. Verify creation-only validation and ignored-option warnings for name,
    description, alias and key protection. Check `--existing` and `--timeout`
    on every run and preserve existing identity protection.
-7. Seed an unseeded repository with scope `all` before registration. Verify
-   prerequisite reuse, installation overrides, identity creation and managed
-   or external node behavior.
+7. Seed an unseeded repository with scope `all` after the seed accepts the add
+   or reports it pending or registered, and leave it unseeded and unannounced
+   when the seed refuses an uninvited identity. Verify prerequisite reuse,
+   installation overrides, identity creation and managed or external node
+   behavior.
 8. Interrupt native creation at each reachable storage boundary and repair
    with the same RID. Preserve signed damaged storage, another identity's
    repository, and this identity's repository beside another identity's

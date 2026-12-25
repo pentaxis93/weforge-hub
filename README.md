@@ -51,9 +51,11 @@ The seed holds the repositories of WeForge and of its operator's other
 projects and, in time, those of people WeForge invites. The `weforge` command
 is for them, not for other projects.
 `weforge init` makes a project a **public Radicle repository** and registers
-it with WeForge, which gives WeForge's seed a copy. From then on, neither you
-nor WeForge can recall the repository. The command does not check for an
-invitation, and it publishes without asking you to confirm.
+it with WeForge, which gives WeForge's seed a copy. It asks WeForge's seed to
+register the repository before seeding or announcing it, so an uninvited
+identity is refused before this command sends the repository's contents off
+your machine. For an invited identity, it publishes without asking you to
+confirm, and from then on neither you nor WeForge can recall the repository.
 
 You run `weforge` on your own machine. We run the seed, an always-on Radicle
 node at `seed.weforge.build` that keeps a copy of each registered repository

@@ -101,7 +101,7 @@ archive-dependent bundle cases are selected only on provisioned hosts:
 
 ```sh
 export WEFORGE_RAD_BIN=/var/lib/orca/.local/bin/rad
-cargo test --locked -p weforge --test native native_rad_init_creates_a_public_seeded_repository_this_adapter_reads -- --ignored --exact --test-threads=1
+cargo test --locked -p weforge --test native native_rad_init_creates_a_public_unseeded_repository_this_adapter_reads -- --ignored --exact --test-threads=1
 cargo test --locked -p weforge --test native native_no_seed_repository_is_seeded_by_the_adapter -- --ignored --exact --test-threads=1
 cargo test --locked -p weforge --test native native_rad_init_existing_attaches_a_plain_clone -- --ignored --exact --test-threads=1
 cargo test --locked -p weforge --test native native_interrupted_rad_init_states_are_repaired_with_the_same_rid -- --ignored --exact --test-threads=1

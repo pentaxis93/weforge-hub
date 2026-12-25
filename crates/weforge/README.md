@@ -9,9 +9,11 @@ the local node and by WeForge.
 
 The command is for the repositories of WeForge and of its operator's other
 projects and, in time, those of people WeForge invites, not for other
-projects. It does not check for an invitation, and it publishes without asking
-for confirmation. Once the repository has reached another node, no one can
-recall it, WeForge included.
+projects. It asks the seed to register the repository before seeding or
+announcing it, so an uninvited identity is refused before this command sends
+the repository's contents off the machine. For an invited identity, it
+publishes without asking for confirmation. Once the repository has reached
+another node, no one can recall it, WeForge included.
 
 A new directory becomes a Git repository and waits for its first commit.
 Create a file, commit it, and run `init` again to publish it:
@@ -205,9 +207,10 @@ describes the loopback registry.
 - Interrupted native creation is repaired from storage through
   `rad clean <rid> --no-confirm` and another `rad init`, retaining its RID.
   Signed damaged storage is preserved and reported for inspection.
-- Unseeded repositories are seeded with scope `all` before registration.
-  Registration reads status first and adds only when unknown. It is ready
-  when the registry reports the repository registered.
+- Registration reads status first and sends a signed add only when unknown.
+  Once the seed accepts the add, or reports the repository pending or
+  registered, an unseeded repository is seeded with scope `all` and announced
+  to the seed. It is ready when the registry reports the repository registered.
 - `weforge status` reads the registry's status and, for WeForge Pages and
   WeForge releases each, the status document when the seed advertises the
   service, and reports them with the steps that would change them. A seed

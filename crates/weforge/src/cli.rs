@@ -62,7 +62,7 @@ pub struct Cli {
 enum Command {
     #[command(
         about = "Add a project to WeForge: git init, rad init and registration, each where it is missing.",
-        long_about = "Add a project to WeForge. Runs git init where there is no Git repository and rad init where there is no Radicle repository, then registers the repository with WeForge. The result is a public Radicle repository, seeded by your node and by WeForge. A new directory stops after git init until its first commit; running weforge init again continues. Running it again also resumes an interrupted run, and an option whose layer already exists is ignored with a warning."
+        long_about = "Add a project to WeForge. Registration is for the projects of WeForge and people it invites. Runs git init where there is no Git repository and rad init where there is no Radicle repository, then asks WeForge to register the repository before seeding or announcing it. If WeForge refuses an uninvited identity, this command does not seed or announce the repository and sends none of its contents to any node; otherwise the result is a public Radicle repository, seeded by your node and by WeForge. A new directory stops after git init until its first commit; running weforge init again continues. Running it again also resumes an interrupted run, and an option whose layer already exists is ignored with a warning."
     )]
     Init {
         #[arg(

@@ -820,8 +820,10 @@ const RAD_INIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(600
 const RAD_INIT_MESSAGE_CHARS: usize = 500;
 
 /// Create a public Radicle repository from the Git repository at `root` with
-/// the native `rad init`. Its default branch is the current branch, as
-/// `rad init` chooses by default; it seeds the repository as `rad init` does.
+/// the native `rad init --public --no-seed`. Its default branch is the
+/// current branch, as `rad init` chooses by default; it neither seeds nor adds
+/// the repository to the node's inventory, so nothing is announced until the
+/// seed accepts registration.
 ///
 /// # Errors
 ///
@@ -843,6 +845,7 @@ pub fn rad_init(
         &[
             "init",
             "--public",
+            "--no-seed",
             "--name",
             name,
             "--description",

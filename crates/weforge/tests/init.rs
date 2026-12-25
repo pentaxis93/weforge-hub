@@ -1599,7 +1599,7 @@ fn a_clone_initialized_under_the_originals_identity_is_state_conflict_naming_exi
 }
 
 #[test]
-fn a_repository_created_without_seeding_is_seeded_before_registration() {
+fn a_repository_created_without_seeding_is_seeded_after_add_is_accepted() {
     let site = Site::new();
     let rid = stored_project(
         &site.root,
@@ -1609,8 +1609,9 @@ fn a_repository_created_without_seeding_is_seeded_before_registration() {
         false,
     );
     let profile = site.profile.clone();
-    let seeded_at_put = std::sync::Arc::new(std::sync::Mutex::new(None));
-    let observed = seeded_at_put.clone();
+    let native_log = site.native.log();
+    let state_at_put = std::sync::Arc::new(std::sync::Mutex::new(None));
+    let observed = state_at_put.clone();
     let mut inner = seed::registering(site.nid());
     let policy_rid = rid.clone();
     site.seed.script(move |request| {
@@ -1621,12 +1622,24 @@ fn a_repository_created_without_seeding_is_seeded_before_registration() {
                 .unwrap()
                 .seed_policy(&policy_rid.parse().unwrap())
                 .unwrap();
-            *observed.lock().unwrap() = Some(policy.is_some());
+            *observed.lock().unwrap() = Some((
+                policy.is_some(),
+                seed::command_names(&native_log).is_empty(),
+            ));
         }
         inner(request)
     });
     site.run(init_request()).unwrap();
-    assert_eq!(*seeded_at_put.lock().unwrap(), Some(true));
+    assert_eq!(*state_at_put.lock().unwrap(), Some((false, true)));
+    let home = radicle::profile::Home::load(&site.profile).unwrap();
+    assert!(
+        home.policies_mut()
+            .unwrap()
+            .seed_policy(&rid.parse().unwrap())
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(seed::command_names(&site.native.log()), seed::ANNOUNCE);
 }
 
 #[test]
@@ -2665,4 +2678,129 @@ fn an_init_stopped_by_an_incompatible_seed_completes_once_the_seed_serves_its_co
     assert_eq!(report.status, "ready");
     assert_eq!(report.rid.as_deref(), Some(rid.as_str()));
     assert_eq!(site.seed.stub.count("PUT"), 1);
+}
+
+#[test]
+fn an_uninvited_init_is_refused_before_seeding_or_announcing() {
+    for refuse_at in ["POST", "PUT"] {
+        let site = Site::new();
+        let node_config = fs::read(site.profile.join("config.json")).unwrap();
+        site.seed
+            .script(move |request| match request.method.as_str() {
+                "GET" => seed::plain(false, None),
+                "POST" if refuse_at == "POST" => {
+                    seed::respond(403, registry::error_body("not-admitted", false))
+                }
+                "POST" => seed::respond(201, registry::challenge_body(1)),
+                "PUT" => seed::respond(403, registry::error_body("not-admitted", false)),
+                other => panic!("unexpected registry request {other}"),
+            });
+        let error = site.run(init_request()).unwrap_err();
+        assert_eq!(error.code, ErrorCode::PublicUnavailable, "{refuse_at}");
+        assert_eq!(error.exit(), conventions::Exit::Failed);
+        let report = error.report();
+        assert_eq!(report.status, "error");
+        assert!(report.resume.is_none());
+        let rid = report.rid.as_deref().unwrap();
+        assert_eq!(site.remote_rid(&site.root), rid);
+        assert!(
+            error.message.contains("invited"),
+            "{refuse_at}: {}",
+            error.message
+        );
+        assert!(
+            error.recovery.contains("This run did not seed or announce")
+                && error.recovery.contains("contents")
+                && error.recovery.contains("machine"),
+            "{refuse_at}: {}",
+            error.recovery
+        );
+        assert!(
+            seed::command_names(&site.native.log()).is_empty(),
+            "{refuse_at}: nothing may be announced to the node"
+        );
+        let home = radicle::profile::Home::load(&site.profile).unwrap();
+        assert_eq!(
+            home.policies_mut()
+                .unwrap()
+                .seed_policy(&rid.parse().unwrap())
+                .unwrap(),
+            None,
+            "{refuse_at}: repository must remain unseeded"
+        );
+        assert_eq!(
+            fs::read(site.profile.join("config.json")).unwrap(),
+            node_config,
+            "{refuse_at}: node config must not add the refusing seed"
+        );
+        assert!(!site.root.join(".weforge").exists());
+    }
+}
+
+#[test]
+fn an_init_cut_off_between_add_and_announcement_resumes_to_ready() {
+    let site = Site::new();
+    let mut env = site.env(&site.root);
+    let stop = env.processes.stop.clone();
+    let signer = site.nid().to_owned();
+    let native_log = site.native.log();
+    let mut added = false;
+    site.seed
+        .script(move |request| match request.method.as_str() {
+            "GET" if !added => seed::plain(false, None),
+            "GET" => {
+                let announced = seed::command_names(&native_log)
+                    .iter()
+                    .any(|command| command == "announceRefsFor");
+                if announced {
+                    seed::plain(true, None)
+                } else {
+                    seed::plain(false, Some(true))
+                }
+            }
+            "POST" => seed::respond(201, registry::challenge_body(1)),
+            "PUT" => {
+                added = true;
+                stop.request();
+                let rid = request.path().rsplit('/').next().unwrap().to_owned();
+                seed::respond(200, registry::added_body(&rid, &signer, true))
+            }
+            other => panic!("unexpected registry request {other}"),
+        });
+    let error = init::run(init_request(), &mut env).unwrap_err();
+    assert_eq!(error.code, ErrorCode::Interrupted);
+    let report = error.report();
+    assert_eq!(report.status, "incomplete");
+    assert!(report.resume.is_some());
+    let rid = site.remote_rid(&site.root);
+    assert_eq!(report.rid.as_deref(), Some(rid.as_str()));
+    assert_eq!(site.seed.stub.count("PUT"), 1);
+    assert!(
+        seed::command_names(&site.native.log()).is_empty(),
+        "cut off before announcing"
+    );
+    let home = radicle::profile::Home::load(&site.profile).unwrap();
+    assert_eq!(
+        home.policies_mut()
+            .unwrap()
+            .seed_policy(&rid.parse().unwrap())
+            .unwrap(),
+        None,
+        "cut off before seeding"
+    );
+
+    let ready = site.run(init_request()).unwrap();
+    assert_eq!(ready.status, "ready");
+    assert_eq!(ready.rid.as_deref(), Some(rid.as_str()));
+    assert_eq!(site.seed.stub.count("PUT"), 1);
+    assert_eq!(seed::command_names(&site.native.log()), seed::ANNOUNCE);
+    assert!(
+        home.policies_mut()
+            .unwrap()
+            .seed_policy(&rid.parse().unwrap())
+            .unwrap()
+            .is_some(),
+        "seeded once resumed"
+    );
+    assert!(site.root.join(".weforge/config.toml").is_file());
 }

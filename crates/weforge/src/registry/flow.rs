@@ -235,9 +235,9 @@ fn announce_if_due(
     announced_at: &mut Option<Instant>,
 ) -> Result<(), Error> {
     if announce_due(Instant::now(), *announced_at) {
-        *announced_at = Some(Instant::now());
         match announcer.announce(processes, deadline) {
-            Ok(()) | Err(AnnounceError::Retryable(_)) => {}
+            Ok(()) => *announced_at = Some(Instant::now()),
+            Err(AnnounceError::Retryable(_)) => {}
             Err(AnnounceError::Fatal(error)) => return Err(error),
         }
     }
@@ -343,10 +343,24 @@ fn incompatible(host: &str, discovery: Option<&wire::Discovery>) -> Error {
     error
 }
 
-fn terminal<T>(reply: Reply<T>, signer: Option<(&str, &str)>) -> Error {
-    match (reply, signer) {
+fn terminal<T>(reply: Reply<T>, mutation: Option<(Action, &str, &str)>) -> Error {
+    match (reply, mutation) {
         (Reply::Broken { detail }, _) => broken(&detail),
-        (Reply::Refused { code, .. }, Some((rid, nid))) if code == api::ErrorCode::NotDelegate => {
+        (Reply::Refused { code, .. }, Some((Action::Add, rid, nid)))
+            if code.as_str() == "not-admitted" =>
+        {
+            let mut error = Error::new(
+                ErrorCode::PublicUnavailable,
+                format!(
+                    "WeForge registers only the projects of people it has invited. This identity (did:key:{nid}) is not invited, so {rid} was not registered."
+                ),
+            );
+            error.recovery = "This run did not seed or announce the repository, and sent none of its contents to any node. Your Git repository and local Radicle repository remain on this machine, along with the local Radicle tools, identity, and node.".into();
+            error
+        }
+        (Reply::Refused { code, .. }, Some((Action::Remove, rid, nid)))
+            if code == api::ErrorCode::NotDelegate =>
+        {
             Error::new(
                 ErrorCode::PublicUnavailable,
                 format!(
@@ -360,7 +374,7 @@ fn terminal<T>(reply: Reply<T>, signer: Option<(&str, &str)>) -> Error {
 }
 
 enum MutationAttempt {
-    Acknowledged(bool),
+    Acknowledged { changed: bool, registered: bool },
     Retry(RetryReason),
 }
 enum RetryReason {
@@ -431,7 +445,12 @@ fn signed_mutation<S: RequestSigner + ?Sized>(
                 *rechallenges = 0;
                 return Ok(MutationAttempt::Retry(RetryReason::RechallengeLimit));
             }
-            other => return Err(terminal(other, None)),
+            other => {
+                return Err(terminal(
+                    other,
+                    Some((action, rid_text.as_str(), nid.as_str())),
+                ));
+            }
         };
         let auth = sign::authorization(
             signer,
@@ -447,11 +466,11 @@ fn signed_mutation<S: RequestSigner + ?Sized>(
         };
         let Some(reply) = request(result, |status, body| match action {
             Action::Add => map_reply(wire::classify_add(status, body, rid, &signer_id), |r| {
-                r.added
+                (r.added, r.registered)
             }),
             Action::Remove => {
                 map_reply(wire::classify_remove(status, body, rid, &signer_id), |_| {
-                    true
+                    (true, false)
                 })
             }
         })?
@@ -459,9 +478,12 @@ fn signed_mutation<S: RequestSigner + ?Sized>(
             return Err(timeout());
         };
         match reply {
-            Reply::Ok(added) => {
+            Reply::Ok((changed, registered)) => {
                 *rechallenges = 0;
-                return Ok(MutationAttempt::Acknowledged(added));
+                return Ok(MutationAttempt::Acknowledged {
+                    changed,
+                    registered,
+                });
             }
             Reply::Rechallenge => {
                 *rechallenges = rechallenges.saturating_add(1);
@@ -476,9 +498,10 @@ fn signed_mutation<S: RequestSigner + ?Sized>(
             }
             Reply::Wait { .. } => return Ok(MutationAttempt::Retry(RetryReason::Busy)),
             other => {
-                let delegate =
-                    (action == Action::Remove).then_some((rid_text.as_str(), nid.as_str()));
-                return Err(terminal(other, delegate));
+                return Err(terminal(
+                    other,
+                    Some((action, rid_text.as_str(), nid.as_str())),
+                ));
             }
         }
     }
@@ -644,16 +667,6 @@ fn attempt<S: RequestSigner>(
                 ));
             }
             AddStep::Add => {
-                match announcer.announce(processes, deadline) {
-                    Ok(()) => announced_at = Some(Instant::now()),
-                    Err(AnnounceError::Retryable(_)) => {
-                        failed_plain_status = false;
-                        announced_at = Some(Instant::now());
-                        backoff(processes, deadline, &mut errors)?;
-                        continue;
-                    }
-                    Err(AnnounceError::Fatal(error)) => return Err(error),
-                }
                 if signer.is_none() {
                     let make = make_signer.take().ok_or_else(|| {
                         state::conflict("The registration signer was requested twice.")
@@ -675,9 +688,22 @@ fn attempt<S: RequestSigner>(
                     },
                     || timeout(timed_out, rid, last, transport_detail.as_deref()),
                 )? {
-                    MutationAttempt::Acknowledged(added) => {
+                    MutationAttempt::Acknowledged {
+                        changed: added,
+                        registered,
+                    } => {
                         accepted_add |= added;
                         errors = 0;
+                        if !registered {
+                            match announcer.announce(processes, deadline) {
+                                Ok(()) => announced_at = Some(Instant::now()),
+                                Err(AnnounceError::Retryable(_)) => {
+                                    failed_plain_status = false;
+                                    backoff(processes, deadline, &mut errors)?;
+                                }
+                                Err(AnnounceError::Fatal(error)) => return Err(error),
+                            }
+                        }
                     }
                     MutationAttempt::Retry(reason) => {
                         failed_plain_status = false;
@@ -922,7 +948,7 @@ pub fn remove<S: RequestSigner + ?Sized>(
                     },
                     || timeout_remove(rid, last),
                 )? {
-                    MutationAttempt::Acknowledged(_) => {
+                    MutationAttempt::Acknowledged { .. } => {
                         accepted_remove = true;
                         errors = 0;
                     }

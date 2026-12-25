@@ -25,13 +25,13 @@ pub struct WorkOptions {
 }
 
 impl WorkOptions {
-    /// The deployed pacing: look again after a second, retry after a minute.
+    /// The deployed pacing: look again after a second, retry after ten seconds.
     #[must_use]
     pub const fn new(timeout: Timeout) -> Self {
         Self {
             timeout,
             idle: Duration::from_secs(1),
-            retry_after: Duration::from_secs(60),
+            retry_after: Duration::from_secs(10),
         }
     }
 }
@@ -319,11 +319,11 @@ mod tests {
     }
 
     #[test]
-    fn deployed_pacing_is_one_second_idle_and_one_minute_retry() {
+    fn deployed_pacing_is_one_second_idle_and_ten_second_retry() {
         let options = WorkOptions::new(Timeout::DEFAULT);
         assert_eq!(options.timeout, Timeout::DEFAULT);
         assert_eq!(options.idle, Duration::from_secs(1));
-        assert_eq!(options.retry_after, Duration::from_secs(60));
+        assert_eq!(options.retry_after, Duration::from_secs(10));
     }
 
     #[test]

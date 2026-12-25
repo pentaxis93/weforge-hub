@@ -391,7 +391,7 @@ fn remote(f: &Fixture, root: &Path) -> String {
 }
 
 #[test]
-fn rad_init_creates_a_public_seeded_repository_named_as_given() {
+fn rad_init_creates_a_public_unseeded_repository_named_as_given() {
     let f = Fixture::new();
     let profile = f.home.join(".radicle");
     let alice = create_profile(&profile, "alice", None);
@@ -410,6 +410,7 @@ fn rad_init_creates_a_public_seeded_repository_named_as_given() {
         [
             "init",
             "--public",
+            "--no-seed",
             "--name",
             "orchard",
             "--description",
@@ -430,7 +431,7 @@ fn rad_init_creates_a_public_seeded_repository_named_as_given() {
             others: false,
         })
     );
-    assert!(!adapter::ensure_seeded(&profile, &rid).unwrap());
+    assert!(adapter::ensure_seeded(&profile, &rid).unwrap());
 }
 
 #[test]

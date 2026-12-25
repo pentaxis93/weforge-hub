@@ -532,7 +532,7 @@ fn committed(path: &std::path::Path) {
 
 #[test]
 #[ignore = "uses verified 1.10.3 bundle and disposable offline native node"]
-fn native_rad_init_creates_a_public_seeded_repository_this_adapter_reads() {
+fn native_rad_init_creates_a_public_unseeded_repository_this_adapter_reads() {
     let (bin, _bundle) = pinned_rad();
     let temp = TempDir::new().unwrap();
     let home = temp.path().join("home");
@@ -558,6 +558,7 @@ fn native_rad_init_creates_a_public_seeded_repository_this_adapter_reads() {
     };
     assert!(stored.public && stored.signed);
     assert_eq!(stored.delegates, [creator.did]);
+    assert!(radicle::ensure_seeded(&profile, &rid).unwrap());
     assert!(!radicle::ensure_seeded(&profile, &rid).unwrap());
     let again = radicle::rad_init(
         &processes,

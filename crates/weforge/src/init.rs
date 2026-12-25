@@ -7,7 +7,7 @@ use crate::{
     declaration::{self, Ensured},
     local::{self, Local, LocalRequest},
     node,
-    process::ProcessOutput,
+    process::{ProcessOutput, Processes},
     radicle::{self, SignerState, StorageState, StoredRepository},
     registry::{self, config::RegistryConfig, flow, transport::Client, wire::Status},
     report::{ArtifactDownloads, Error, ErrorCode, Outcome, Report, Resume, sanitize},
@@ -944,10 +944,10 @@ fn complete(
             }
             Radicle::Present(rid) => rid.clone(),
         };
-        radicle::ensure_seeded(&local.profile, &rid).map_err(|e| e.with_rid(&rid))?;
         let mut warnings = observation.warnings;
         warnings.extend(local.warnings.iter().cloned());
         if let Some(status) = registered_already {
+            radicle::ensure_seeded(&local.profile, &rid).map_err(|e| e.with_rid(&rid))?;
             return Ok(ready(
                 root,
                 &rid,
@@ -959,6 +959,7 @@ fn complete(
             ));
         }
         let registered = register(&rid, &local, config, env, resume)?;
+        radicle::ensure_seeded(&local.profile, &rid).map_err(|e| e.with_rid(&rid))?;
         // A delegate's registration leaves the repository-wide declaration
         // that WeForge's services read beside their own files.
         let wrote = match declaration::ensure(root, config.host()) {
@@ -1070,6 +1071,47 @@ fn not_a_delegate(
     Err(error.with_rid(&rid))
 }
 
+/// Seeds the repository, adds the seed peer to the node configuration and
+/// announces the repository only once the registry has accepted the add or
+/// reported it pending.
+struct SeedAnnouncer<'a> {
+    profile: &'a Path,
+    rid: &'a str,
+    creator: &'a str,
+    config: &'a RegistryConfig,
+    connection: Option<node::PreparedSeedConnection>,
+}
+
+impl flow::Announce for SeedAnnouncer<'_> {
+    fn announce(
+        &mut self,
+        processes: &Processes,
+        deadline: Instant,
+    ) -> Result<(), flow::AnnounceError> {
+        if self.connection.is_none() {
+            processes
+                .check_cancelled()
+                .map_err(flow::AnnounceError::Fatal)?;
+            radicle::ensure_seeded(self.profile, self.rid).map_err(flow::AnnounceError::Fatal)?;
+            let prepared = node::prepare_seed(
+                self.profile,
+                self.rid,
+                self.creator,
+                self.config.seed_nid(),
+                self.config.seed_address(),
+                processes,
+            )
+            .map_err(flow::AnnounceError::Fatal)?;
+            self.connection = Some(prepared);
+        }
+        if let Some(connection) = self.connection.as_mut() {
+            connection.announce(processes, deadline)
+        } else {
+            Ok(())
+        }
+    }
+}
+
 fn register(
     rid: &str,
     local: &Local,
@@ -1081,14 +1123,13 @@ fn register(
         .did
         .strip_prefix("did:key:")
         .ok_or_else(|| state::conflict("The profile's identity is not a did:key."))?;
-    let mut connection = node::prepare_seed(
-        &local.profile,
+    let mut announcer = SeedAnnouncer {
+        profile: &local.profile,
         rid,
         creator,
-        config.seed_nid(),
-        config.seed_address(),
-        &env.processes,
-    )?;
+        config,
+        connection: None,
+    };
     let client = Client::new(config)?;
     env.processes.check_cancelled()?;
     let deadline = registration_deadline(env)?;
@@ -1102,7 +1143,7 @@ fn register(
         &client,
         signer,
         rid,
-        &mut connection,
+        &mut announcer,
         &env.processes,
         deadline,
     )

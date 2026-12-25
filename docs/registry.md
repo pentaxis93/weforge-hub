@@ -115,7 +115,7 @@ The example [service](../examples/systemd/weforge-seed-worker.service) runs
 time, oldest first. When it is idle it picks up a new request within about a
 second. Each row gets the full `--timeout` budget, 180 seconds in the example,
 so a slow fetch delays the rows behind it by up to that long. A row that stays
-pending is retried after a minute, but new rows go ahead of retries and failing
+pending is retried after ten seconds, but new rows go ahead of retries and failing
 rows take turns, so a row that keeps failing never holds up a newer request.
 The example's 180-second budget is also the default.
 

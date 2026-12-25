@@ -1160,3 +1160,171 @@ fn the_signer_is_made_only_when_an_add_is_sent() {
     .unwrap();
     assert!(registered.already);
 }
+
+struct TracingAnnouncer {
+    events: Arc<Mutex<Vec<&'static str>>>,
+    calls: usize,
+    interrupt: bool,
+}
+
+impl Announce for TracingAnnouncer {
+    fn announce(&mut self, _: &Processes, _: Instant) -> Result<(), AnnounceError> {
+        if self.interrupt {
+            return Err(AnnounceError::Fatal(Error::interrupted()));
+        }
+        self.calls += 1;
+        self.events.lock().unwrap().push("ANNOUNCE");
+        Ok(())
+    }
+}
+
+#[test]
+fn an_uninvited_add_is_refused_without_announcing() {
+    let signer = sign::signer_nid(&TestSigner::new());
+    for refuse_at in ["POST", "PUT"] {
+        let stub = StubRegistry::start(move |request| match request.method.as_str() {
+            "GET" => plain(false, None),
+            "POST" if refuse_at == "POST" => {
+                response(403, registry::error_body("not-admitted", false))
+            }
+            "POST" => response(201, registry::challenge_body(1)),
+            "PUT" => response(403, registry::error_body("not-admitted", false)),
+            _ => panic!("unexpected request"),
+        });
+        let (client, _temp, processes) = fixture(&stub);
+        let mut recorder = Recorder::new();
+        let error = failed(register(&client, &processes, &mut recorder, 3).unwrap_err());
+        assert_eq!(error.code, ErrorCode::PublicUnavailable, "{refuse_at}");
+        assert_eq!(recorder.calls, 0, "{refuse_at}: nothing may be announced");
+        assert!(
+            error.message.contains("invited"),
+            "{refuse_at}: {}",
+            error.message
+        );
+        assert!(
+            error.message.contains(&signer),
+            "{refuse_at}: {}",
+            error.message
+        );
+        assert!(
+            error.message.contains(RID),
+            "{refuse_at}: {}",
+            error.message
+        );
+        assert!(
+            !error.message.contains("needs its operator"),
+            "{refuse_at}: {}",
+            error.message
+        );
+        assert!(
+            error.recovery.contains("This run did not seed or announce")
+                && error.recovery.contains("machine"),
+            "{refuse_at}: {}",
+            error.recovery
+        );
+    }
+}
+
+#[test]
+fn an_admitted_add_announces_only_after_the_registry_accepts_it() {
+    let signer = sign::signer_nid(&TestSigner::new());
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let observed = events.clone();
+    let mut gets = 0;
+    let stub = StubRegistry::start(move |request| {
+        let method = match request.method.as_str() {
+            "GET" => "GET",
+            "POST" => "POST",
+            "PUT" => "PUT",
+            other => panic!("unexpected request {other}"),
+        };
+        observed.lock().unwrap().push(method);
+        match method {
+            "GET" => {
+                gets += 1;
+                match gets {
+                    1 => plain(false, None),
+                    2 => plain(false, Some(true)),
+                    _ => plain(true, None),
+                }
+            }
+            "POST" => response(201, registry::challenge_body(1)),
+            "PUT" => response(200, registry::added_body(RID, &signer, true)),
+            _ => unreachable!(),
+        }
+    });
+    let (client, _temp, processes) = fixture(&stub);
+    let mut announcer = TracingAnnouncer {
+        events: events.clone(),
+        calls: 0,
+        interrupt: false,
+    };
+    let registered = flow::register(
+        &client,
+        || Ok(TestSigner::new()),
+        RID,
+        &mut announcer,
+        &processes,
+        Instant::now() + Duration::from_secs(10),
+    )
+    .unwrap();
+    assert!(!registered.already);
+    assert!(announcer.calls >= 1);
+    let log = events.lock().unwrap();
+    let put = log.iter().position(|e| *e == "PUT").unwrap();
+    let announce = log.iter().position(|e| *e == "ANNOUNCE").unwrap();
+    assert!(
+        put < announce,
+        "add must be admitted before announcing: {log:?}"
+    );
+}
+
+#[test]
+fn a_run_cut_off_between_add_and_announcement_resumes_and_announces() {
+    let signer = sign::signer_nid(&TestSigner::new());
+    let announced = Arc::new(AtomicUsize::new(0));
+    let seen_announced = announced.clone();
+    let mut added = false;
+    let stub = StubRegistry::start(move |request| match request.method.as_str() {
+        "GET" if !added => plain(false, None),
+        "GET" if seen_announced.load(Ordering::SeqCst) == 0 => plain(false, Some(true)),
+        "GET" => plain(true, None),
+        "POST" => response(201, registry::challenge_body(1)),
+        "PUT" => {
+            added = true;
+            response(200, registry::added_body(RID, &signer, true))
+        }
+        _ => panic!("unexpected request"),
+    });
+    let (client, _temp, processes) = fixture(&stub);
+    let mut interrupted = TracingAnnouncer {
+        events: Arc::new(Mutex::new(Vec::new())),
+        calls: 0,
+        interrupt: true,
+    };
+    let error = resumable(
+        flow::register(
+            &client,
+            || Ok(TestSigner::new()),
+            RID,
+            &mut interrupted,
+            &processes,
+            Instant::now() + Duration::from_secs(5),
+        )
+        .unwrap_err(),
+    );
+    assert_eq!(error.code, ErrorCode::Interrupted);
+    assert_eq!(stub.count("PUT"), 1);
+    assert_eq!(interrupted.calls, 0);
+
+    let mut resumed = Recorder::new();
+    resumed.signal = Some(announced.clone());
+    let registered = register(&client, &processes, &mut resumed, 10).unwrap();
+    assert!(!registered.already);
+    assert_eq!(
+        stub.count("PUT"),
+        1,
+        "resumed run must not send a second add"
+    );
+    assert!(resumed.calls >= 1);
+}
