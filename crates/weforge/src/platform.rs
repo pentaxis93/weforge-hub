@@ -1,9 +1,5 @@
 use crate::report::Error;
 
-mod linux;
-mod macos;
-mod wsl;
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Platform {
     LinuxApt,
@@ -55,26 +51,20 @@ pub fn prerequisite_command(
     automated: bool,
 ) -> Result<CommandSpec, Error> {
     match platform {
-        Platform::LinuxApt | Platform::Wsl2 if root => Ok(CommandSpec {
-            program: "apt-get".into(),
-            args: ["install", "-y", "git", "openssh-client"]
-                .into_iter()
-                .map(str::to_owned)
-                .collect(),
-            completes_later: false,
-        }),
         Platform::LinuxApt | Platform::Wsl2 => {
             let mut args = Vec::new();
-            if automated {
-                args.push("-n".into());
-            }
-            args.extend(
-                ["apt-get", "install", "-y", "git", "openssh-client"]
-                    .into_iter()
-                    .map(str::to_owned),
-            );
+            let program = if root {
+                "apt-get"
+            } else {
+                if automated {
+                    args.push("-n".into());
+                }
+                args.push("apt-get".into());
+                "sudo"
+            };
+            args.extend(["install", "-y", "git", "openssh-client"].map(str::to_owned));
             Ok(CommandSpec {
-                program: "sudo".into(),
+                program: program.into(),
                 args,
                 completes_later: false,
             })
@@ -182,7 +172,7 @@ pub fn detect(facts: &Facts) -> Result<Host, Error> {
             }
             Platform::Wsl2
         }
-        "linux" if apt_family(&facts.os_release) => Platform::LinuxApt,
+        "linux" if distribution_floor(&facts.os_release) == Some(true) => Platform::LinuxApt,
         "linux" => Platform::Other,
         other => {
             return Err(Error::new(
@@ -222,18 +212,6 @@ fn kernel(value: &str) -> Option<(u32, u32)> {
         let mut parts = word.split('.');
         Some((parts.next()?.parse().ok()?, parts.next()?.parse().ok()?))
     })
-}
-
-fn apt_family(release: &str) -> bool {
-    let id = release.lines().find_map(|line| line.strip_prefix("ID="));
-    let version = release
-        .lines()
-        .find_map(|line| line.strip_prefix("VERSION_ID="))
-        .and_then(major);
-    matches!(id.map(|id| id.trim_matches('"')), Some("ubuntu"))
-        && version.is_some_and(|version| version >= 22)
-        || matches!(id.map(|id| id.trim_matches('"')), Some("debian"))
-            && version.is_some_and(|version| version >= 12)
 }
 
 fn distribution_floor(release: &str) -> Option<bool> {
